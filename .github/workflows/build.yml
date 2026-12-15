@@ -50,6 +50,16 @@ jobs:
       - name: Extrair lumen.zip
         working-directory: .
         run: unzip -q lumen.zip
+      - name: Preparar assinatura
+        working-directory: .
+        run: |
+          if [ -n "${{ secrets.NETCINE_KEYSTORE_B64 }}" ]; then
+            mkdir -p lumen/keystore
+            echo "${{ secrets.NETCINE_KEYSTORE_B64 }}" | base64 -d > lumen/keystore/netcine.p12
+            echo "Chave de assinatura preparada."
+          else
+            echo "Sem chave de assinatura; usando a assinatura de depuração."
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -69,12 +79,21 @@ jobs:
         with:
           gradle-version: "9.6.0"
       - name: Compilar APK
+        env:
+          NETCINE_STORE_PASSWORD: ${{ secrets.NETCINE_STORE_PASSWORD }}
+          NETCINE_KEY_ALIAS: ${{ secrets.NETCINE_KEY_ALIAS }}
+          NETCINE_KEY_PASSWORD: ${{ secrets.NETCINE_KEY_PASSWORD }}
         run: |
           mkdir -p logs
           set -o pipefail
           gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee logs/plano-a.log
       - name: Nomear o APK
         run: cp app/build/outputs/apk/debug/app-debug.apk lumen-plano-a.apk
+      - name: Conferir assinatura
+        continue-on-error: true
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | tail -1)
+          [ -n "$APKSIGNER" ] && "$APKSIGNER" verify --print-certs lumen-plano-a.apk | head -15
       - uses: actions/upload-artifact@v4
         with:
           name: lumen-plano-a
@@ -100,6 +119,16 @@ jobs:
       - name: Extrair lumen.zip
         working-directory: .
         run: unzip -q lumen.zip
+      - name: Preparar assinatura
+        working-directory: .
+        run: |
+          if [ -n "${{ secrets.NETCINE_KEYSTORE_B64 }}" ]; then
+            mkdir -p lumen/keystore
+            echo "${{ secrets.NETCINE_KEYSTORE_B64 }}" | base64 -d > lumen/keystore/netcine.p12
+            echo "Chave de assinatura preparada."
+          else
+            echo "Sem chave de assinatura; usando a assinatura de depuração."
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -121,6 +150,10 @@ jobs:
         with:
           gradle-version: "9.6.0"
       - name: Compilar APK
+        env:
+          NETCINE_STORE_PASSWORD: ${{ secrets.NETCINE_STORE_PASSWORD }}
+          NETCINE_KEY_ALIAS: ${{ secrets.NETCINE_KEY_ALIAS }}
+          NETCINE_KEY_PASSWORD: ${{ secrets.NETCINE_KEY_PASSWORD }}
         run: |
           mkdir -p logs
           set -o pipefail
@@ -152,6 +185,16 @@ jobs:
       - name: Extrair lumen.zip
         working-directory: .
         run: unzip -q lumen.zip
+      - name: Preparar assinatura
+        working-directory: .
+        run: |
+          if [ -n "${{ secrets.NETCINE_KEYSTORE_B64 }}" ]; then
+            mkdir -p lumen/keystore
+            echo "${{ secrets.NETCINE_KEYSTORE_B64 }}" | base64 -d > lumen/keystore/netcine.p12
+            echo "Chave de assinatura preparada."
+          else
+            echo "Sem chave de assinatura; usando a assinatura de depuração."
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -173,6 +216,10 @@ jobs:
         with:
           gradle-version: "8.10.2"
       - name: Compilar APK
+        env:
+          NETCINE_STORE_PASSWORD: ${{ secrets.NETCINE_STORE_PASSWORD }}
+          NETCINE_KEY_ALIAS: ${{ secrets.NETCINE_KEY_ALIAS }}
+          NETCINE_KEY_PASSWORD: ${{ secrets.NETCINE_KEY_PASSWORD }}
         run: |
           mkdir -p logs
           set -o pipefail
