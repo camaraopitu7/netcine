@@ -22,7 +22,6 @@ O arquivo se chama `Netcine-<versão>.apk`.
 
 1. Baixe o `Netcine-<versão>.apk` pelo celular.
 2. Abra o arquivo e permita a instalação de fontes desconhecidas quando o Android pedir.
-3. As próximas atualizações são instaladas por cima, mantendo listas, histórico e downloads.
 
 Não é preciso criar conta.
 
