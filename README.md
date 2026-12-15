@@ -14,13 +14,9 @@ Netcine é um aplicativo gratuito de streaming para Android. Ele reúne os catá
 
 ## Download
 
-A versão mais recente está em **[Releases](../../releases/latest)**.
+Baixe a versão mais recente em **[Releases](../../releases/latest)**.
 
-| Arquivo | O que é |
-| --- | --- |
-| `Netcine-<versão>.apk` | Aplicativo pronto para instalar |
-| `lumen-<versão>.zip` | Código-fonte completo (ZIP) |
-| `lumen-<versão>.tar.gz` | Código-fonte completo (TAR.GZ) |
+O arquivo se chama `Netcine-<versão>.apk`.
 
 ### Como instalar
 
