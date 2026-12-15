@@ -32,7 +32,7 @@ Não é preciso criar conta.
 - **Clipes** — feed vertical com os trailers dos destaques, tocando automaticamente.
 - **Busca** — pesquisa em todos os add-ons instalados ao mesmo tempo.
 - **Detalhes** — sinopse com tradução automática para português, elenco, temporadas, episódios, trailer e títulos parecidos.
-- **Player próprio** — reprodução de HLS, MP4, MKV e WebM, com escolha de fonte, áudio e legendas, retomada de onde parou e troca automática de servidor.
+- **Player próprio** — abre no primeiro add-on que responde, com HLS, MP4, MKV e WebM, escolha de fonte, áudio e legendas, retomada de onde parou, brilho ajustável e troca automática de servidor.
 - **Downloads** — baixe títulos para assistir sem internet.
 - **Perfis** — até 5 perfis por aparelho, cada um com lista, histórico, avaliações e preferências próprias.
 - **Minha Netcine** — seus downloads, curtidos, lista, histórico e trailers vistos.
