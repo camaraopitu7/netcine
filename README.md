@@ -29,12 +29,14 @@ Não é preciso criar conta.
 
 - **Início** — destaque principal, filtros de filmes e séries, "Continuar assistindo", recomendações e catálogos.
 - **Clipes** — feed vertical com os trailers dos destaques, tocando automaticamente.
-- **Busca** — pesquisa em todos os add-ons instalados ao mesmo tempo.
+- **Busca** — pesquisa em todos os add-ons instalados ao mesmo tempo, com resultados por relevância, tolerância a acentos e pequenos erros de digitação.
 - **Detalhes** — sinopse com tradução automática para português, elenco, temporadas, episódios, trailer e títulos parecidos.
 - **Player próprio** — abre no primeiro add-on que responde, com HLS, MP4, MKV e WebM, escolha de fonte, áudio e legendas, retomada de onde parou, brilho ajustável e troca automática de servidor.
-- **Downloads** — baixe títulos para assistir sem internet.
+- **Transmitir para a TV** — encontra Chromecast e TVs com Google Cast na mesma rede Wi-Fi e envia o vídeo para a tela grande.
+- **Downloads** — baixe títulos para assistir sem internet, com opções de Wi-Fi e economia de espaço.
 - **Perfis** — até 5 perfis por aparelho, cada um com lista, histórico, avaliações e preferências próprias.
 - **Minha Netcine** — seus downloads, curtidos, lista, histórico e trailers vistos.
+- **Configurações** — reprodução, notificações, downloads, armazenamento e diagnóstico do aparelho.
 - **Add-ons** — instalação por link, importação do arquivo do add-on ou de um backup do Stremio.
 
 ## Add-ons que já vêm instalados
