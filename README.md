@@ -35,8 +35,8 @@ Não é preciso criar conta.
 - **Transmitir para a TV** — encontra Chromecast e TVs com Google Cast na mesma rede Wi-Fi e envia o vídeo para a tela grande.
 - **Downloads** — baixe títulos para assistir sem internet, com opções de Wi-Fi e economia de espaço.
 - **Perfis** — até 5 perfis por aparelho, cada um com lista, histórico, avaliações e preferências próprias.
-- **Minha Netcine** — seus downloads, curtidos, lista, histórico e trailers vistos.
-- **Configurações** — reprodução, notificações, downloads, armazenamento e diagnóstico do aparelho.
+- **Minha Netcine** — um só lugar para continuar assistindo, curtidos, sua lista, trailers vistos e o histórico completo.
+- **Configurações** — reprodução, notificações, downloads e diagnóstico do aparelho.
 - **Add-ons** — instalação por link, importação do arquivo do add-on ou de um backup do Stremio.
 
 ## Add-ons que já vêm instalados
