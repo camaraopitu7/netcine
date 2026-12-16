@@ -86,9 +86,11 @@ jobs:
         run: |
           mkdir -p logs
           set -o pipefail
-          gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee logs/plano-a.log
-      - name: Nomear o APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk lumen-plano-a.apk
+          gradle :app:assemblePhoneDebug :app:assembleTvDebug --no-daemon --stacktrace 2>&1 | tee logs/plano-a.log
+      - name: Nomear os APKs (celular e televisão)
+        run: |
+          cp app/build/outputs/apk/phone/debug/app-phone-debug.apk lumen-plano-a.apk
+          cp app/build/outputs/apk/tv/debug/app-tv-debug.apk lumen-plano-a-tv.apk
       - name: Conferir assinatura
         continue-on-error: true
         run: |
@@ -98,6 +100,10 @@ jobs:
         with:
           name: lumen-plano-a
           path: lumen/lumen-plano-a.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lumen-plano-a-tv
+          path: lumen/lumen-plano-a-tv.apk
       - name: Enviar o log
         if: always()
         uses: actions/upload-artifact@v4
@@ -157,13 +163,19 @@ jobs:
         run: |
           mkdir -p logs
           set -o pipefail
-          gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee logs/plano-b.log
-      - name: Nomear o APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk lumen-plano-b.apk
+          gradle :app:assemblePhoneDebug :app:assembleTvDebug --no-daemon --stacktrace 2>&1 | tee logs/plano-b.log
+      - name: Nomear os APKs (celular e televisão)
+        run: |
+          cp app/build/outputs/apk/phone/debug/app-phone-debug.apk lumen-plano-b.apk
+          cp app/build/outputs/apk/tv/debug/app-tv-debug.apk lumen-plano-b-tv.apk
       - uses: actions/upload-artifact@v4
         with:
           name: lumen-plano-b
           path: lumen/lumen-plano-b.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lumen-plano-b-tv
+          path: lumen/lumen-plano-b-tv.apk
       - name: Enviar o log
         if: always()
         uses: actions/upload-artifact@v4
@@ -223,13 +235,19 @@ jobs:
         run: |
           mkdir -p logs
           set -o pipefail
-          gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee logs/plano-c.log
-      - name: Nomear o APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk lumen-plano-c.apk
+          gradle :app:assemblePhoneDebug :app:assembleTvDebug --no-daemon --stacktrace 2>&1 | tee logs/plano-c.log
+      - name: Nomear os APKs (celular e televisão)
+        run: |
+          cp app/build/outputs/apk/phone/debug/app-phone-debug.apk lumen-plano-c.apk
+          cp app/build/outputs/apk/tv/debug/app-tv-debug.apk lumen-plano-c-tv.apk
       - uses: actions/upload-artifact@v4
         with:
           name: lumen-plano-c
           path: lumen/lumen-plano-c.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lumen-plano-c-tv
+          path: lumen/lumen-plano-c-tv.apk
       - name: Enviar o log
         if: always()
         uses: actions/upload-artifact@v4
