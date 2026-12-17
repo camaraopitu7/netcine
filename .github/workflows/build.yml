@@ -86,11 +86,11 @@ jobs:
         run: |
           mkdir -p logs
           set -o pipefail
-          gradle :app:assemblePhoneDebug :app:assembleTvDebug --no-daemon --stacktrace 2>&1 | tee logs/plano-a.log
+          gradle :app:assemblePhoneRelease :app:assembleTvRelease --no-daemon --stacktrace 2>&1 | tee logs/plano-a.log
       - name: Nomear os APKs (celular e televisão)
         run: |
-          cp app/build/outputs/apk/phone/debug/app-phone-debug.apk lumen-plano-a.apk
-          cp app/build/outputs/apk/tv/debug/app-tv-debug.apk lumen-plano-a-tv.apk
+          cp app/build/outputs/apk/phone/release/app-phone-release.apk lumen-plano-a.apk
+          cp app/build/outputs/apk/tv/release/app-tv-release.apk lumen-plano-a-tv.apk
       - name: Conferir assinatura
         continue-on-error: true
         run: |
@@ -163,11 +163,11 @@ jobs:
         run: |
           mkdir -p logs
           set -o pipefail
-          gradle :app:assemblePhoneDebug :app:assembleTvDebug --no-daemon --stacktrace 2>&1 | tee logs/plano-b.log
+          gradle :app:assemblePhoneRelease :app:assembleTvRelease --no-daemon --stacktrace 2>&1 | tee logs/plano-b.log
       - name: Nomear os APKs (celular e televisão)
         run: |
-          cp app/build/outputs/apk/phone/debug/app-phone-debug.apk lumen-plano-b.apk
-          cp app/build/outputs/apk/tv/debug/app-tv-debug.apk lumen-plano-b-tv.apk
+          cp app/build/outputs/apk/phone/release/app-phone-release.apk lumen-plano-b.apk
+          cp app/build/outputs/apk/tv/release/app-tv-release.apk lumen-plano-b-tv.apk
       - uses: actions/upload-artifact@v4
         with:
           name: lumen-plano-b
@@ -235,11 +235,11 @@ jobs:
         run: |
           mkdir -p logs
           set -o pipefail
-          gradle :app:assemblePhoneDebug :app:assembleTvDebug --no-daemon --stacktrace 2>&1 | tee logs/plano-c.log
+          gradle :app:assemblePhoneRelease :app:assembleTvRelease --no-daemon --stacktrace 2>&1 | tee logs/plano-c.log
       - name: Nomear os APKs (celular e televisão)
         run: |
-          cp app/build/outputs/apk/phone/debug/app-phone-debug.apk lumen-plano-c.apk
-          cp app/build/outputs/apk/tv/debug/app-tv-debug.apk lumen-plano-c-tv.apk
+          cp app/build/outputs/apk/phone/release/app-phone-release.apk lumen-plano-c.apk
+          cp app/build/outputs/apk/tv/release/app-tv-release.apk lumen-plano-c-tv.apk
       - uses: actions/upload-artifact@v4
         with:
           name: lumen-plano-c
