@@ -149,7 +149,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
         vm.requestTrailers(m)
     }
     val trailers = vm.trailersFor(m)
-    val activeClip = trailers.firstOrNull { it.id == picked } ?: trailers.firstOrNull()
+    val activeClip = trailers.firstOrNull { it.id == picked } ?: vm.trailerClip(m) ?: trailers.firstOrNull()
     LaunchedEffect(activeClip?.id) {
         trailerPaused = false
         trailerControls = false
