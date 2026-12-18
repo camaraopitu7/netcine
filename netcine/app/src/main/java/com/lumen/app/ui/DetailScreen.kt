@@ -94,15 +94,15 @@ private fun remaining(posMs: Long, durMs: Long): String {
 private fun DetailTopBar(onBack: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().background(Color.Black).statusBarsPadding()
-            .height(54.dp).padding(horizontal = 8.dp),
+            .height(42.dp).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onBack),
+            Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onBack),
             contentAlignment = Alignment.Center,
-        ) { LIcon("back", Color.White, 24.dp) }
+        ) { LIcon("back", Color.White, 22.dp) }
         Spacer(Modifier.weight(1f))
-        CastButton(25.dp)
+        CastButton(24.dp)
     }
 }
 
