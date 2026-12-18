@@ -1,0 +1,277 @@
+package com.lumen.app
+
+import android.content.Context
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+
+/** Um título guardado em "Minha lista". */
+data class SavedTitle(
+    val id: String,
+    val type: String,
+    val name: String,
+    val poster: String?,
+    val background: String?,
+    val genres: List<String>,
+)
+
+/** Onde o usuário parou em um filme ou episódio. */
+data class WatchEntry(
+    val key: String,          // id do filme, ou id do episódio (ex.: tt123:2:5)
+    val id: String,           // id do título
+    val type: String,
+    val name: String,
+    val poster: String?,
+    val background: String?,
+    val genres: List<String>,
+    val season: Int,
+    val episode: Int,
+    val epTitle: String,
+    val pos: Long,            // milissegundos
+    val dur: Long,
+    val t: Long,              // quando foi assistido por último
+    val done: Boolean,
+)
+
+/** Tudo o que pertence a um nome de usuário. */
+data class UserData(
+    val name: String,
+    val ts: Long = 0L,
+    val list: List<SavedTitle> = emptyList(),
+    val history: Map<String, WatchEntry> = emptyMap(),
+    val searches: List<String> = emptyList(),
+    val ad: Boolean = false,
+    /** Avaliação por título: -1 não gostei, 1 gostei, 2 amei. */
+    val ratings: Map<String, Int> = emptyMap(),
+    /** Títulos cujo trailer o usuário assistiu, do mais recente para o mais antigo. */
+    val trailers: List<SavedTitle> = emptyList(),
+    /** Dados básicos dos títulos avaliados, para recomendar mesmo sem histórico. */
+    val ratedTitles: List<SavedTitle> = emptyList(),
+) {
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+        o.put("name", name)
+        o.put("ts", ts)
+        o.put("ad", ad)
+        o.put("searches", JSONArray(searches))
+        val rt = JSONObject()
+        ratings.forEach { (k, v) -> rt.put(k, v) }
+        o.put("ratings", rt)
+        val l = JSONArray()
+        list.forEach { s ->
+            l.put(
+                JSONObject().put("id", s.id).put("type", s.type).put("name", s.name)
+                    .put("poster", s.poster ?: JSONObject.NULL).put("background", s.background ?: JSONObject.NULL)
+                    .put("genres", JSONArray(s.genres)),
+            )
+        }
+        o.put("list", l)
+        val tr = JSONArray()
+        trailers.forEach { s ->
+            tr.put(
+                JSONObject().put("id", s.id).put("type", s.type).put("name", s.name)
+                    .put("poster", s.poster ?: JSONObject.NULL).put("background", s.background ?: JSONObject.NULL)
+                    .put("genres", JSONArray(s.genres)),
+            )
+        }
+        o.put("trailers", tr)
+        val rt2 = JSONArray()
+        ratedTitles.forEach { s ->
+            rt2.put(
+                JSONObject().put("id", s.id).put("type", s.type).put("name", s.name)
+                    .put("poster", s.poster ?: JSONObject.NULL).put("background", s.background ?: JSONObject.NULL)
+                    .put("genres", JSONArray(s.genres)),
+            )
+        }
+        o.put("ratedTitles", rt2)
+        val h = JSONArray()
+        history.values.forEach { e ->
+            h.put(
+                JSONObject().put("key", e.key).put("id", e.id).put("type", e.type).put("name", e.name)
+                    .put("poster", e.poster ?: JSONObject.NULL).put("background", e.background ?: JSONObject.NULL)
+                    .put("genres", JSONArray(e.genres)).put("season", e.season).put("episode", e.episode)
+                    .put("epTitle", e.epTitle).put("pos", e.pos).put("dur", e.dur).put("t", e.t).put("done", e.done),
+            )
+        }
+        o.put("history", h)
+        return o
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject, fallbackName: String): UserData {
+            val list = ArrayList<SavedTitle>()
+            val la = o.optJSONArray("list")
+            if (la != null) for (i in 0 until la.length()) {
+                val s = la.optJSONObject(i) ?: continue
+                val id = s.str("id") ?: continue
+                val nm = s.str("name") ?: id
+                if (ContentFilter.isGame(id, nm)) continue
+                list += SavedTitle(
+                    id, s.str("type") ?: "movie", nm,
+                    s.str("poster"), s.str("background"),
+                    s.optJSONArray("genres")?.strList() ?: emptyList(),
+                )
+            }
+            val trailers = ArrayList<SavedTitle>()
+            val ta = o.optJSONArray("trailers")
+            if (ta != null) for (i in 0 until ta.length()) {
+                val s = ta.optJSONObject(i) ?: continue
+                val id = s.str("id") ?: continue
+                val nm = s.str("name") ?: id
+                if (ContentFilter.isGame(id, nm)) continue
+                trailers += SavedTitle(
+                    id, s.str("type") ?: "movie", nm,
+                    s.str("poster"), s.str("background"),
+                    s.optJSONArray("genres")?.strList() ?: emptyList(),
+                )
+            }
+            val ratedTitles = ArrayList<SavedTitle>()
+            val ra = o.optJSONArray("ratedTitles")
+            if (ra != null) for (i in 0 until ra.length()) {
+                val s = ra.optJSONObject(i) ?: continue
+                val id = s.str("id") ?: continue
+                val nm = s.str("name") ?: id
+                if (ContentFilter.isGame(id, nm)) continue
+                ratedTitles += SavedTitle(
+                    id, s.str("type") ?: "movie", nm,
+                    s.str("poster"), s.str("background"),
+                    s.optJSONArray("genres")?.strList() ?: emptyList(),
+                )
+            }
+            val hist = LinkedHashMap<String, WatchEntry>()
+            val ha = o.optJSONArray("history")
+            if (ha != null) for (i in 0 until ha.length()) {
+                val e = ha.optJSONObject(i) ?: continue
+                val key = e.str("key") ?: continue
+                val titleId = e.str("id") ?: key
+                val nm = e.str("name") ?: key
+                if (ContentFilter.isGame(titleId, nm)) continue
+                hist[key] = WatchEntry(
+                    key = key,
+                    id = titleId,
+                    type = e.str("type") ?: "movie",
+                    name = nm,
+                    poster = e.str("poster"),
+                    background = e.str("background"),
+                    genres = e.optJSONArray("genres")?.strList() ?: emptyList(),
+                    season = e.optInt("season", 0),
+                    episode = e.optInt("episode", 0),
+                    epTitle = e.optString("epTitle", ""),
+                    pos = e.optLong("pos", 0L),
+                    dur = e.optLong("dur", 0L),
+                    t = e.optLong("t", 0L),
+                    done = e.optBoolean("done", false),
+                )
+            }
+            return UserData(
+                name = o.str("name") ?: fallbackName,
+                ts = o.optLong("ts", 0L),
+                list = list,
+                trailers = trailers,
+                ratedTitles = ratedTitles,
+                history = hist,
+                searches = o.optJSONArray("searches")?.strList() ?: emptyList(),
+                ad = o.optBoolean("ad", false),
+                ratings = o.optJSONObject("ratings")?.let { r -> r.keys().asSequence().associateWith { k -> r.optInt(k, 0) }.filterValues { it != 0 } } ?: emptyMap(),
+            )
+        }
+    }
+}
+
+/** Guarda os dados de cada usuário neste aparelho. */
+class UserStore(context: Context) {
+    private val prefs = AppPrefs.open(context, "netcine_users")
+
+    var lastUser: String?
+        get() = prefs.getString("last", null)
+        set(v) { prefs.edit().putString("last", v).apply() }
+
+    /** Fica ligado quando o usuário toca em "Sair": na próxima abertura aparece a escolha de perfis. */
+    var signedOut: Boolean
+        get() = prefs.getBoolean("signed_out", false)
+        set(v) { prefs.edit().putBoolean("signed_out", v).apply() }
+
+    fun knownUsers(): List<String> =
+        try { JSONArray(prefs.getString("users", "[]")).strList() } catch (e: Exception) { emptyList() }
+
+    /** Renomeia um perfil sem perder lista, histórico e preferências. */
+    fun rename(oldName: String, newName: String): Boolean {
+        val data = load(oldName) ?: return false
+        val sameKey = oldName.equals(newName, true)
+        if (!sameKey && load(newName) != null) return false
+        val users = knownUsers().map { if (it.equals(oldName, true)) newName else it }
+        val e = prefs.edit()
+            .putString("u_" + newName.lowercase(), data.copy(name = newName).toJson().toString())
+            .putString("users", JSONArray(users).toString())
+        // Nomes diferentes que viram a mesma chave (só maiúsculas/minúsculas) não podem apagar o perfil.
+        if (!sameKey) e.remove("u_" + oldName.lowercase())
+        e.apply()
+        if (lastUser.equals(oldName, true)) lastUser = newName
+        return true
+    }
+
+    fun delete(name: String) {
+        val rest = knownUsers().filter { !it.equals(name, true) }
+        val e = prefs.edit().remove("u_" + name.lowercase()).putString("users", JSONArray(rest).toString())
+        if (lastUser.equals(name, true)) e.remove("last")
+        e.apply()
+    }
+
+    fun load(name: String): UserData? {
+        val raw = prefs.getString("u_" + name.lowercase(), null) ?: return null
+        return try { UserData.fromJson(JSONObject(raw), name) } catch (e: Exception) { null }
+    }
+
+    fun save(u: UserData) {
+        val users = knownUsers().toMutableList()
+        if (users.none { it.equals(u.name, true) }) users += u.name
+        prefs.edit()
+            .putString("u_" + u.name.lowercase(), u.toJson().toString())
+            .putString("users", JSONArray(users).toString())
+            .apply()
+    }
+
+    // ---- servidor de sincronização (Supabase), opcional
+    var serverUrl: String
+        get() = prefs.getString("srv_url", "") ?: ""
+        set(v) { prefs.edit().putString("srv_url", v.trim().trimEnd('/')).apply() }
+
+    var serverKey: String
+        get() = prefs.getString("srv_key", "") ?: ""
+        set(v) { prefs.edit().putString("srv_key", v.trim()).apply() }
+
+    val syncConfigured: Boolean get() = serverUrl.startsWith("http") && serverKey.length > 20
+}
+
+/** Sincronização com uma tabela `netcine_users` no Supabase (ver README). */
+class Sync(private val store: UserStore) {
+    private fun req(path: String) = Request.Builder()
+        .url(store.serverUrl + "/rest/v1/" + path)
+        .header("apikey", store.serverKey)
+        .header("Authorization", "Bearer " + store.serverKey)
+
+    /** null = esse nome ainda não existe no servidor. Lança exceção se não conseguir falar com o servidor. */
+    fun fetch(name: String): UserData? {
+        val r = req("netcine_users?username=eq.${android.net.Uri.encode(name.lowercase())}&select=data").get().build()
+        Http.client.newCall(r).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("Servidor respondeu ${resp.code}")
+            val arr = JSONArray(resp.body?.string() ?: "[]")
+            val data = arr.optJSONObject(0)?.optJSONObject("data") ?: return null
+            return UserData.fromJson(data, name)
+        }
+    }
+
+    fun push(u: UserData) {
+        val body = JSONObject().put("username", u.name.lowercase()).put("data", u.toJson()).toString()
+        val r = req("netcine_users?on_conflict=username")
+            .header("Prefer", "resolution=merge-duplicates,return=minimal")
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        Http.client.newCall(r).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("Servidor respondeu ${resp.code}")
+        }
+    }
+}

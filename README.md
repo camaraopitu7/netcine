@@ -16,10 +16,10 @@ Netcine é um aplicativo gratuito de streaming para Android. Ele reúne filmes e
 
 O código do aplicativo está nesta página, pronto para baixar e analisar:
 
-- `lumen/app/` — aplicativo Android em Kotlin e Jetpack Compose
-- `lumen/core/` — núcleo auxiliar em Rust
-- `lumen/fallback/old/` — configurações de build de versões anteriores
-- `lumen.zip` — o mesmo código empacotado para baixar de uma vez
+- `netcine/app/` — aplicativo Android em Kotlin e Jetpack Compose
+- `netcine/core/` — núcleo auxiliar em Rust
+- `netcine/fallback/old/` — configurações de build de versões anteriores
+- [`netcine.zip`](netcine.zip) — o mesmo código empacotado para baixar de uma vez
 
 ## Download
 

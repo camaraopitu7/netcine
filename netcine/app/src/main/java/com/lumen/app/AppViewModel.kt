@@ -1,0 +1,2331 @@
+package com.lumen.app
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+
+class DetailState(val seed: Meta) {
+    var meta by mutableStateOf<Meta?>(null)
+    var loading by mutableStateOf(true)
+    var season by mutableIntStateOf(-1)
+    var tab by mutableIntStateOf(0)
+}
+
+/** O que o botão "Assistir/Continuar" vai tocar. */
+data class ResumeTarget(
+    val video: Video?,
+    val entry: WatchEntry?,
+    val resume: Boolean,
+    val isNext: Boolean,
+)
+
+private const val LOCAL_PROFILE = "perfil"
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    private val repo = Repository(app)
+    private val users = UserStore(app)
+    private val downloads = Downloads(app)
+    private val appSettings = AppSettings(app)
+    var wifiOnlyPlay by mutableStateOf(appSettings.wifiOnlyPlay); private set
+    var wifiOnlyDownload by mutableStateOf(appSettings.wifiOnlyDownload); private set
+    var notificationsOn by mutableStateOf(appSettings.notifications); private set
+    fun changeWifiOnlyPlay(v: Boolean) { wifiOnlyPlay = v; appSettings.wifiOnlyPlay = v }
+    fun changeWifiOnlyDownload(v: Boolean) {
+        wifiOnlyDownload = v
+        appSettings.wifiOnlyDownload = v
+        downloads.wifiOnly = v
+        dlWifiOnly = v
+    }
+    fun changeNotifications(v: Boolean) { notificationsOn = v; appSettings.notifications = v }
+
+    private fun plain(t: String): String =
+        java.text.Normalizer.normalize(t.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+
+    /** Outros títulos da mesma coleção/franquia (o nome base aparece no nome do título). */
+    suspend fun collectionOf(m: Meta): List<Meta> {
+        val base = m.name.substringBefore(":").replace(Regex("\\s+(\\d+|[IVX]+)$"), "").trim()
+        if (base.length < 3) return emptyList()
+        val n = plain(base)
+        return runCatching { repo.search(addons, base) }.getOrDefault(emptyList())
+            .filter { it.id != m.id && plain(it.name).contains(n) }
+            .distinctBy { it.id }
+    }
+
+    // ---------------------------------------------------------------- estado geral
+    var user by mutableStateOf<UserData?>(null); private set
+    var tab by mutableIntStateOf(0)
+    var page by mutableStateOf<String?>(null)          // subpágina de Minha Netcine
+    var pageForward by mutableStateOf(true); private set
+    var downloadsOpen by mutableStateOf(false)         // tela de Downloads aberta pelo Início
+    var toastMsg by mutableStateOf<String?>(null); private set
+
+    // Preferências de download aplicadas de verdade no momento de baixar.
+    var dlWifiOnly by mutableStateOf(downloads.wifiOnly); private set
+    var dlSaver by mutableStateOf(downloads.saver); private set
+
+    var addons by mutableStateOf(listOf(ArchiveSource.addon)); private set
+    var homeRows by mutableStateOf<List<HomeRow>>(emptyList()); private set
+    var homeLoading by mutableStateOf(true); private set
+    var homeFilter by mutableStateOf<String?>(null)    // null, "series", "movie", "list"
+
+    var query by mutableStateOf(""); private set
+    var results by mutableStateOf<List<Meta>>(emptyList()); private set
+    var searching by mutableStateOf(false); private set
+    var searched by mutableStateOf(false); private set
+
+    /**
+     * Recomendações estáveis da sessão: calculadas uma vez quando os catálogos
+     * chegam e só mudam em ações do usuário (busca, avaliação, lista, consumo).
+     * Todas as abas usam a mesma lista para nada ficar trocando de lugar sozinho.
+     */
+    var recs by mutableStateOf<List<Meta>>(emptyList()); private set
+
+    // Teclado automático da aba Buscar (primeira abertura ou volta pelo "voltar").
+    var searchFocusPending by mutableStateOf(false); private set
+    private var searchOpenedOnce = false
+    private var searchLeftByBack = false
+
+    fun consumeSearchFocus(): Boolean {
+        if (!searchFocusPending) return false
+        searchFocusPending = false
+        return true
+    }
+
+    var detail by mutableStateOf<DetailState?>(null); private set
+
+    // Histórico real de navegação: cada voltar desfaz exatamente um passo do
+    // caminho do usuário, preservando a aba/coleção/anterior de onde veio.
+    private class DetailSnap(
+        val tab: Int,
+        val page: String?,
+        val detail: DetailState?,
+        val homeFilter: String?,
+        val downloadsOpen: Boolean,
+    )
+    private val detailStack = mutableListOf<DetailSnap>()
+    private val tabStack = mutableListOf<Int>()
+    private val pageStack = mutableListOf<String?>()
+    private var pageReturnToTab = false
+
+    /** Troca de aba pela barra inferior guardando a aba anterior. */
+    fun selectTab(index: Int) {
+        if (index == tab) {
+            if (index == 3) page = null
+            return
+        }
+        if (tab == 2) {
+            // Saiu da Buscar tocando em outra aba: não é mais "primeira abertura".
+            searchFocusPending = false
+            searchLeftByBack = false
+        }
+        if (index == 2) {
+            val wantFocus = !searchOpenedOnce || searchLeftByBack
+            searchOpenedOnce = true
+            searchLeftByBack = false
+            searchFocusPending = wantFocus
+        }
+        tabStack.add(tab)
+        if (tabStack.size > 30) tabStack.removeAt(0)
+        tab = index
+        // Aba de clipes: já deixa os primeiros trailers e vídeos prontos antes da tela abrir.
+        if (index == 1) warmClips(4)
+        downloadsOpen = false
+        page = null
+        pageStack.clear()
+        pageReturnToTab = false
+    }
+
+    /** Voltar na barra de abas: volta à aba anterior (ou Início, se não houver). */
+    fun goBackTab() {
+        val leaving = tab
+        downloadsOpen = false
+        page = null
+        pageStack.clear()
+        pageReturnToTab = false
+        detail = null
+        tab = if (tabStack.isNotEmpty()) tabStack.removeAt(tabStack.size - 1) else 0
+        if (leaving == 2) {
+            // Voltar (gesto/botão) até o Início: a próxima abertura da Buscar é nova.
+            searchLeftByBack = true
+            searchFocusPending = false
+        }
+    }
+
+    /** Vai para o Início limpando o caminho (usado pelo atalho de Downloads). */
+    fun goHome() {
+        if (tab == 2) searchLeftByBack = false
+        searchFocusPending = false
+        downloadsOpen = false
+        page = null
+        detail = null
+        tabStack.clear()
+        pageStack.clear()
+        pageReturnToTab = false
+        tab = 0
+    }
+
+    /** Abre uma subpágina de Minha Netcine guardando a página anterior. */
+    fun openPage(p: String) {
+        if (tab == 2) {
+            searchLeftByBack = false
+            searchFocusPending = false
+        }
+        if (tab != 3) {
+            tabStack.add(tab)
+            tab = 3
+            pageStack.clear()
+            page = null
+        }
+        if (page != p) {
+            pageStack.add(page)
+            page = p
+            pageForward = true
+        }
+        downloadsOpen = false
+        detail = null
+    }
+    var playing by mutableStateOf<PlayRequest?>(null); private set
+    var preparing by mutableStateOf(false); private set
+    var playError by mutableStateOf<String?>(null); private set
+
+    var installBusy by mutableStateOf(false); private set
+    var installMessage by mutableStateOf<String?>(null); private set
+    var directory by mutableStateOf<List<DirEntry>>(emptyList()); private set
+    var directoryLoading by mutableStateOf(false); private set
+    var directoryError by mutableStateOf<String?>(null); private set
+
+    // Perfis deste aparelho (até 5), como na Netflix.
+    var profiles by mutableStateOf<List<String>>(emptyList()); private set
+    var signedOut by mutableStateOf(false); private set
+    var showProfileSheet by mutableStateOf(false)
+    /** Abre o menu de perfil sem animação (usado ao voltar de Configurações, Conta ou Ajuda). */
+    var profileSheetInstant by mutableStateOf(false)
+
+    val adPreferred: Boolean get() = user?.ad == true
+
+    private var searchJob: Job? = null
+    private var homeJob: Job? = null
+    private var playJob: Job? = null
+    private var streamsJob: Job? = null
+    // Lidas e escritas por corrotinas diferentes (detalhe, player, catálogos).
+    private val streamCache = ConcurrentHashMap<String, List<StreamItem>>()
+
+    // para o player
+    private var curMeta: Meta? = null
+    private var curVideo: Video? = null
+    private var cand: List<StreamItem> = emptyList()
+    private var candIdx = 0
+    // A lista de fontes ainda está chegando enquanto a fonte lembrada já toca.
+    private var candPending = false
+
+    // tradução automática para português (texto original -> texto traduzido)
+    private val trMap = mutableStateMapOf<String, String>()
+    private val trAsked = HashSet<String>()
+    private val trGate = Semaphore(4)
+
+    // trailers: id do título -> id do clipe principal encontrado ("" quando não existe)
+    private val trailerCache = mutableStateMapOf<String, String>()
+    private val streamInfo = ConcurrentHashMap<String, Repository.StreamsResult>()
+
+    // Lista completa da aba "Trailers e mais" (vários trailers/temporadas).
+    private val trailerLists = mutableStateMapOf<String, List<TrailerClip>>()
+    private val trailerListCache = ConcurrentHashMap<String, List<TrailerClip>>()
+    private val runtimeLoading = ConcurrentHashMap.newKeySet<String>()
+    private val trailerQuickLoading = HashSet<String>()
+    private val trailerFullLoading = HashSet<String>()
+    private val trailerFailedIds = ConcurrentHashMap<String, MutableSet<String>>()
+
+    // Recomendações: trabalho de montagem e sinais da última busca.
+    private var recsJob: Job? = null
+    private var recsBuiltFor: String? = null
+    private var recSearchSeed: List<Meta> = emptyList()
+
+    init {
+        Translator.init(app)
+        TrailerSources.init(app)
+        ProfilePrefs.init(app)
+        reload()
+        profiles = users.knownUsers()
+        // Mantém os dados de versões antigas; na primeira vez, a tela pede para criar um perfil.
+        var start = if (users.signedOut) null else
+            users.lastUser?.let { users.load(it) } ?: users.load(LOCAL_PROFILE)
+        // O perfil único das versões antigas ganha um nome apresentável (sem atropelar um "Perfil" já existente).
+        if (start != null && start.name.equals(LOCAL_PROFILE, true) && !start.name.equals("Perfil", true) &&
+            users.load("Perfil") == null
+        ) {
+            users.rename(start.name, "Perfil")
+            start = users.load("Perfil") ?: start.copy(name = "Perfil")
+        }
+        profiles = users.knownUsers()
+        signedOut = start == null
+        user = start
+        if (start != null && users.knownUsers().none { it.equals(start.name, true) }) users.save(start)
+    }
+
+    fun toast(msg: String) {
+        if (msg.isBlank()) return
+        // Não repete a mesma mensagem em sequência (evita chuva de avisos).
+        if (toastMsg == msg) return
+        toastMsg = msg
+    }
+
+    fun clearToast() {
+        toastMsg = null
+    }
+
+    /**
+     * Devolve o texto em português. Se estiver em inglês, mostra o original por um instante,
+     * traduz em segundo plano e a tela se atualiza sozinha quando a tradução chega.
+     */
+    fun pt(text: String?): String? {
+        if (text.isNullOrBlank()) return text
+        trMap[text]?.let { return it }
+        if (!Translator.looksEnglish(text)) return text
+        Translator.cached(text)?.let { trMap[text] = it; return it }
+        if (text !in trAsked) viewModelScope.launch { ensurePt(text) }
+        return text
+    }
+
+    private suspend fun ensurePt(text: String?) {
+        if (text.isNullOrBlank()) return
+        trMap[text]?.let { return }
+        if (!Translator.looksEnglish(text)) return
+        Translator.cached(text)?.let { trMap[text] = it; return }
+        if (!trAsked.add(text)) return
+        val out = trGate.withPermit { Translator.translate(text) }
+        if (out != null) trMap[text] = out else trAsked.remove(text)
+    }
+
+    /** Traduz em segundo plano a sinopse e os primeiros episódios do título aberto. */
+    private fun warmTranslations(m: Meta) {
+        val texts = ArrayList<String>()
+        Synopsis.short(m.description, 210)?.let { texts += it }
+        m.videos.sortedWith(compareBy({ it.season }, { it.episode })).take(12).forEach { v ->
+            v.title.takeIf { it.isNotBlank() && it != "Episódio" }?.let { texts += it }
+            Synopsis.short(v.overview, 156)?.let { texts += it }
+        }
+        val todo = texts.distinct().filter { it !in trAsked && trMap[it] == null }
+        if (todo.isEmpty()) return
+        viewModelScope.launch {
+            todo.chunked(4).forEach { chunk ->
+                coroutineScope { chunk.forEach { async { ensurePt(it) } } }
+            }
+        }
+    }
+
+    private fun clipRaw(c: TrailerClip): String = c.sourceTitle ?: c.title
+
+    /** O título da fonte indica áudio dublado em português? */
+    private fun isDubbed(c: TrailerClip): Boolean {
+        val t = SearchRank.norm(clipRaw(c))
+        return t.contains("dublado") || t.contains("dublada") || t.contains("dublagem") ||
+            Regex("\\bdub\\b").containsMatchIn(t)
+    }
+
+    /** O título da fonte indica português (dublado, legendado ou produção nacional)? */
+    private fun isPortugueseClip(c: TrailerClip): Boolean {
+        val lang = c.language.orEmpty()
+        if (lang.equals("pt", true) || lang.equals("por", true) || lang.equals("pt-br", true)) return true
+        val t = SearchRank.norm(clipRaw(c))
+        return t.contains("portugues") || t.contains("brasil") || t.contains("nacional") ||
+            t.contains("pt br") || t.contains("ptbr") || t.contains("dublado") ||
+            t.contains("dublada") || t.contains("dublagem") || t.contains("legendado") ||
+            t.contains("legendada")
+    }
+
+    /** Texto com marcas de espanhol (título, descrição ou idioma declarado). */
+    private fun isSpanishClip(c: TrailerClip): Boolean {
+        val raw = clipRaw(c).lowercase()
+        val t = SearchRank.norm(clipRaw(c))
+        val esWords = listOf("tráiler", "película", "español", "versión", "próximamente", "estreno", "doblaje")
+        if (raw.any { it in "áéíóúñü" } && esWords.any { raw.contains(it) }) return true
+        val marks = listOf(
+            "doblado", "doblada", "doblaje", "subtitulado", "subtitulada", "castellano",
+            "latino", "latina", "espanol", "espanola", "pelicula", "proximamente",
+            "estreno", "solo en cines", "avance",
+        )
+        if (marks.any { t.contains(it) }) return true
+        return c.language.equals("es", true) && !isPortugueseClip(c)
+    }
+
+    // Palavras que indicam o começo do "miolo" do vídeo (o nome do filme/série vem antes).
+    private val clipMarkers = setOf(
+        "trailer", "teaser", "avance", "previa", "previas", "dublado", "dublada", "dublagem",
+        "legendado", "legendada", "oficial", "official", "novo", "nova", "final", "hd", "4k",
+        "cine", "cinema", "estreia", "assistir", "online", "movie", "filme",
+    )
+    private val clipExtra = setOf(
+        "temporada", "season", "parte", "part", "capitulo", "chapter", "episodio", "episode",
+        "volume", "vol", "nova", "novo", "new", "oficial", "official", "final", "hd", "4k",
+        "dublado", "legendado", "l", "e",
+    )
+    private val clipArticles = setOf("the", "a", "o", "os", "as", "um", "uma")
+    private val clipPartWords = setOf("parte", "part", "chapter", "capitulo", "volume", "vol")
+    private val clipPartRe = Regex("\\b(?:parte|part|chapter|capitulo|volume|vol)\\s+(\\d{1,2})\\b")
+    private val clipBad = listOf(
+        "resumo", "explicado", "parodia", "fan made", "fanmade", "review", "analise",
+        "react", "reaction", "gameplay", "melhores momentos", "teoria", "curiosidades",
+        "erros de", "making of", "bastidores", "entrevista", "podcast", "ao vivo",
+        "trailer fals", "filme completo", "full movie", "compilado", "compilation",
+        "episodio completo", "episodios completos",
+    )
+
+    /**
+     * Nome que vem antes de "Trailer/Teaser/Dublado..." no título do vídeo, com os
+     * números por extenso/romanos padronizados ("Parte Dois" = "Part Two" = "Parte 2").
+     * Se o vídeo começa com "Trailer Oficial | Nome...", usa também o trecho depois.
+     */
+    private fun clipBaseTokens(raw: String, year: String?): List<List<String>> {
+        val ts = SearchRank.clipTokens(raw)
+        var cut = ts.size
+        for (i in ts.indices) {
+            if (ts[i] in clipMarkers) { cut = i; break }
+        }
+        fun clean(list: List<String>): List<String> = if (year != null) list.filter { it != year } else list
+        val out = ArrayList<List<String>>()
+        val head = clean(ts.take(cut))
+        if (head.isNotEmpty()) out += head
+        if (head.isEmpty()) {
+            var i = 0
+            while (i < ts.size) {
+                val tok = ts[i]
+                val n = tok.toIntOrNull()
+                if (tok in clipMarkers || (n != null && n in 1..9)) i++ else break
+            }
+            val tail = clean(ts.drop(i))
+            if (tail.isNotEmpty()) out += tail
+        }
+        return out
+    }
+
+    /** Nomes alternativos do título (original + localizados), com e sem artigo inicial. */
+    private fun clipAliasVariants(aliases: List<String>): List<List<String>> {
+        val out = ArrayList<List<String>>()
+        val seen = HashSet<String>()
+        for (a in aliases) {
+            val toks = SearchRank.clipTokens(a)
+            if (toks.isEmpty()) continue
+            val list = ArrayList<List<String>>()
+            list += toks
+            if (toks.size > 1 && toks[0] in clipArticles) list += toks.drop(1)
+            for (v in list) {
+                val k = v.joinToString(" ")
+                if (k.isNotEmpty() && seen.add(k)) out += v
+            }
+        }
+        return out.sortedByDescending { it.size }
+    }
+
+    /** 100 = nome do vídeo é exatamente o título; 80 = título + temporada/parte/ligação. */
+    private fun clipBaseMatch(alias: List<String>, base: List<String>, isSeries: Boolean): Int {
+        if (alias.isEmpty() || base.isEmpty()) return 0
+        if (base == alias) return 100
+        if (base.size > alias.size && base.subList(0, alias.size) == alias) {
+            val extra = base.subList(alias.size, base.size)
+            // Em filme, número solto depois do título é sequência/parte errada; extras
+            // só valem se forem palavras de ligação. Em série, temporada e episódio valem.
+            if (isSeries || extra.all { it in clipExtra }) return 80
+        }
+        return 0
+    }
+
+    private fun clipMatch(aliases: List<String>, c: TrailerClip, isSeries: Boolean, year: String?): Int {
+        val variants = clipAliasVariants(aliases)
+        if (variants.isEmpty()) return 0
+        var best = 0
+        for (base in clipBaseTokens(clipRaw(c), year)) {
+            for (v in variants) {
+                val s = clipBaseMatch(v, base, isSeries)
+                if (s > best) best = s
+                if (best == 100) return 100
+            }
+        }
+        return best
+    }
+
+    /** Parte/sequência que o próprio título pede ("Parte 2", "Part Two", "II", "Inside Out 2"). */
+    private fun clipExpectedPart(aliases: List<String>): Int {
+        val toks = SearchRank.clipTokens(aliases.firstOrNull().orEmpty())
+        for (i in toks.indices) {
+            if (toks[i] in clipPartWords && i + 1 < toks.size) {
+                val n = toks[i + 1].toIntOrNull()
+                if (n != null && n in 1..20) return n
+            }
+        }
+        val last = toks.lastOrNull()?.toIntOrNull()
+        if (last != null && last in 2..20) return last
+        return 1
+    }
+
+    /** Parte/sequência dita no título do vídeo ("Duna: Parte 3" -> 3), quando houver. */
+    private fun clipResultPart(title: String): Int? {
+        val t = SearchRank.clipTokens(title).joinToString(" ")
+        return clipPartRe.find(t)?.groupValues?.get(1)?.toIntOrNull()
+    }
+
+    /** O título do vídeo cita outro ano (trailer do filme antigo/continuação errada)? */
+    private fun clipYearMismatch(c: TrailerClip, year: String?): Boolean {
+        if (year == null || year.length != 4) return false
+        val years = Regex("\\b(?:19|20)\\d{2}\\b").findAll(clipRaw(c)).map { it.value }.toList()
+        if (years.isEmpty()) return false
+        return year !in years
+    }
+
+    /**
+     * Uma nota do clipe: dublado em português vale muito mais que legendado/idioma
+     * original, e marcas de espanhol/outros idiomas derrubam o resultado. Duração de
+     * trailer ganha pontos; vídeo longo perde, para não abrir "filme completo".
+     */
+    private fun clipScore(c: TrailerClip, aliases: List<String>, year: String?, isSeries: Boolean): Int {
+        val raw = clipRaw(c)
+        val t = SearchRank.norm(raw)
+        val lang = c.language?.lowercase().orEmpty()
+        var s = 0
+        if (isDubbed(c)) {
+            s += 160
+        } else {
+            if (isPortugueseClip(c)) s += 48
+            if (t.contains("legendado") || t.contains("legendada") || t.contains("sub ")) s += 22
+        }
+        if (lang == "pt" || lang == "por" || lang == "pt-br") s += 12
+        if (isSpanishClip(c)) s -= 160
+        else if (lang in setOf("es", "fr", "it", "de", "ja", "ko", "ru", "ar")) s -= 90
+        if (t.contains("oficial") || t.contains("official")) s += 8
+        if (year != null && t.contains(year)) s += 16
+        val match = clipMatch(aliases, c, isSeries, year)
+        if (match == 100) {
+            val longest = aliases.maxOfOrNull { SearchRank.clipTokens(it).size } ?: 1
+            s += 78 + minOf(20, longest * 4)
+        } else if (match > 0) {
+            s += 50
+        }
+        val d = c.durationSeconds
+        if (d in 20..360) s += 14
+        else if (d in 361..600) s += 3
+        else if (d > 600) s -= 50
+        else if (d in 1..19) s -= 10
+        return s
+    }
+
+    /** O resultado realmente é trailer do título pedido (e não resumo, reação, sequência ou outro filme)? */
+    private fun clipRelevant(aliases: List<String>, c: TrailerClip, year: String? = null, isSeries: Boolean = false): Boolean {
+        val raw = clipRaw(c)
+        val t = SearchRank.norm(raw)
+        if (clipBad.any { t.contains(it) }) return false
+        if (!(t.contains("trailer") || t.contains("teaser") || t.contains("avance") ||
+                t.contains("previa") || t.contains("previas"))
+        ) return false
+        if (c.durationSeconds > 0 && c.durationSeconds !in 8..600) return false
+        if (!isSeries && clipYearMismatch(c, year)) return false
+        if (clipMatch(aliases, c, isSeries, year) <= 0) return false
+        if (!isSeries) {
+            val exp = clipExpectedPart(aliases)
+            val got = clipResultPart(raw)
+            if (got != null && got != exp) return false
+        }
+        return true
+    }
+
+    private fun mentionsSeason(title: String, season: Int): Boolean {
+        val t = SearchRank.norm(title)
+        if (t.contains("temporada $season") || t.contains("season $season") ||
+            t.contains("${season}ª") || t.contains("${season}a temporada")
+        ) return true
+        return Regex("\\bt$season\\b").containsMatchIn(t) ||
+            Regex("\\bs0?$season\\b").containsMatchIn(t)
+    }
+
+    private fun labelClips(list: List<TrailerClip>): List<TrailerClip> =
+        list.mapIndexed { i, c ->
+            c.copy(
+                title = when (i) {
+                    0 -> "Trailer oficial"
+                    1 -> "Trailer extra"
+                    else -> "Trailer extra $i"
+                },
+                season = null,
+            )
+        }
+
+    /** Clipe principal do título (já pronto para o player), ou null se ainda não há trailer. */
+    fun trailerClip(m: Meta): TrailerClip? {
+        val list = trailerLists[m.id] ?: return null
+        val id = trailerCache[m.id]
+        return list.firstOrNull { it.id == id } ?: list.firstOrNull()
+    }
+
+    fun trailerOf(m: Meta): String? = trailerClip(m)?.id
+
+    /** Verdadeiro enquanto a busca do trailer deste título ainda não terminou. */
+    fun trailerPending(m: Meta): Boolean =
+        trailerCache[m.id] == null && trailerLists[m.id] == null
+
+    /** Lista para a aba "Trailers e mais". */
+    fun trailersFor(m: Meta): List<TrailerClip> = trailerLists[m.id].orEmpty()
+
+    private fun yearOf(m: Meta): String? =
+        m.releaseInfo?.take(4)?.takeIf { it.length == 4 && it.all { ch -> ch.isDigit() } }
+
+    /**
+     * Busca rápida (feed de clipes e topo dos detalhes): procura primeiro em
+     * português. Se o resultado original já tem trailer dublado, usa na hora;
+     * se não, espera o título localizado e faz uma segunda busca em português.
+     */
+    private suspend fun quickTrailerList(m: Meta): List<TrailerClip> = coroutineScope {
+        if (Artwork.isChannel(m) || m.name.isBlank()) return@coroutineScope emptyList()
+        val key = m.id
+        val failed = trailerFailedIds[key]
+        fun ok(c: TrailerClip) = c.id.isNotBlank() && failed?.contains(c.id) != true
+        val year = yearOf(m)
+        val isSeries = m.type == "series"
+        val sem = Semaphore(4)
+        suspend fun search(q: String, limit: Int = 8): List<TrailerClip> =
+            sem.withPermit {
+                runCatching { withTimeoutOrNull(3_000) { TrailerSources.searchDailymotion(q, limit) } }
+                    .getOrNull().orEmpty()
+            }
+        fun rank(list: List<TrailerClip>, aliases: List<String>): List<TrailerClip> =
+            list.filter { ok(it) && clipRelevant(aliases, it, year, isSeries) }
+                .distinctBy { it.id }
+                .sortedWith(compareByDescending<TrailerClip> { clipScore(it, aliases, year, isSeries) })
+
+        val originalJob = async { search("${m.name} trailer dublado") }
+        val officialJob = async { search("${m.name} trailer oficial", 6) }
+        val titleJob = async {
+            runCatching { withTimeoutOrNull(3_000) { TrailerSources.titles(m.name, Artwork.imdbId(m.id), year) } }
+                .getOrNull().orEmpty()
+        }
+
+        val firstOriginal = originalJob.await()
+        val cachedAliases = TrailerSources.cachedTitles(m.name, Artwork.imdbId(m.id)) ?: listOf(m.name)
+        val firstDubbed = rank(firstOriginal, cachedAliases).filter { isDubbed(it) }
+        if (firstDubbed.isNotEmpty()) {
+            // Já tem dublado: não espera as outras buscas para o primeiro clipe abrir.
+            officialJob.cancel()
+            titleJob.cancel()
+            return@coroutineScope labelClips(firstDubbed.take(3))
+        }
+
+        val aliases = withTimeoutOrNull(2_300) { titleJob.await() }
+            ?.ifEmpty { listOf(m.name) } ?: listOf(m.name)
+        val aliasQueries = aliases.drop(1)
+            .filter { SearchRank.norm(it) != SearchRank.norm(m.name) }
+            .take(3)
+        val aliasResults = if (aliasQueries.isEmpty()) emptyList<TrailerClip>() else coroutineScope {
+            aliasQueries.map { q -> async { search("$q trailer dublado") } }.awaitAll().flatten()
+        }
+        val official = withTimeoutOrNull(1_200) { officialJob.await() }.orEmpty()
+        val all = rank(firstOriginal + aliasResults + official, aliases)
+        val dubbed = all.filter { isDubbed(it) }
+        val chosen = (if (dubbed.isNotEmpty()) dubbed else all).take(3)
+        if (chosen.isNotEmpty()) {
+            officialJob.cancel()
+            titleJob.cancel()
+            return@coroutineScope labelClips(chosen)
+        }
+
+        val ia = runCatching { withTimeoutOrNull(4_000) { TrailerSources.searchArchive(m.name, 3) } }
+            .getOrNull().orEmpty().filter { ok(it) && clipRelevant(aliases, it, year, isSeries) }.distinctBy { it.id }
+        return@coroutineScope labelClips(ia.take(2))
+    }
+
+    /**
+     * Carrega vários trailers de terceiros para a aba "Trailers e mais": Dailymotion
+     * (por temporada, oficial, dublado e legendado) e Internet Archive como reserva.
+     */
+    fun requestTrailers(m: Meta) {
+        val key = m.id
+        val cached = trailerListCache[key]
+        if (cached != null) {
+            if (trailerLists[key] !== cached) trailerLists[key] = cached
+            if (trailerCache[key].isNullOrBlank()) trailerCache[key] = cached.firstOrNull()?.id ?: ""
+            return
+        }
+        if (!trailerFullLoading.add(key)) return
+        viewModelScope.launch {
+            try {
+                val out = buildTrailerList(m)
+                val prev = trailerLists[key].orEmpty()
+                val merged = if (out.isEmpty()) prev else (out + prev.filter { p -> out.none { it.id == p.id } }).take(24)
+                if (merged.isNotEmpty()) {
+                    trailerListCache[key] = merged
+                    trailerLists[key] = merged
+                    val cur = trailerCache[key]
+                    trailerCache[key] = cur?.takeIf { id -> merged.any { it.id == id } } ?: merged.first().id
+                } else {
+                    trailerListCache[key] = emptyList()
+                    if (trailerLists[key].isNullOrEmpty()) {
+                        trailerLists[key] = emptyList()
+                        if (trailerCache[key].isNullOrBlank()) trailerCache[key] = ""
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                if (trailerCache[key] == null && trailerListCache[key] == null) trailerCache[key] = ""
+            } finally {
+                trailerFullLoading.remove(key)
+            }
+        }
+    }
+
+    private suspend fun buildTrailerList(m: Meta): List<TrailerClip> {
+        if (Artwork.isChannel(m) || m.name.isBlank()) return emptyList()
+        val failed = trailerFailedIds[m.id]
+        fun ok(c: TrailerClip) = c.id.isNotBlank() && failed?.contains(c.id) != true
+        val isSeries = m.type == "series"
+        val year = yearOf(m)
+        val aliases = runCatching {
+            withTimeoutOrNull(3_000) { TrailerSources.titles(m.name, Artwork.imdbId(m.id), year) }
+        }.getOrNull().orEmpty().ifEmpty { listOf(m.name) }
+        val ptName = aliases.drop(1).firstOrNull()
+
+        val seasons = if (m.type == "series") seasonsOf(m).filter { it > 0 }.take(8) else emptyList()
+        val queries = LinkedHashSet<Pair<String, Int?>>()
+        fun add(q: String, season: Int?) { queries += q to season }
+        if (m.type == "series" && seasons.size > 1) {
+            seasons.forEach { s ->
+                add("${m.name} temporada $s trailer dublado", s)
+                ptName?.let { add("$it temporada $s trailer dublado", s) }
+            }
+        }
+        add("${m.name} trailer dublado", null)
+        aliases.drop(1).take(3).forEach { add("$it trailer dublado", null) }
+        add("${m.name} trailer oficial", null)
+        add("${m.name} trailer legendado", null)
+        ptName?.let { add("$it trailer legendado", null) }
+
+        val sem = Semaphore(6)
+        val results = coroutineScope {
+            queries.map { (q, season) ->
+                async {
+                    val clips = sem.withPermit {
+                        runCatching { withTimeoutOrNull(4_500) { TrailerSources.searchDailymotion(q, 8) } }
+                            .getOrNull().orEmpty()
+                    }
+                    season to clips
+                }
+            }.awaitAll()
+        }
+
+        val seasonClips = LinkedHashMap<Int, MutableList<TrailerClip>>()
+        fun addSeasonClip(s: Int, c: TrailerClip) {
+            val list = seasonClips.getOrPut(s) { ArrayList() }
+            if (list.size < 3 && list.none { it.id == c.id }) list += c.copy(season = s)
+        }
+        val generic = ArrayList<TrailerClip>()
+        for ((season, clips) in results) {
+            for (c in clips) {
+                if (!ok(c) || !clipRelevant(aliases, c, year, isSeries)) continue
+                val title = c.sourceTitle ?: c.title
+                if (season != null) {
+                    if (mentionsSeason(title, season)) addSeasonClip(season, c)
+                    else {
+                        val other = seasons.firstOrNull { it != season && mentionsSeason(title, it) }
+                        if (other != null) addSeasonClip(other, c) else generic += c
+                    }
+                } else if (m.type == "series" && seasons.size > 1) {
+                    val matched = seasons.firstOrNull { mentionsSeason(title, it) }
+                    if (matched != null) addSeasonClip(matched, c) else generic += c
+                } else {
+                    generic += c
+                }
+            }
+        }
+
+        val final = LinkedHashMap<String, TrailerClip>()
+        fun put(c: TrailerClip, label: String, season: Int? = null) {
+            if (final.size >= 24 || final.containsKey(c.id)) return
+            final[c.id] = c.copy(title = label, season = season)
+        }
+
+        val rankedGeneric = generic.distinctBy { it.id }
+            .sortedWith(compareByDescending<TrailerClip> { clipScore(it, aliases, year, isSeries) })
+        val dubbedGeneric = rankedGeneric.filter { isDubbed(it) }
+        val official = (if (dubbedGeneric.isNotEmpty()) dubbedGeneric else rankedGeneric).firstOrNull()
+        if (official != null) put(official, "Trailer oficial")
+
+        seasonClips.toSortedMap().forEach { (s, list) ->
+            val sorted = list.distinctBy { it.id }
+                .sortedWith(compareByDescending<TrailerClip> { clipScore(it, aliases, year, isSeries) })
+                .take(3)
+            sorted.forEachIndexed { i, c ->
+                val label = if (sorted.size == 1) "Temporada $s" else "Temporada $s · ${i + 1}"
+                put(c, label, s)
+            }
+        }
+
+        var extras = 0
+        fun addExtra(c: TrailerClip, max: Int) {
+            if (final.size >= 24 || extras >= max || final.containsKey(c.id)) return
+            extras++
+            val label = if (extras == 1) "Trailer extra" else "Trailer extra $extras"
+            put(c, label)
+        }
+        val officialId = official?.id
+        val extrasSource = if (dubbedGeneric.isNotEmpty()) {
+            dubbedGeneric + rankedGeneric.filter { !isDubbed(it) }
+        } else rankedGeneric
+        extrasSource.forEach { c -> if (c.id != officialId) addExtra(c, 10) }
+
+        if (final.isEmpty()) {
+            val ia = runCatching { withTimeoutOrNull(4_500) { TrailerSources.searchArchive(m.name, 3) } }
+                .getOrNull().orEmpty()
+                .filter { ok(it) && clipRelevant(aliases, it, year, isSeries) }
+                .distinctBy { it.id }
+            ia.take(3).forEachIndexed { i, c ->
+                put(c, if (i == 0) "Trailer oficial" else "Trailer extra", null)
+            }
+        }
+        return final.values.toList()
+    }
+
+    /** Busca o trailer principal para o feed de clipes e para os detalhes.
+     *  Roda junto com a busca completa, sem esperar por ela. */
+    suspend fun loadTrailer(m: Meta) {
+        val key = m.id
+        if (trailerCache[key] != null) return
+        trailerLists[key]?.firstOrNull()?.let { c ->
+            trailerCache[key] = c.id
+            return
+        }
+        if (!trailerQuickLoading.add(key)) return
+        try {
+            val list = quickTrailerList(m)
+            val fullDone = trailerListCache[key]
+            if (fullDone == null) {
+                if (list.isNotEmpty()) {
+                    trailerLists[key] = list
+                    trailerCache[key] = list.first().id
+                } else if (trailerLists[key] == null) {
+                    trailerLists[key] = emptyList()
+                    trailerCache[key] = ""
+                }
+            } else {
+                if (trailerLists[key].isNullOrEmpty() && fullDone.isNotEmpty()) trailerLists[key] = fullDone
+                if (trailerCache[key].isNullOrBlank()) trailerCache[key] = fullDone.firstOrNull()?.id ?: ""
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            if (trailerCache[key] == null && trailerListCache[key] == null) trailerCache[key] = ""
+        } finally {
+            trailerQuickLoading.remove(key)
+        }
+    }
+
+    private val warmedTrailers = ConcurrentHashMap.newKeySet<String>()
+
+    /** Deixa os primeiros clipes prontos (trailer + endereço do vídeo) antes de abrir a aba. */
+    private fun warmClips(limit: Int = 4) {
+        val picks = recs.filter { it.poster != null || it.background != null }.take(limit)
+        picks.forEach { m -> warmTrailer(m) }
+    }
+
+    /** Aquece um título para o feed de clipes: procura o trailer e já resolve o stream. */
+    private fun warmTrailer(m: Meta) {
+        if (Artwork.isChannel(m) || m.name.isBlank()) return
+        val key = m.id
+        if (!warmedTrailers.add(key)) {
+            // Já aquecido: garante só o endereço, caso o trailer já tenha chegado.
+            trailerClip(m)?.let { c -> viewModelScope.launch { runCatching { TrailerSources.resolve(c) } } }
+            return
+        }
+        viewModelScope.launch {
+            runCatching { loadTrailer(m) }
+            val c = trailerClip(m)
+            if (c == null) {
+                warmedTrailers.remove(key)
+            } else {
+                runCatching { TrailerSources.resolve(c) }
+            }
+        }
+    }
+
+    /** O player recusou o clipe (fonte fora do ar ou sem permissão): passa para o próximo. */
+    fun trailerFailed(m: Meta, clip: TrailerClip) {
+        TrailerSources.forget(clip.id)
+        val key = m.id
+        val failed = trailerFailedIds.getOrPut(key) { ConcurrentHashMap.newKeySet<String>() }
+        if (failed.size < 10) failed += clip.id
+        val rest = trailerLists[key].orEmpty().filter { it.id != clip.id && it.id !in failed }
+        trailerListCache.remove(key)
+        if (rest.isNotEmpty()) {
+            trailerLists[key] = rest
+            trailerCache[key] = rest.first().id
+        } else {
+            trailerLists.remove(key)
+            trailerCache.remove(key)
+            if (failed.size < 10) {
+                viewModelScope.launch { loadTrailer(m) }
+            } else {
+                trailerLists[key] = emptyList()
+                trailerCache[key] = ""
+            }
+        }
+    }
+
+    /** Tenta buscar o trailer de novo, usado pelo botão "Tentar de novo" dos clipes. */
+    fun retryTrailer(m: Meta) {
+        val key = m.id
+        warmedTrailers.remove(key)
+        trailerFailedIds.remove(key)?.forEach { TrailerSources.reset(it) }
+        trailerCache.remove(key)
+        trailerListCache.remove(key)
+        trailerLists.remove(key)
+        viewModelScope.launch { loadTrailer(m) }
+    }
+
+    // ---------------------------------------------------------------- login e sincronização
+
+    /** Salva tudo o que mudou, localmente na hora e no servidor logo depois. */
+    private fun update(block: (UserData) -> UserData) {
+        val u = user ?: return
+        val n = block(u).copy(ts = System.currentTimeMillis())
+        user = n
+        persist(n)
+    }
+
+    // Gravar o perfil (histórico, lista, notas) em JSON na thread principal travava a tela
+    // a cada progresso salvo. Agora a gravação roda em segundo plano e só a mais recente vale.
+    private val saveLock = Any()
+    private var saveQueued: UserData? = null
+    private var saveRunning = false
+    private val saveScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+
+    private fun persist(n: UserData) {
+        synchronized(saveLock) {
+            saveQueued = n
+            if (saveRunning) return
+            saveRunning = true
+        }
+        saveScope.launch {
+            while (true) {
+                val next = synchronized(saveLock) {
+                    val q = saveQueued
+                    saveQueued = null
+                    if (q == null) saveRunning = false
+                    q
+                } ?: break
+                runCatching { users.save(next) }
+            }
+        }
+    }
+
+    fun flushPush() { /* sem sincronização por enquanto */ }
+
+    // ---------------------------------------------------------------- perfis
+
+    /** Entra em um perfil já existente (usado na tela "Quem está assistindo?"). */
+    fun enterProfile(name: String) {
+        val u = users.load(name) ?: run {
+            toast("Não encontrei esse perfil.")
+            return
+        }
+        users.signedOut = false
+        users.lastUser = u.name
+        user = u
+        signedOut = false
+        showProfileSheet = false
+        profileSheetInstant = false
+        tab = 0
+        page = null
+        detail = null
+        tabStack.clear()
+        pageStack.clear()
+        detailStack.clear()
+        playing = null
+        playInfos.clear()
+        streamCache.clear()
+        streamInfo.clear()
+        recsJob?.cancel()
+        recs = emptyList()
+        recsBuiltFor = null
+        recSearchSeed = emptyList()
+        searchOpenedOnce = false
+        searchLeftByBack = false
+        searchFocusPending = false
+        reload()
+    }
+
+    /** Troca de perfil mantendo tudo salvo no aparelho. */
+    fun switchProfile(name: String) {
+        if (user?.name.equals(name, true)) {
+            showProfileSheet = false
+            return
+        }
+        enterProfile(name)
+    }
+
+    /** Cria um perfil novo (até 5). Devolve false quando o nome é inválido ou repetido. */
+    fun createProfile(name: String): Boolean {
+        val n = name.trim().replace(Regex("\\s+"), " ")
+        when {
+            n.isEmpty() -> { toast("Digite um nome para o perfil."); return false }
+            n.length > 20 -> { toast("Use um nome com até 20 letras."); return false }
+            profiles.size >= 5 -> { toast("O limite é de 5 perfis neste aparelho."); return false }
+            profiles.any { it.equals(n, true) } -> { toast("Já existe um perfil com esse nome."); return false }
+        }
+        users.save(UserData(name = n, ts = System.currentTimeMillis(), ad = systemAd()))
+        profiles = users.knownUsers()
+        return true
+    }
+
+    fun renameProfile(old: String, newName: String): Boolean {
+        val n = newName.trim().replace(Regex("\\s+"), " ")
+        when {
+            n.isEmpty() -> { toast("Digite um nome para o perfil."); return false }
+            n.length > 20 -> { toast("Use um nome com até 20 letras."); return false }
+            !n.equals(old, true) && profiles.any { it.equals(n, true) } -> {
+                toast("Já existe um perfil com esse nome."); return false
+            }
+        }
+        if (!users.rename(old, n)) {
+            toast("Não consegui renomear o perfil.")
+            return false
+        }
+        profiles = users.knownUsers()
+        ProfilePrefs.rename(old, n)
+        if (user?.name.equals(old, true)) user = users.load(n)
+        users.lastUser = n
+        return true
+    }
+
+    fun deleteProfile(name: String) {
+        if (profiles.size <= 1) {
+            toast("É preciso ter pelo menos um perfil.")
+            return
+        }
+        users.delete(name)
+        ProfilePrefs.clear(name)
+        profiles = users.knownUsers()
+        if (user?.name.equals(name, true)) {
+            val next = profiles.firstOrNull()
+            if (next != null) enterProfile(next) else signOut()
+        }
+    }
+
+    /** Sai do perfil atual e volta para a escolha de perfis. */
+    fun signOut() {
+        users.signedOut = true
+        users.lastUser = null
+        user = null
+        signedOut = true
+        showProfileSheet = false
+        detail = null
+        playing = null
+        playInfos.clear()
+        tab = 0
+        page = null
+        tabStack.clear()
+        pageStack.clear()
+        detailStack.clear()
+        streamCache.clear()
+        streamInfo.clear()
+        recsJob?.cancel()
+        recs = emptyList()
+        recsBuiltFor = null
+        recSearchSeed = emptyList()
+        searchOpenedOnce = false
+        searchLeftByBack = false
+        searchFocusPending = false
+    }
+
+    fun openPrefs() = openProfileSection("prefs")
+    fun openAccount() = openProfileSection("conta")
+    fun openHelp() = openProfileSection("ajuda")
+
+    /**
+     * Abre Configurações, Conta ou Ajuda lembrando de onde a pessoa veio:
+     * do painel do perfil (voltar reabre o painel), da Minha Netcine (voltar volta
+     * para a Minha Netcine) ou de outra aba (voltar volta para aquela aba).
+     */
+    private fun openProfileSection(p: String) {
+        val fromSheet = showProfileSheet
+        val fromOtherTab = tab != 3
+        showProfileSheet = false
+        if (fromOtherTab) tabStack.add(tab)
+        tab = 3
+        pageStack.clear()
+        pageReturnToTab = !fromSheet && fromOtherTab
+        if (!fromSheet) pageStack.add(null)
+        page = p
+        pageForward = true
+        detail = null
+    }
+
+    /** Abre o painel do perfil já pronto, saindo de uma subpágina (ex.: "Perfis"). */
+    fun showProfileMenu() {
+        page = null
+        pageStack.clear()
+        pageReturnToTab = false
+        pageForward = false
+        profileSheetInstant = true
+        showProfileSheet = true
+    }
+
+    /**
+     * Volta uma tela dentro de Minha Netcine pelo caminho real: desfaz a última
+     * subpágina aberta; quando o caminho começou no menu do perfil (Configurações,
+     * Conta ou Ajuda), reabre o painel do perfil já pronto.
+     */
+    fun backPage() {
+        pageForward = false
+        if (pageStack.isNotEmpty()) {
+            page = pageStack.removeAt(pageStack.size - 1)
+            if (page == null && pageReturnToTab) {
+                pageReturnToTab = false
+                goBackTab()
+            }
+            return
+        }
+        pageReturnToTab = false
+        page = when (page) {
+            "prefs", "conta", "ajuda" -> {
+                profileSheetInstant = true
+                showProfileSheet = true
+                null
+            }
+            else -> null
+        }
+    }
+
+    // ---------------------------------------------------------------- Minha lista e histórico
+
+    fun inList(id: String) = user?.list?.any { it.id == id } == true
+
+    /** Registra que o trailer deste título foi assistido (aparece em "Trailers assistidos"). */
+    fun trailerSeen(m: Meta) {
+        val u = user ?: return
+        if (u.trailers.firstOrNull()?.id == m.id) return
+        update { x ->
+            x.copy(trailers = (listOf(SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres)) + x.trailers.filter { it.id != m.id }).take(20))
+        }
+    }
+
+    fun toggleList(m: Meta) {
+        val had = inList(m.id)
+        update { u ->
+            if (had) u.copy(list = u.list.filter { it.id != m.id })
+            else u.copy(list = u.list + SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres))
+        }
+        toast(if (had) "Removido da sua lista" else "Adicionado à sua lista")
+        refreshRecs(450, force = true)
+    }
+
+    fun ratingOf(id: String): Int = user?.ratings?.get(id) ?: 0
+
+    /** Avalia o título: -1 não gostei, 1 gostei, 2 amei. Tocar de novo na mesma nota remove. */
+    fun rate(m: Meta, value: Int) {
+        val cur = ratingOf(m.id)
+        update { u ->
+            val map = u.ratings.toMutableMap()
+            if (cur == value) map.remove(m.id) else map[m.id] = value
+            val saved = SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres)
+            val titles = if (cur == value) u.ratedTitles.filter { it.id != m.id } else (u.ratedTitles.filter { it.id != m.id } + saved)
+            u.copy(ratings = map, ratedTitles = titles)
+        }
+        toast(
+            when {
+                cur == value -> "Avaliação removida"
+                value == 2 -> "Você amou. Vamos sugerir mais títulos assim."
+                value == 1 -> "Você gostou. Anotado."
+                else -> "Ok, vamos sugerir menos títulos assim."
+            },
+        )
+        refreshRecs(450, force = true)
+    }
+
+    fun entryFor(key: String): WatchEntry? = user?.history?.get(key)
+
+    /** Último registro de qualquer episódio (ou do filme) desse título. */
+    fun latestFor(id: String): WatchEntry? =
+        user?.history?.values?.filter { it.id == id }?.maxByOrNull { it.t }
+
+    fun continueList(): List<WatchEntry> {
+        val u = user ?: return emptyList()
+        return u.history.values.groupBy { it.id }
+            .map { (_, v) -> v.maxByOrNull { it.t }!! }
+            // Posição 0 é um título/episódio que a pessoa voltou para o começo: não há o que continuar.
+            .filter { !it.done && it.dur > 0 && it.pos > 15_000 && !Artwork.isLive(it.id, it.type) }
+            .sortedByDescending { it.t }
+    }
+
+    fun historyList(): List<WatchEntry> {
+        val u = user ?: return emptyList()
+        return u.history.values.groupBy { it.id }
+            .map { (_, v) -> v.maxByOrNull { it.t }!! }
+            .filter { !Artwork.isLive(it.id, it.type) }
+            .sortedByDescending { it.t }
+    }
+
+    /** Títulos já baixados neste aparelho, para a página Downloads. */
+    fun downloadsList(): List<WatchEntry> =
+        historyList().filter { downloads.localUri(it.key) != null }
+
+    fun removeFromHistory(id: String) {
+        update { u -> u.copy(history = u.history.filterValues { it.id != id }) }
+    }
+
+    fun sortedVideos(m: Meta): List<Video> =
+        m.videos.filter { it.season > 0 || it.episode > 0 }.sortedWith(compareBy<Video>({ if (it.season == 0) Int.MAX_VALUE else it.season }, { it.episode }))
+            .ifEmpty { m.videos }
+
+    /** Nome da temporada: o que o add-on informar (ex.: "Parte 1"), ou "Temporada N". */
+    fun seasonLabel(m: Meta, season: Int): String {
+        if (season == 0) return "Extras"
+        val named = m.videos.firstOrNull { it.season == season && !it.seasonName.isNullOrBlank() }?.seasonName
+        return named ?: "Temporada $season"
+    }
+
+    /** Liga a audiodescrição de início só se o celular já estiver configurado para isso (acessibilidade). */
+    private fun systemAd(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 33) return false
+        val am = getApplication<Application>().getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+        return am?.isAudioDescriptionRequested == true
+    }
+
+    fun seasonsOf(m: Meta): List<Int> =
+        sortedVideos(m).map { it.season }.distinct()
+
+    fun target(m: Meta): ResumeTarget {
+        if (m.type != "series" || m.videos.isEmpty()) {
+            val e = entryFor(m.id)
+            return ResumeTarget(null, e, e != null && !e.done && e.pos > 15_000, false)
+        }
+        val vids = sortedVideos(m)
+        val last = latestFor(m.id) ?: return ResumeTarget(vids.firstOrNull(), null, false, false)
+        val cur = vids.firstOrNull { it.id == last.key } ?: return ResumeTarget(vids.firstOrNull(), null, false, false)
+        if (!last.done) return ResumeTarget(cur, last, last.pos > 15_000, false)
+        val idx = vids.indexOf(cur)
+        val nxt = vids.getOrNull(idx + 1)
+        return if (nxt != null) ResumeTarget(nxt, null, true, true) else ResumeTarget(vids.firstOrNull(), null, false, false)
+    }
+
+    // ---------------------------------------------------------------- início
+
+    /**
+     * Monta a lista estável de recomendações a partir dos catálogos já carregados.
+     * Com [force] = false só faz na primeira vez do perfil; as abas leem [recs].
+     */
+    private fun refreshRecs(debounceMs: Long = 0L, force: Boolean = true) {
+        val u = user ?: return
+        if (!force && recs.isNotEmpty() && recsBuiltFor == u.name) return
+        recsJob?.cancel()
+        recsJob = viewModelScope.launch {
+            if (debounceMs > 0) delay(debounceMs)
+            val cur = user ?: return@launch
+            val pool = homeRows.flatMap { it.items }
+                .filter { !Artwork.isChannel(it) && !ContentFilter.isGame(it.id, it.name) }
+                .distinctBy { it.id }
+            if (pool.isEmpty()) return@launch
+            val seed = recSearchSeed
+            val ranked = withContext(Dispatchers.Default) { Recs.rank(pool, cur, extra = seed) }
+            recs = ranked.take(80)
+            recsBuiltFor = cur.name
+            // Deixa o começo do feed de clipes pronto em segundo plano: ao tocar na aba,
+            // o primeiro trailer já abre tocando em vez de esperar a busca na internet.
+            launch {
+                delay(350)
+                warmClips(3)
+            }
+        }
+    }
+
+    fun reload() {
+        homeJob?.cancel()
+        // Add-ons já guardados no aparelho valem na hora; a internet atualiza em seguida.
+        val cachedAddons = runCatching { repo.cachedAddons() }.getOrDefault(addons)
+        if (cachedAddons.size > 1 || addons.size <= 1) addons = cachedAddons
+        homeJob = viewModelScope.launch {
+            if (homeRows.isEmpty()) homeLoading = true
+            // Primeiro as linhas guardadas: a tela acende preenchida, sem esqueleto cinza.
+            val cachedRows = runCatching { repo.cachedHomeRows(addons) }.getOrDefault(emptyList())
+            if (cachedRows.isNotEmpty() && homeRows.isEmpty()) {
+                homeRows = cachedRows
+                homeLoading = false
+                refreshRecs(250, force = false)
+            }
+            val fresh = repo.loadAddons()
+            addons = fresh
+            if (query.isNotBlank()) onQuery(query)
+            loadHome()
+        }
+    }
+
+    private fun reloadHomeOnly() {
+        homeJob?.cancel()
+        homeJob = viewModelScope.launch { loadHome() }
+    }
+
+    private suspend fun loadHome() {
+        if (homeRows.isEmpty()) homeLoading = true
+        val refs = repo.homeCatalogs(addons)
+        val done = ConcurrentHashMap<Int, HomeRow>()
+        // Mantém as linhas atuais até cada catálogo novo chegar.
+        homeRows.forEach { row ->
+            val i = refs.indexOfFirst { repo.rowTitle(it) == row.title }
+            if (i >= 0) done[i] = row
+        }
+        if (homeRows.isEmpty()) {
+            val cachedRows = runCatching { repo.cachedHomeRows(addons) }.getOrDefault(emptyList())
+            if (cachedRows.isNotEmpty()) {
+                homeRows = cachedRows
+                homeLoading = false
+                refreshRecs(250, force = false)
+            }
+        }
+        var lastEmit = 0L
+        coroutineScope {
+            refs.forEachIndexed { i, ref ->
+                launch {
+                    val items = runCatching { repo.fetchCatalog(ref) }.getOrDefault(emptyList())
+                    if (items.isNotEmpty()) {
+                        done[i] = HomeRow(repo.rowTitle(ref), items)
+                        // Várias linhas chegando juntas recompunham o Início a cada uma e
+                        // engasgavam a rolagem: agrupa as atualizações (no máx. ~6 por segundo).
+                        val now = System.currentTimeMillis()
+                        if (homeRows.isEmpty() || now - lastEmit > 160) {
+                            lastEmit = now
+                            homeRows = done.toSortedMap().values.toList()
+                        }
+                        // Assim que a primeira linha chega a tela já sai do esqueleto.
+                        homeLoading = false
+                    }
+                }
+            }
+        }
+        homeRows = done.toSortedMap().values.toList().ifEmpty { homeRows }
+        homeLoading = false
+        // Monta as recomendações uma vez, já com o conjunto completo de catálogos:
+        // durante o uso elas só mudam por ações do usuário (consumo, busca, lista/nota).
+        refreshRecs(0, force = false)
+    }
+
+    // ---------------------------------------------------------------- busca
+
+    /** Buscas recentes ficam na memória (não são salvas): repetir uma busca responde na hora. */
+    private val searchCache = object : LinkedHashMap<String, List<Meta>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Meta>>?) = size > 40
+    }
+    private val vocab = HashSet<String>()
+    private var searchSeq = 0
+
+    private fun learnVocab(list: List<Meta>) {
+        list.forEach { m -> SearchRank.tokens(m.name).filter { it.length >= 3 }.forEach { vocab.add(it) } }
+    }
+
+    private fun richness(m: Meta): Int =
+        (if (!m.description.isNullOrBlank()) 30 else 0) +
+            (if (m.videos.isNotEmpty()) 20 else 0) +
+            m.videos.count { !it.overview.isNullOrBlank() } * 2 +
+            m.genres.size * 3 +
+            (if (m.poster != null) 4 else 0) +
+            (if (m.background != null) 4 else 0)
+
+    /** Junta dois registros do mesmo título: mantém a arte, a sinopse e os episódios mais completos. */
+    private fun combineMeta(a: Meta, b: Meta): Meta {
+        val rich = if (richness(a) >= richness(b)) a else b
+        val poor = if (rich === a) b else a
+        return rich.copy(
+            poster = rich.poster ?: poor.poster,
+            background = rich.background ?: poor.background,
+            logo = rich.logo ?: poor.logo,
+            description = bestDescription(listOf(a.description, b.description)),
+            releaseInfo = rich.releaseInfo ?: poor.releaseInfo,
+            rating = rich.rating ?: poor.rating,
+            runtime = rich.runtime ?: poor.runtime,
+            genres = (rich.genres + poor.genres).distinct(),
+            videos = mergeVideoLists(rich.videos, poor.videos),
+            cast = (rich.cast + poor.cast).distinct(),
+            director = rich.director ?: poor.director,
+            ageRating = rich.ageRating ?: poor.ageRating,
+            posterShape = rich.posterShape ?: poor.posterShape,
+        )
+    }
+
+    /** Junta resultados repetidos (inclusive com ids diferentes) mantendo os metadados mais completos. */
+    private fun mergeMetas(base: List<Meta>, extra: List<Meta>): List<Meta> {
+        val out = ArrayList<Meta>(base.size + extra.size)
+        fun add(n: Meta) {
+            if (ContentFilter.isGame(n.id, n.name)) return
+            val nk = SearchRank.norm(n.name)
+            val ny = titleYear(n)
+            val idx = out.indexOfFirst { old ->
+                if (old.type != n.type || SearchRank.norm(old.name) != nk) return@indexOfFirst false
+                val oy = titleYear(old)
+                // Mesmo nome e tipo, mas anos claramente diferentes: são obras distintas.
+                oy == null || ny == null || oy == ny
+            }
+            if (idx >= 0) out[idx] = combineMeta(out[idx], n) else out.add(n)
+        }
+        base.forEach { add(it) }
+        extra.forEach { add(it) }
+        return out
+    }
+
+    private fun localPool(): List<Meta> {
+        val u = user
+        return (homeRows.flatMap { it.items } + (u?.list?.map { it.toMeta() } ?: emptyList()) +
+            (u?.history?.values?.map { it.toMeta() } ?: emptyList()) + (u?.ratedTitles?.map { it.toMeta() } ?: emptyList()))
+            .filter { !ContentFilter.isGame(it.id, it.name) }
+            .distinctBy { it.id }
+    }
+
+    /** Guarda no perfil as buscas que deram certo: elas viram sinal de gosto nas recomendações. */
+    private fun recordSearch(q: String) {
+        val term = q.trim().replace(Regex("\\s+"), " ").take(60)
+        if (term.length < 2) return
+        val u = user ?: return
+        val seeds = results.filter { !ContentFilter.isGame(it.id, it.name) }.take(6)
+        val seedChanged = seeds.map { it.id } != recSearchSeed.map { it.id }
+        if (seedChanged) recSearchSeed = seeds
+        val isNew = u.searches.firstOrNull()?.equals(term, ignoreCase = true) != true
+        if (isNew) {
+            update { x ->
+                x.copy(searches = (listOf(term) + x.searches.filter { !it.equals(term, ignoreCase = true) }).take(12))
+            }
+        }
+        if (isNew || seedChanged) refreshRecs(500, force = true)
+    }
+
+    fun onQuery(q: String) {
+        query = q
+        searchJob?.cancel()
+        val seq = ++searchSeq
+        val text = q.trim()
+        if (text.isBlank()) {
+            results = emptyList()
+            searching = false
+            searched = false
+            return
+        }
+        val key = SearchRank.norm(text)
+        // Resultado já conhecido aparece na hora, mas a busca continua em segundo plano
+        // para completar o que faltou da outra vez (add-on lento não some mais da lista).
+        val cached = searchCache[key].orEmpty()
+        val pool = localPool()
+        learnVocab(pool)
+        val local = SearchRank.local(pool, text)
+        val initial = mergeMetas(local, cached)
+        val u = user
+        results = SearchRank.rank(initial, text, u)
+        searched = initial.isNotEmpty()
+        searching = true
+        val sources = addons
+
+        // 2) Os add-ons respondem aos poucos: a lista aparece e melhora a cada resposta.
+        searchJob = viewModelScope.launch {
+            try {
+                delay(170)
+                // Se a pessoa parou de digitar e já há resultados, guarda a busca no perfil.
+                launch {
+                    delay(650)
+                    if (seq == searchSeq && results.isNotEmpty()) recordSearch(text)
+                }
+                var acc = initial
+                var received = false
+                suspend fun run(t: String) {
+                    try {
+                        repo.searchStream(sources, t).collect { got ->
+                            if (got.isNotEmpty()) received = true
+                            acc = mergeMetas(acc, got)
+                            learnVocab(got)
+                            if (seq == searchSeq) {
+                                results = SearchRank.rank(acc, text, u)
+                                searched = true
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Um add-on problemático não pode derrubar a busca inteira.
+                    }
+                }
+                run(text)
+                if (seq != searchSeq) return@launch
+                // 3) Nada bom? Tenta corrigir erro de digitação ou buscar pelas palavras principais.
+                if (acc.none { SearchRank.score(it, text) >= 40.0 }) {
+                    val fixed = SearchRank.correct(text, vocab)
+                    if (fixed != null) run(fixed)
+                    else SearchRank.tokens(text).filter { it.length >= 4 }.sortedByDescending { it.length }.take(2).forEach { run(it) }
+                }
+                if (seq != searchSeq) return@launch
+                // 4) Se nada chegou (ou só veio resultado fraco), tenta uma vez sem acento.
+                val plain = key
+                if ((!received || acc.none { SearchRank.score(it, text) >= 40.0 }) && plain.isNotEmpty() && plain != text.lowercase()) {
+                    run(plain)
+                }
+                if (seq != searchSeq) return@launch
+                val final = SearchRank.rank(acc, text, u)
+                results = final
+                searched = true
+                if (final.isNotEmpty()) {
+                    searchCache[key] = final
+                    recordSearch(text)
+                }
+            } finally {
+                if (seq == searchSeq) searching = false
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- add-ons
+
+    fun installAddon(url: String) {
+        viewModelScope.launch { doInstall(url) }
+    }
+
+    private suspend fun doInstall(url: String): Addon? {
+        installBusy = true
+        installMessage = null
+        return try {
+            val a = repo.install(url)
+            addons = addons.filter { it.transportUrl != a.transportUrl } + a
+            installMessage = "“${a.name}” instalado."
+            streamCache.clear()
+            reloadHomeOnly()
+            a
+        } catch (e: Exception) {
+            installMessage = "Não consegui instalar: ${friendlyError(e)}"
+            null
+        } finally {
+            installBusy = false
+        }
+    }
+
+    /** Importa um arquivo baixado no navegador (.json, .txt ou página salva do add-on). */
+    fun importAddonFile(uri: Uri) {
+        viewModelScope.launch {
+            installBusy = true
+            installMessage = "Lendo o arquivo…"
+            val text = withContext(Dispatchers.IO) { readImportFile(uri) }
+            if (text.isNullOrBlank()) {
+                installBusy = false
+                installMessage = "Não consegui ler o arquivo. Escolha um .json, .txt ou a página do add-on salva no navegador."
+                return@launch
+            }
+            doImport(text)
+        }
+    }
+
+    private fun readImportFile(uri: Uri): String? = try {
+        getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+            val sb = StringBuilder()
+            val buf = CharArray(8192)
+            var total = 0
+            input.bufferedReader().use { reader ->
+                while (true) {
+                    val n = reader.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > 2_000_000) break
+                    sb.append(buf, 0, n)
+                }
+            }
+            sb.toString().trimStart('\uFEFF')
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    private suspend fun doImport(text: String) {
+        val urls = AddonImporter.extract(text)
+        if (urls.isEmpty()) {
+            installBusy = false
+            installMessage = "Não achei um link de add-on nesse arquivo. Baixe o arquivo de instalação no site do add-on ou cole a URL do manifest.json."
+            return
+        }
+        installBusy = true
+        installMessage = "Importando ${urls.size} link(s)…"
+        var ok = 0
+        var fail = 0
+        var firstError = ""
+        for (url in urls) {
+            try {
+                val a = repo.install(url)
+                addons = addons.filter { it.transportUrl != a.transportUrl } + a
+                ok++
+            } catch (e: Exception) {
+                fail++
+                if (firstError.isEmpty()) firstError = friendlyError(e)
+            }
+        }
+        streamCache.clear()
+        addons = repo.loadAddons()
+        reloadHomeOnly()
+        installBusy = false
+        installMessage = when {
+            ok > 0 && fail == 0 -> "$ok add-on(s) importado(s)."
+            ok > 0 -> "$ok importado(s); $fail com problema. Primeiro: $firstError"
+            urls.size == 1 -> "Não consegui instalar: $firstError"
+            else -> "Nenhum dos ${urls.size} links funcionou. Primeiro: $firstError"
+        }
+    }
+
+    private fun friendlyError(e: Exception): String {
+        val m = e.message?.trim().orEmpty()
+        return when {
+            m.startsWith("HTTP 401") -> "o add-on pede login ou configuração (HTTP 401)."
+            m.startsWith("HTTP 403") -> "o add-on bloqueou o acesso (HTTP 403)."
+            m.startsWith("HTTP 404") -> "o endereço não existe (HTTP 404). Confira se é o manifest.json."
+            m.contains("timeout", true) || m.contains("timed out", true) -> "o add-on demorou demais para responder."
+            m.contains("Unable to resolve host", true) || m.contains("Failed to connect", true) -> "sem conexão com o add-on."
+            m.isBlank() -> "erro desconhecido"
+            else -> m
+        }
+    }
+
+    fun retryAddon(a: Addon) = installAddon(a.transportUrl)
+
+    /** Abre o site do add-on para configurar (quando ele exige configuração antes de fornecer vídeo). */
+    fun openAddonSite(a: Addon) {
+        val site = runCatching {
+            val u = java.net.URI(a.baseUrl)
+            val port = if (u.port > 0) ":${u.port}" else ""
+            "${u.scheme}://${u.host}$port"
+        }.getOrDefault(a.baseUrl)
+        val open = Intent(Intent.ACTION_VIEW, Uri.parse(site)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { getApplication<Application>().startActivity(open) }
+            .onFailure { toast("Não encontrei um navegador para abrir o site do add-on.") }
+    }
+
+    fun loadDirectory(force: Boolean = false) {
+        if (directoryLoading || (directory.isNotEmpty() && !force)) return
+        viewModelScope.launch {
+            directoryLoading = true
+            directoryError = null
+            try {
+                directory = repo.directory()
+            } catch (e: Exception) {
+                directoryError = "Não consegui carregar o catálogo de add-ons (${e.message ?: "sem conexão"})."
+            } finally {
+                directoryLoading = false
+            }
+        }
+    }
+
+    fun removeAddon(a: Addon) {
+        if (a.builtin) return
+        repo.remove(a.transportUrl)
+        addons = addons.filter { it.transportUrl != a.transportUrl }
+        installMessage = "“${a.name}” removido."
+        streamCache.clear()
+        reloadHomeOnly()
+    }
+
+    private val adRegex = Regex("audio ?-?descri|descriptive (audio|video)", RegexOption.IGNORE_CASE)
+
+    /** Liga ou desliga a audiodescrição. Ao ligar, instala sozinho um add-on com audiodescrição, se faltar. */
+    fun setAdPreferred(on: Boolean) {
+        update { it.copy(ad = on) }
+        if (!on) {
+            toast("Audiodescrição desligada")
+            return
+        }
+        if (addons.any { adRegex.containsMatchIn(it.name + " " + it.description) }) {
+            toast("Audiodescrição ligada")
+            return
+        }
+        viewModelScope.launch {
+            toast("Procurando um add-on de audiodescrição…")
+            val dir = try { repo.directory() } catch (e: Exception) {
+                toast("Sem conexão para procurar o add-on de audiodescrição.")
+                return@launch
+            }
+            val hit = dir.firstOrNull { adRegex.containsMatchIn(it.name + " " + it.description) && "stream" in it.resources }
+                ?: dir.firstOrNull { adRegex.containsMatchIn(it.name + " " + it.description) }
+            if (hit == null) {
+                toast("Não achei um add-on de audiodescrição no catálogo. A faixa só toca se a fonte já a trouxer.")
+                return@launch
+            }
+            val a = doInstall(hit.url)
+            toast(if (a != null) "Add-on “${a.name}” instalado" else "Não consegui instalar o add-on de audiodescrição.")
+        }
+    }
+
+    // ---------------------------------------------------------------- detalhes
+
+    /** Caminho rápido do Cinemeta pelo id IMDb: episódios aparecem antes do meta completo. */
+    private suspend fun quickCinemetaMeta(m: Meta): Meta? {
+        val tt = Artwork.imdbId(m.id) ?: return null
+        val q = runCatching { withTimeoutOrNull(3_000) { AddonApi.cinemetaMeta(m.type, tt) } }.getOrNull() ?: return null
+        return q.copy(
+            poster = q.poster ?: m.poster,
+            background = q.background ?: m.background,
+            logo = q.logo ?: m.logo,
+            description = q.description ?: m.description,
+            releaseInfo = q.releaseInfo ?: m.releaseInfo,
+            genres = q.genres.ifEmpty { m.genres },
+            posterShape = q.posterShape ?: m.posterShape,
+        )
+    }
+
+    /**
+     * Aplica a duração real já baixada (em memória) a todos os episódios do
+     * título aberto, sem apagar nada que o add-on tenha mandado.
+     */
+    private fun applyEpisodeRuntimes(d: DetailState, rts: Map<Int, Int>) {
+        if (rts.isEmpty()) return
+        val cur = d.meta ?: d.seed
+        if (cur.type != "series" || cur.videos.isEmpty()) return
+        var changed = false
+        val vids = cur.videos.map { v ->
+            val label = EpisodeRuntime.format(rts[EpisodeRuntime.key(v.season, v.episode)])
+            if (label != null && v.runtime != label) {
+                changed = true
+                v.copy(runtime = label)
+            } else v
+        }
+        if (changed) d.meta = cur.copy(videos = vids)
+    }
+
+    /** Busca uma única vez por série a duração de cada episódio e atualiza a tela quando chega. */
+    private fun enrichEpisodeRuntimes(d: DetailState, m: Meta) {
+        if (m.type != "series") return
+        val imdb = Artwork.imdbId(m.id) ?: return
+        EpisodeRuntime.memory(imdb)?.let { rts ->
+            applyEpisodeRuntimes(d, rts)
+            return
+        }
+        if (!runtimeLoading.add(imdb)) return
+        viewModelScope.launch {
+            val rts = withTimeoutOrNull(15_000) {
+                runCatching { EpisodeRuntime.load(getApplication(), imdb) }.getOrDefault(emptyMap())
+            } ?: emptyMap()
+            runtimeLoading.remove(imdb)
+            if (rts.isNotEmpty() && detail?.seed?.id == m.id) applyEpisodeRuntimes(d, rts)
+        }
+    }
+
+    fun openDetail(m: Meta) {
+        // Guarda exatamente a tela atual (inclusive a aba/coleção do título anterior
+        // e a aba de origem) para o voltar refazer o caminho passo a passo.
+        detailStack.add(DetailSnap(tab, page, detail, homeFilter, downloadsOpen))
+        if (detailStack.size > 40) detailStack.removeAt(0)
+        val d = DetailState(m)
+        d.meta = m
+        detail = d
+        com.lumen.app.ui.Preload.warmBackdrop(getApplication<Application>().applicationContext, m)
+        warmTranslations(m)
+        // O trailer começa a ser procurado já na abertura, para tocar sozinho
+        // assim que a tela de detalhes aparece, sem tela preta esperando; o
+        // endereço do vídeo já é resolvido junto para o primeiro quadro sair rápido.
+        viewModelScope.launch {
+            runCatching { loadTrailer(m) }
+            trailerClip(m)?.let { c -> runCatching { TrailerSources.resolve(c) } }
+        }
+        requestTrailers(m)
+        if (m.type == "series" && m.videos.isEmpty()) {
+            viewModelScope.launch {
+                val quick = quickCinemetaMeta(m) ?: return@launch
+                if (detail?.seed?.id != m.id) return@launch
+                val merged = combineMeta(d.meta ?: m, quick)
+                d.meta = merged
+                d.loading = false
+                enrichEpisodeRuntimes(d, merged)
+                warmTranslations(merged)
+                requestTrailers(merged)
+            }
+        }
+        viewModelScope.launch {
+            // Aquece as fontes já ao abrir: canal ao vivo e filme usam o próprio id.
+            val quickWarm = if (Artwork.isLive(m.id, m.type) || m.type == "movie") m.id else null
+            if (quickWarm != null) launch { runCatching { cachedStreams(m.type, quickWarm) } }
+            val full = repo.meta(addons, m.type, m.id)
+            val shown = if (full != null) {
+                full.copy(
+                    poster = full.poster ?: m.poster,
+                    background = full.background ?: m.background,
+                    description = full.description ?: m.description,
+                    releaseInfo = full.releaseInfo ?: m.releaseInfo,
+                    genres = full.genres.ifEmpty { m.genres },
+                    posterShape = full.posterShape ?: m.posterShape,
+                )
+            } else m
+            val prev = d.meta
+            val mergedShown = if (prev != null && prev !== m && prev !== shown) combineMeta(prev, shown) else shown
+            d.meta = mergedShown
+            d.loading = false
+            enrichEpisodeRuntimes(d, mergedShown)
+            if (mergedShown !== m) warmTranslations(mergedShown)
+            if (mergedShown !== m) requestTrailers(mergedShown)
+            // Algumas fontes abrem sem sinopse ou com episódios sem resumo. Nesse caso
+            // procura o mesmo título em outra fonte (pelo nome) e completa os dados.
+            val needsFill = mergedShown.description.isNullOrBlank() ||
+                (mergedShown.type == "series" && mergedShown.videos.any { it.overview.isNullOrBlank() })
+            if (needsFill) {
+                launch {
+                    val extra = runCatching { repo.fallbackMeta(addons, mergedShown.type, mergedShown.id, mergedShown.name) }.getOrNull()
+                    val cur = d.meta
+                    if (extra != null && cur != null && detail?.seed?.id == m.id) {
+                        val filled = combineMeta(cur, extra)
+                        d.meta = filled
+                        enrichEpisodeRuntimes(d, filled)
+                        warmTranslations(filled)
+                    }
+                }
+            }
+            // Já aquece a lista de fontes em segundo plano para o "Assistir"
+            // responder rápido — inclusive no episódio que vai continuar.
+            val warmId = when {
+                Artwork.isLive(mergedShown.id, mergedShown.type) -> mergedShown.id
+                mergedShown.type == "movie" -> mergedShown.id
+                else -> target(mergedShown).video?.id
+            }
+            if (warmId != null && warmId != quickWarm) {
+                launch { runCatching { cachedStreams(mergedShown.type, warmId) } }
+            }
+        }
+    }
+
+    fun closeDetail() {
+        if (detail == null) return
+        // Fechar os detalhes nunca deixa um carregamento pendente abrir o player depois.
+        if (preparing) cancelPreparing()
+        val snap = if (detailStack.isNotEmpty()) detailStack.removeAt(detailStack.size - 1) else null
+        if (snap != null) {
+            tab = snap.tab
+            page = snap.page
+            homeFilter = snap.homeFilter
+            downloadsOpen = snap.downloadsOpen
+            detail = snap.detail
+        } else {
+            detail = null
+        }
+    }
+
+    private suspend fun cachedStreams(type: String, id: String): List<StreamItem> {
+        val key = "$type|$id"
+        streamCache[key]?.let { return it }
+        val r = repo.streams(addons, type, id)
+        streamInfo[key] = r
+        if (r.items.isNotEmpty()) streamCache[key] = r.items
+        return r.items
+    }
+
+    // Guarda a fonte que realmente tocou neste aparelho. Na próxima vez o vídeo
+    // abre na hora, sem esperar add-on nenhum; as fontes novas chegam depois,
+    // prontas para a troca automática se essa falhar.
+    private val prefs = AppPrefs.open(app, "netcine")
+    private val savedSources = HashSet<String>()
+
+    private fun lastSource(key: String): StreamItem? {
+        val raw = prefs.getString("lastsrc::$key", null) ?: return null
+        val o = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        if (System.currentTimeMillis() - o.optLong("t") > 6 * 60 * 60 * 1000L) return null
+        val url = o.optString("url")
+        if (!playableUrl(url)) return null
+        val headers = HashMap<String, String>()
+        o.optJSONObject("headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
+        return StreamItem(
+            source = o.optString("source"),
+            name = o.optString("name"),
+            title = o.optString("title"),
+            url = url,
+            quality = o.optString("quality"),
+            dubbed = o.optBoolean("dubbed"),
+            headers = headers,
+            audioDescription = o.optBoolean("ad"),
+        )
+    }
+
+    private fun rememberSource(key: String, s: StreamItem) {
+        if (s.source == "local") return
+        val mark = "$key|${s.url}"
+        if (!savedSources.add(mark)) return
+        val o = JSONObject()
+            .put("url", s.url)
+            .put("source", s.source)
+            .put("name", s.name)
+            .put("title", s.title)
+            .put("quality", s.quality)
+            .put("dubbed", s.dubbed)
+            .put("ad", s.audioDescription)
+            .put("t", System.currentTimeMillis())
+            .put("headers", JSONObject(s.headers as Map<*, *>))
+        prefs.edit().putString("lastsrc::$key", o.toString()).apply()
+    }
+
+    /**
+     * Primeiro lote de fontes: volta assim que um add-on responde e deixa os
+     * demais chegando em segundo plano. É o que faz o "Assistir" abrir rápido.
+     */
+    private suspend fun firstStreams(m: Meta, id: String): List<StreamItem> {
+        val key = "${m.type}|$id"
+        streamCache[key]?.let { return it }
+        val first = CompletableDeferred<List<StreamItem>>()
+        streamsJob?.cancel()
+        streamsJob = viewModelScope.launch {
+            try {
+                repo.streamsFlow(addons, m.type, id).collect { r ->
+                    streamInfo[key] = r
+                    if (r.items.isNotEmpty()) {
+                        streamCache[key] = r.items
+                        if (!first.isCompleted) first.complete(r.items)
+                    }
+                }
+                if (!first.isCompleted) first.complete(emptyList())
+            } catch (e: CancellationException) {
+                if (!first.isCompleted) first.complete(emptyList())
+                throw e
+            }
+        }
+        // Teto curto: o player abre com o primeiro add-on que responder e os
+        // demais continuam chegando em segundo plano.
+        return withTimeoutOrNull(4_800) { first.await() } ?: emptyList()
+    }
+
+    /** Explica com clareza por que não há vídeo, em vez de uma mensagem genérica. */
+    private fun noSourceMessage(type: String, id: String): String {
+        val info = streamInfo["$type|$id"]
+        return when {
+            info == null || info.askedAddons == 0 ->
+                "Nenhum add-on instalado entrega vídeo para este título. Em Minha Netcine > Add-ons, instale um que entregue links diretos."
+            info.torrents > 0 ->
+                "Os add-ons só acharam links de torrent, que o Netcine não toca. Use um add-on que entregue links diretos (por exemplo, um configurado com seu serviço de debrid)."
+            info.failedAddons >= info.askedAddons ->
+                "Os add-ons de vídeo não responderam agora. O servidor deles pode estar fora do ar — tente de novo em instantes ou instale outro add-on em Minha Netcine > Configurações do aplicativo > Add-ons."
+            info.others > 0 ->
+                "Os add-ons só devolveram avisos ou páginas externas (login, configuração ou anúncio). Instale um add-on que entregue links diretos de vídeo."
+            else -> "Os add-ons instalados não têm este título. Tente instalar outro add-on de vídeo em Minha Netcine > Configurações do aplicativo > Add-ons."
+        }
+    }
+
+    fun share(m: Meta) {
+        val link = if (m.id.startsWith("tt")) "https://www.imdb.com/title/${m.id}/" else ""
+        val text = "Estou assistindo ${m.name} no Netcine." + if (link.isNotEmpty()) "\n$link" else ""
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        val chooser = Intent.createChooser(send, "Compartilhar").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        getApplication<Application>().startActivity(chooser)
+    }
+
+    fun changeDlWifiOnly(value: Boolean) {
+        dlWifiOnly = value
+        wifiOnlyDownload = value
+        appSettings.wifiOnlyDownload = value
+        downloads.wifiOnly = value
+    }
+
+    fun changeDlSaver(value: Boolean) {
+        dlSaver = value
+        downloads.saver = value
+    }
+
+    /** Só baixa no Wi-Fi quando a pessoa pediu; avisa e devolve false se estiver no celular. */
+    private fun canDownloadNow(): Boolean {
+        if (!dlWifiOnly) return true
+        val cm = getApplication<Application>()
+            .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        val onWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        if (!onWifi) {
+            toast("Conecte-se ao Wi-Fi para baixar. Você pode mudar isso em Downloads > Configurar.")
+            return false
+        }
+        return true
+    }
+
+    fun download(m: Meta, video: Video?) {
+        val key = video?.id ?: m.id
+        viewModelScope.launch {
+            if (downloads.localUri(key) != null) { toast("Já está baixado"); return@launch }
+            if (downloads.isStarted(key)) { toast("O download já foi iniciado. Veja a notificação."); return@launch }
+            if (!canDownloadNow()) return@launch
+            toast("Preparando o download…")
+            val list = cachedStreams(m.type, key)
+            val label = if (video != null) "${m.name} T${video.season}:E${video.episode}" else m.name
+            // Com "Economizar espaço" ligado, começa pela versão mais leve da fonte.
+            val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
+            val ok = ordered.firstOrNull { downloads.start(key, label, it) } != null
+            toast(
+                when {
+                    ok -> "Download iniciado. Acompanhe na notificação."
+                    list.isEmpty() -> noSourceMessage(m.type, key)
+                    else -> "Não consegui baixar este título. Esta fonte não permite download."
+                },
+            )
+        }
+    }
+
+    /** Baixa todos os episódios da temporada, um depois do outro, e avisa o resultado no fim. */
+    fun downloadSeason(m: Meta, season: Int) {
+        val eps = sortedVideos(m).filter { it.season == season }
+        if (eps.isEmpty()) { toast("Não achei episódios desta temporada."); return }
+        viewModelScope.launch {
+            if (!canDownloadNow()) return@launch
+            toast("Preparando ${eps.size} episódios…")
+            var started = 0
+            var skipped = 0
+            var failed = 0
+            for (v in eps) {
+                if (downloads.localUri(v.id) != null || downloads.isStarted(v.id)) { skipped++; continue }
+                val list = runCatching { cachedStreams(m.type, v.id) }.getOrDefault(emptyList())
+                val label = "${m.name} T${v.season}:E${v.episode}"
+                val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
+                val ok = ordered.firstOrNull { downloads.start(v.id, label, it) } != null
+                if (ok) started++ else failed++
+            }
+            toast(
+                when {
+                    started > 0 && failed == 0 -> "Baixando $started episódios. Acompanhe na notificação."
+                    started > 0 -> "Baixando $started episódios; $failed sem fonte de download."
+                    skipped == eps.size -> "Esta temporada já foi baixada."
+                    else -> noSourceMessage(m.type, eps.first().id)
+                },
+            )
+        }
+    }
+
+    // ---------------------------------------------------------------- reprodução
+
+    /**
+     * Dados daquilo que está/estava tocando, identificados pela chave do pedido.
+     * O player avisa o progresso já na saída: nessa hora outro episódio pode ter
+     * começado ou o pedido atual já pode estar fechado, então guardar esta cópia
+     * evita gravar a posição no título errado ou perder o último ponto assistido.
+     */
+    private data class PlayInfo(
+        val id: String,
+        val type: String,
+        val name: String,
+        val poster: String?,
+        val background: String?,
+        val genres: List<String>,
+        val season: Int,
+        val episode: Int,
+        val epTitle: String,
+        val live: Boolean,
+        val source: StreamItem,
+    )
+    private val playInfos = HashMap<String, PlayInfo>()
+
+    /** A melhor fonte primeiro. Com audiodescrição ligada, as fontes com audiodescrição vêm antes. */
+    private fun pick(streams: List<StreamItem>): List<StreamItem> {
+        val ad = streams.filter { it.audioDescription }
+        val rest = streams.filter { !it.audioDescription }
+        return if (adPreferred && ad.isNotEmpty()) ad + rest else rest + ad
+    }
+
+    /** Toca direto: continua de onde parou, ou começa do primeiro episódio. */
+    fun quickPlay(m: Meta) {
+        playJob?.cancel()
+        playJob = viewModelScope.launch {
+            preparing = true
+            try {
+                var full = if (m.type == "series" && m.videos.isEmpty()) repo.meta(addons, m.type, m.id) ?: m else m
+                if (m.type == "series" && full.videos.isEmpty()) {
+                    full = runCatching { repo.fallbackMeta(addons, m.type, full.id, full.name) }.getOrNull() ?: full
+                }
+                val merged = full.copy(poster = full.poster ?: m.poster, background = full.background ?: m.background, genres = full.genres.ifEmpty { m.genres }, posterShape = full.posterShape ?: m.posterShape)
+                val t = target(merged)
+                startPlayback(merged, t.video, 0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                preparing = false
+                toast("Não consegui abrir este título. ${e.message ?: "Tente novamente."}")
+            }
+        }
+    }
+
+    fun playVideo(m: Meta, video: Video?) {
+        playJob?.cancel()
+        playJob = viewModelScope.launch {
+            preparing = true
+            startPlayback(m, video, 0)
+        }
+    }
+
+    fun playEpisode(videoId: String) {
+        val m = curMeta ?: return
+        val v = m.videos.firstOrNull { it.id == videoId } ?: return
+        playVideo(m, v)
+    }
+
+    /** Baixa um episódio da série que está aberta no player. */
+    fun downloadEpisode(videoId: String) {
+        val m = curMeta ?: return
+        val v = m.videos.firstOrNull { it.id == videoId } ?: return
+        download(m, v)
+    }
+
+    /** Sinopse curta do episódio já em português, com uma linha de reserva quando falta. */
+    fun episodeOverview(v: Video, max: Int = 220): String {
+        val t = pt(Synopsis.short(v.overview, max))?.takeIf { it.isNotBlank() }
+        if (t != null) return t
+        val m = curMeta ?: return ""
+        return Synopsis.fallbackEpisode(m, v.season, v.episode)
+    }
+
+    /** Nome legível da temporada a partir dos episódios que vieram no pedido. */
+    fun seasonNameOf(episodes: List<Video>, season: Int): String {
+        if (season <= 0) return "Extras"
+        val named = episodes.firstOrNull { it.season == season && !it.seasonName.isNullOrBlank() }?.seasonName
+        return named ?: "Temporada $season"
+    }
+
+    fun hasNext(): Boolean = nextVideo() != null
+
+    private fun nextVideo(): Video? {
+        val m = curMeta ?: return null
+        val v = curVideo ?: return null
+        val vids = sortedVideos(m)
+        val i = vids.indexOfFirst { it.id == v.id }
+        return if (i >= 0) vids.getOrNull(i + 1) else null
+    }
+
+    fun playNext() {
+        val m = curMeta ?: return
+        val n = nextVideo() ?: return
+        playVideo(m, n)
+    }
+
+    /** O player não conseguiu tocar esta fonte: tenta a seguinte sem perguntar nada. */
+    fun onPlayerFailed(): Boolean {
+        val m = curMeta ?: return false
+        // O primeiro lote pode ter trazido só o add-on mais rápido. Antes de desistir,
+        // usa as fontes que chegaram em segundo plano.
+        val key = curVideo?.id ?: m.id
+        streamCache["${m.type}|$key"]?.let { cached ->
+            val fresh = pick(cached).filter { playableUrl(it.url) }
+            if (fresh.size > cand.size) {
+                val url = cand.getOrNull(candIdx)?.url
+                cand = fresh
+                val i = fresh.indexOfFirst { it.url == url }
+                // Se a fonte que falhou era a lembrada de outra sessão, ela não
+                // está na lista nova: começa do melhor resultado desta vez.
+                candIdx = i
+            }
+        }
+        if (candIdx + 1 >= cand.size) {
+            // A fonte lembrada falhou e as novas ainda não chegaram: espera o
+            // primeiro lote e já toca o melhor resultado dele.
+            if (!candPending) return false
+            candPending = false
+            val v = curVideo
+            playJob?.cancel()
+            playJob = viewModelScope.launch {
+                preparing = true
+                // tenta a próxima fonte em silêncio, sem popup repetido
+                val failedUrl = cand.getOrNull(candIdx)?.url
+                val fresh = withTimeoutOrNull(6_000) {
+                    var l = streamCache["${m.type}|$key"]
+                    while (l == null) {
+                        delay(150)
+                        l = streamCache["${m.type}|$key"]
+                    }
+                    l
+                }
+                val list = fresh
+                    ?.let { pick(it).filter { s -> playableUrl(s.url) && s.url != failedUrl } }
+                    .orEmpty()
+                if (list.isEmpty()) {
+                    preparing = false
+                    toast(noSourceMessage(m.type, key))
+                } else {
+                    cand = list
+                    startPlayback(m, v, 0, reuse = true)
+                }
+            }
+            return true
+        }
+        val v = curVideo
+        val next = candIdx + 1
+        playJob?.cancel()
+        playJob = viewModelScope.launch {
+            preparing = true
+            toast("Esta fonte demorou. Tentando outra…")
+            startPlayback(m, v, next, reuse = true)
+        }
+        return true
+    }
+
+    private fun playableUrl(url: String): Boolean =
+        url.startsWith("http://", true) || url.startsWith("https://", true) ||
+            url.startsWith("content://", true) || url.startsWith("file://", true)
+
+    private suspend fun startPlayback(m: Meta, video: Video?, index: Int, reuse: Boolean = false) {
+        try {
+            playError = null
+            val key = video?.id ?: m.id
+            val live = Artwork.isLive(m.id, m.type) || (video != null && Artwork.isLive(video.id, m.type))
+            // A legenda é buscada junto com as fontes: assim ela não soma
+            // segundos ao início do vídeo. Canal ao vivo não tem legenda.
+            val subsJob: Deferred<List<SubtitleItem>>? =
+                if (!live && addons.any { a -> a.resources.any { it.name == "subtitles" } }) {
+                    viewModelScope.async<List<SubtitleItem>> {
+                        withTimeoutOrNull(1_200) { repo.subtitles(addons, m.type, key) } ?: emptyList()
+                    }
+                } else null
+            if (!reuse && wifiOnlyPlay && downloads.localUri(key) == null && !isOnWifi(getApplication())) {
+                preparing = false
+                toast("A reprodução só no Wi-Fi está ligada. Conecte-se a um Wi-Fi ou mude isso em Configurações do aplicativo.")
+                return
+            }
+            if (!reuse) {
+                curMeta = m
+                curVideo = video
+                val local = downloads.localUri(key)
+                if (local != null) {
+                    candPending = false
+                    cand = listOf(StreamItem("local", "Baixado", "", local, "", false, emptyMap()))
+                } else {
+                    val remembered = if (adPreferred || live) null else lastSource(key)
+                    if (remembered != null) {
+                        // Fonte que já tocou neste aparelho: o vídeo abre na hora.
+                        cand = listOf(remembered)
+                        candPending = true
+                        viewModelScope.launch { runCatching { firstStreams(m, key) } }
+                    } else {
+                        candPending = false
+                        val list = firstStreams(m, key)
+                        cand = pick(list).filter { playableUrl(it.url) }
+                        if (adPreferred && cand.none { it.audioDescription } && cand.isNotEmpty()) {
+                            toast("Esta fonte não tem audiodescrição. Tocando a melhor opção disponível.")
+                        }
+                    }
+                }
+            }
+            candIdx = index
+            val s = cand.getOrNull(index)
+            if (s == null) {
+                preparing = false
+                toast(noSourceMessage(m.type, key))
+                return
+            }
+            if (!playableUrl(s.url)) {
+                preparing = false
+                toast("Esta fonte não tem um link de vídeo válido. Tente outro add-on.")
+                return
+            }
+            val subs: List<SubtitleItem> = subsJob?.await() ?: emptyList()
+
+            val allEps = if (video != null) sortedVideos(m) else emptyList()
+            val entry = entryFor(key)
+            val title = if (video != null) "T${video.season}:E${video.episode} \"${video.title}\"" else m.name
+            currentCoroutineContext().ensureActive()
+            if (playInfos.size >= 24 && key !in playInfos) playInfos.clear()
+            playInfos[key] = PlayInfo(
+                id = m.id, type = m.type, name = m.name, poster = m.poster, background = m.background,
+                genres = m.genres, season = video?.season ?: 0, episode = video?.episode ?: 0,
+                epTitle = video?.title ?: "", live = live, source = s,
+            )
+            playing = PlayRequest(
+                url = s.url,
+                title = title,
+                headers = s.headers,
+                subtitles = subs,
+                key = key,
+                startMs = if (!live && entry != null && !entry.done && entry.pos > 15_000) entry.pos else 0L,
+                durMs = if (!live && entry != null) entry.dur else 0L,
+                episodes = allEps,
+                currentVideoId = video?.id,
+                art = m.background ?: m.poster,
+                hasNext = nextVideo() != null,
+                adOn = adPreferred,
+                live = live,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Nenhuma falha de add-on pode fechar o aplicativo.
+            preparing = false
+            toast("Não consegui preparar o vídeo. ${e.message ?: "Tente novamente."}")
+        } finally {
+            preparing = false
+        }
+    }
+
+    /**
+     * Guarda o ponto do vídeo que tocou (ou limpa o progresso antigo quando a
+     * pessoa volta para o começo). A chave vem do próprio player: assim o aviso
+     * final, que chega depois de fechar o player ou trocar de episódio, nunca
+     * cai no título errado nem é descartado.
+     */
+    fun saveProgress(key: String, pos: Long, dur: Long) {
+        val info = playInfos[key] ?: return
+        if (info.live || dur <= 0L) return
+        val at = pos.coerceIn(0L, dur)
+        val done = at > dur * 0.95
+        val u = user ?: return
+        val existing = u.history[key]
+        if (at < 15_000L && !done) {
+            // Voltou para o começo (ou saiu antes de andar): o progresso antigo
+            // precisa sumir, senão o título continuaria "no meio" e retomaria lá.
+            if (existing == null || existing.done || existing.pos == 0L) return
+            update { x ->
+                val cur = x.history[key]
+                if (cur == null || cur.done || cur.pos == 0L) x
+                else x.copy(history = x.history + (key to cur.copy(pos = 0L, dur = dur, t = System.currentTimeMillis(), done = false)))
+            }
+            return
+        }
+        // Só guarda a fonte depois que o vídeo realmente andou: assim a próxima
+        // abertura é instantânea sem arriscar fixar um link que não funciona.
+        if (at > 20_000L) rememberSource(key, info.source)
+        val before = u.history.values.filter { it.id == info.id }
+        val firstSeen = before.isEmpty()
+        val wasDone = before.any { it.done }
+        update { x ->
+            x.copy(
+                history = x.history + (key to WatchEntry(
+                    key = key, id = info.id, type = info.type, name = info.name,
+                    poster = info.poster, background = info.background, genres = info.genres,
+                    season = info.season, episode = info.episode, epTitle = info.epTitle,
+                    pos = if (done) dur else at, dur = dur, t = System.currentTimeMillis(), done = done,
+                )),
+            )
+        }
+        // Consumo novo (primeiro episódio do título ou fim) atualiza as recomendações
+        // com calma, sem recalcular a cada segundo de player.
+        if (firstSeen || (done && !wasDone)) refreshRecs(1_200, force = true)
+    }
+
+    /** Primeiro "voltar" durante o carregamento do player: cancela sem fechar os detalhes. */
+    fun cancelPreparing() {
+        if (playing != null) return
+        playJob?.cancel()
+        playJob = null
+        preparing = false
+    }
+
+    fun stopPlaying() {
+        playJob?.cancel()
+        playJob = null
+        preparing = false
+        playing = null
+    }
+}

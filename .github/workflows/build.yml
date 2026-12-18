@@ -8,7 +8,7 @@ on:
   push:
     branches: [main, master]
     paths:
-      - 'lumen/**'
+      - 'netcine/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: lumen
+        working-directory: netcine
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -29,7 +29,7 @@ jobs:
         run: cargo install cargo-ndk --locked
       - name: Testar e compilar o núcleo
         continue-on-error: true
-        working-directory: lumen/core
+        working-directory: netcine/core
         run: |
           cargo test
           cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs build --release
@@ -37,7 +37,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: jnilibs
-          path: lumen/app/src/main/jniLibs
+          path: netcine/app/src/main/jniLibs
           if-no-files-found: ignore
 
   build:
@@ -47,15 +47,15 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: lumen
+        working-directory: netcine
     steps:
       - uses: actions/checkout@v4
       - name: Preparar assinatura
         working-directory: .
         run: |
           if [ -n "${{ secrets.NETCINE_KEYSTORE_B64 }}" ]; then
-            mkdir -p lumen/keystore
-            echo "${{ secrets.NETCINE_KEYSTORE_B64 }}" | base64 -d > lumen/keystore/netcine.p12
+            mkdir -p netcine/keystore
+            echo "${{ secrets.NETCINE_KEYSTORE_B64 }}" | base64 -d > netcine/keystore/netcine.p12
             echo "Chave de assinatura preparada."
           else
             echo "Sem chave de assinatura; usando a assinatura de depuração."
@@ -69,7 +69,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: jnilibs
-          path: lumen/app/src/main/jniLibs
+          path: netcine/app/src/main/jniLibs
       - name: Instalar Android SDK 37 (se existir)
         continue-on-error: true
         run: |
@@ -100,15 +100,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: netcine-apk
-          path: lumen/netcine.apk
+          path: netcine/netcine.apk
       - uses: actions/upload-artifact@v4
         with:
           name: netcine-apk-tv
-          path: lumen/netcine-tv.apk
+          path: netcine/netcine-tv.apk
       - name: Enviar o log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: log-build
-          path: lumen/logs/
+          path: netcine/logs/
           if-no-files-found: ignore
