@@ -213,6 +213,13 @@ fun SettingsScreen(vm: AppViewModel) {
             }
             SRow("user", "Conta", null, external = true) { vm.openPage("conta") }
 
+            Section("Apoie o projeto")
+            SRow(
+                "heart", "Apoie o Netcine",
+                "Faça uma doação via Pix e veja os créditos do desenvolvedor.",
+                chevron = true,
+            ) { vm.openPage("doacao") }
+
             Section("Diagnóstico")
             SRow("cloud", "Verifique a rede", null) {
                 dialog = "Verifique a rede" to "Testando a conexão…"

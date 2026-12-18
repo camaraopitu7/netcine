@@ -61,6 +61,10 @@ private val GLYPHS: Map<String, List<Glyph>> = mapOf(
     "plus" to listOf(Glyph("M12 5v14M5 12h14")),
     "check" to listOf(Glyph("M5 12.5l4.5 4.5L19 7")),
     "share" to listOf(Glyph("M12 15V3M7 8l5-5 5 5"), Glyph("M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6")),
+    "copy" to listOf(
+        Glyph("M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z"),
+        Glyph("M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"),
+    ),
     "download" to listOf(Glyph("M12 3v12M7 10l5 5 5-5"), Glyph("M5 20h14")),
     "chev" to listOf(Glyph("M6 9l6 6 6-6")),
     "close" to listOf(Glyph("M6 6l12 12M18 6L6 18")),

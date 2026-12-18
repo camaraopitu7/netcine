@@ -636,6 +636,7 @@ fun TvPreferences(vm: AppViewModel) {
             PrefItem("download", "Downloads", "Títulos baixados neste aparelho") { vm.openPage("downloads") },
             PrefItem("clock", "Histórico", "Tudo o que você já assistiu") { vm.openPage("hist") },
             PrefItem("user", "Conta", "Dados do perfil e do aplicativo") { vm.openPage("conta") },
+            PrefItem("heart", "Apoie o Netcine", "Doação via Pix e créditos do desenvolvedor") { vm.openPage("doacao") },
             PrefItem("help", "Ajuda", "Dúvidas frequentes") { vm.openPage("ajuda") },
             PrefItem("swap", "Trocar de perfil", "${vm.profiles.size} perfil(is) neste aparelho") { vm.signOut() },
         )
