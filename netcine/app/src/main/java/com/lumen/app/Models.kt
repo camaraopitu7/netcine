@@ -110,6 +110,14 @@ data class TrailerClip(
     val directUrl: String? = null,
     /** Idioma declarado pela fonte (ex.: "pt"), para priorizar trailers em português. */
     val language: String? = null,
+    /** Canal que publicou o vídeo (ex.: "AdoroCinema"), usado para preferir fontes confiáveis. */
+    val owner: String? = null,
+    /** O canal é verificado na fonte, sinal de trailer oficial em vez de reupload. */
+    val verified: Boolean = false,
+    /** Visualizações na fonte, usadas como sinal de qualidade/popularidade. */
+    val views: Long = 0,
+    /** A fonte indica vídeo de canal/criador (pede inscrição/like), não trailer puro. */
+    val spam: Boolean = false,
 )
 
 data class StreamItem(

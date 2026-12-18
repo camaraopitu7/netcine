@@ -291,6 +291,69 @@ object TrailerSources {
     private suspend fun httpGet(url: String): String? =
         runCatching { withTimeoutOrNull(2_800) { Http.get(url, retries = 1) } }.getOrNull()
 
+    // Lista de trailers já escolhida para um título, guardada por alguns dias para
+    // abrir os detalhes sem esperar a busca (o stream ainda é resolvido na hora).
+    private const val LIST_TTL = 7 * 24 * 3600_000L
+
+    fun cachedList(key: String): List<TrailerClip>? {
+        val p = prefs ?: return null
+        val raw = p.getString("list:$key", null) ?: return null
+        if (System.currentTimeMillis() - p.getLong("listAt:$key", 0L) > LIST_TTL) return null
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return null
+        val out = ArrayList<TrailerClip>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id")
+            if (id.isBlank()) continue
+            out += TrailerClip(
+                id = id,
+                title = o.optString("title"),
+                sourceTitle = o.optString("sourceTitle").takeIf { it.isNotBlank() && it != "null" },
+                duration = o.optString("duration").takeIf { it.isNotBlank() && it != "null" },
+                durationSeconds = o.optInt("durationSeconds", 0),
+                season = if (o.has("season") && !o.isNull("season")) o.optInt("season") else null,
+                poster = o.optString("poster").takeIf { it.isNotBlank() && it != "null" },
+                source = o.optString("source"),
+                directUrl = o.optString("directUrl").takeIf { it.isNotBlank() && it != "null" },
+                language = o.optString("language").takeIf { it.isNotBlank() && it != "null" },
+                owner = o.optString("owner").takeIf { it.isNotBlank() && it != "null" },
+                verified = o.optBoolean("verified", false),
+                views = o.optLong("views", 0L),
+                spam = o.optBoolean("spam", false),
+            )
+        }
+        return out.takeIf { it.isNotEmpty() }
+    }
+
+    fun saveList(key: String, list: List<TrailerClip>) {
+        val p = prefs ?: return
+        if (list.isEmpty()) return
+        val arr = JSONArray()
+        list.take(12).forEach { c ->
+            arr.put(JSONObject().apply {
+                put("id", c.id)
+                put("title", c.title)
+                put("sourceTitle", c.sourceTitle ?: JSONObject.NULL)
+                put("duration", c.duration ?: JSONObject.NULL)
+                put("durationSeconds", c.durationSeconds)
+                put("season", c.season ?: JSONObject.NULL)
+                put("poster", c.poster ?: JSONObject.NULL)
+                put("source", c.source)
+                put("directUrl", c.directUrl ?: JSONObject.NULL)
+                put("language", c.language ?: JSONObject.NULL)
+                put("owner", c.owner ?: JSONObject.NULL)
+                put("verified", c.verified)
+                put("views", c.views)
+                put("spam", c.spam)
+            })
+        }
+        p.edit().putString("list:$key", arr.toString()).putLong("listAt:$key", System.currentTimeMillis()).apply()
+    }
+
+    fun removeList(key: String) {
+        prefs?.edit()?.remove("list:$key")?.remove("listAt:$key")?.apply()
+    }
+
     /** Já resolvido e ainda válido, para o player abrir sem esperar rede. */
     fun cached(id: String): TrailerStream? = cache[id]?.takeIf { it.expiresAt > System.currentTimeMillis() }
 
@@ -367,7 +430,7 @@ object TrailerSources {
         val out = searchGate.withPermit {
             withContext(Dispatchers.IO) {
                 val url = "https://api.dailymotion.com/videos?search=${Uri.encode(query)}" +
-                    "&fields=id,title,duration,thumbnail_720_url,language&limit=$count&sort=relevance"
+                    "&fields=id,title,description,duration,thumbnail_720_url,language,owner.screenname,owner.verified,views_total&limit=$count&sort=relevance"
                 val req = Request.Builder()
                     .url(url)
                     .header("User-Agent", Http.PLAYER_UA)
@@ -384,6 +447,15 @@ object TrailerSources {
                     val duration = if (o.isNull("duration")) 0 else o.optInt("duration", 0)
                     val poster = jstr(o, "thumbnail_720_url")
                     val lang = jstr(o, "language")
+                    val owner = jstr(o, "owner.screenname")
+                    val verified = o.optBoolean("owner.verified", false)
+                    val views = o.optLong("views_total", 0L)
+                    val desc = SearchRank.norm(jstr(o, "description").orEmpty())
+                    val creator = !verified && listOf(
+                        "youtube", "youtu be", "se inscreva", "inscreva se", "sininho",
+                        "curta e compartilhe", "like e compartilhe", "no canal", "do canal",
+                        "nosso canal", "meu canal",
+                    ).any { desc.contains(it) }
                     list += TrailerClip(
                         id = "dm:$vid",
                         title = title,
@@ -393,6 +465,10 @@ object TrailerSources {
                         poster = poster,
                         source = "Dailymotion",
                         language = lang,
+                        owner = owner,
+                        verified = verified,
+                        views = views,
+                        spam = creator,
                     )
                 }
                 list

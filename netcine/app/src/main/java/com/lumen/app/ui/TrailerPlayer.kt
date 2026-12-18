@@ -38,24 +38,6 @@ import com.lumen.app.TrailerSources
 import kotlinx.coroutines.delay
 
 /**
- * Ponto em que cada clipe parou (ao sair de foco, ao rolar para longe ou ao sair
- * do aplicativo), para voltar exatamente de lá quando o trailer aparecer de novo.
- */
-private object TrailerPosition {
-    private val positions = HashMap<String, Long>()
-
-    @Synchronized
-    fun get(id: String): Long = positions[id] ?: 0L
-
-    @Synchronized
-    fun save(id: String, ms: Long) {
-        if (ms <= 0L) return
-        if (positions.size > 120 && id !in positions) positions.clear()
-        positions[id] = ms
-    }
-}
-
-/**
  * Liga a barra de progresso e os controles do trailer ao player que está tocando.
  * A posição é atualizada pelo próprio [TrailerPlayer] e o arrasto da barra chama [seekTo].
  */
@@ -156,7 +138,7 @@ fun TrailerPlayer(
         // Começa a tocar com pouco buffer (primeiro quadro mais rápido) e mantém
         // uma reserva maior depois, para o clipe não engasgar no meio.
         val load = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(1_000, 15_000, 350, 700)
+            .setBufferDurationsMs(600, 15_000, 200, 500)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         ExoPlayer.Builder(context)
@@ -175,8 +157,6 @@ fun TrailerPlayer(
                 volume = 0f
                 playWhenReady = false
                 prepare()
-                val saved = TrailerPosition.get(clip.id)
-                if (saved > 0L) seekTo(saved)
             }
     }
 
@@ -197,9 +177,6 @@ fun TrailerPlayer(
         exo.addListener(l)
         controller?.attach(exo)
         onDispose {
-            // Guarda o ponto exato antes de soltar o player (rolagem, troca de tela
-            // ou saída do app): ao voltar, o trailer continua de onde parou.
-            TrailerPosition.save(clip.id, exo.currentPosition)
             controller?.detach(exo)
             exo.removeListener(l)
             exo.release()
@@ -209,25 +186,16 @@ fun TrailerPlayer(
     val active = playing && lifeOn
     LaunchedEffect(exo, active) {
         if (exo.playWhenReady != active) exo.playWhenReady = active
-        if (!active) TrailerPosition.save(clip.id, exo.currentPosition)
     }
     LaunchedEffect(exo, sound) {
         exo.volume = if (sound) 1f else 0f
     }
-    // Guarda o andamento enquanto toca, para não perder o ponto se o player for
-    // recriado de repente (remoção da tela pelo LazyColumn, por exemplo), e
-    // alimenta a barra de progresso do trailer.
+    // Alimenta a barra de progresso e o relógio do trailer. O clipe sempre começa
+    // do zero; não há posição guardada entre uma abertura e outra.
     LaunchedEffect(exo, clip.id, controller) {
-        var savedAt = 0
         while (true) {
-            val pos = exo.currentPosition
-            controller?.sync(pos, exo.duration)
-            if (exo.playWhenReady && exo.playbackState != Player.STATE_IDLE && savedAt >= 400) {
-                savedAt = 0
-                TrailerPosition.save(clip.id, pos)
-            }
+            controller?.sync(exo.currentPosition, exo.duration)
             delay(100)
-            savedAt += 100
         }
     }
 

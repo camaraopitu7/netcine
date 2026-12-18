@@ -85,7 +85,11 @@ fun TrailerOverlay(
         ) {
             Box(Modifier.fillMaxSize()) {
                 // Escurecida leve só sobre o trailer para os controles se destacarem.
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.34f)))
+                // Tocar nessa área livre esconde os controles; tocar de novo mostra.
+                Box(
+                    Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.34f))
+                        .pointerInput(Unit) { detectTapGestures { tap() } },
+                )
 
                 Box(
                     Modifier.align(Alignment.Center)

@@ -394,10 +394,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val clipPartRe = Regex("\\b(?:parte|part|chapter|capitulo|volume|vol)\\s+(\\d{1,2})\\b")
     private val clipBad = listOf(
         "resumo", "explicado", "parodia", "fan made", "fanmade", "review", "analise",
-        "react", "reaction", "gameplay", "melhores momentos", "teoria", "curiosidades",
-        "erros de", "making of", "bastidores", "entrevista", "podcast", "ao vivo",
-        "trailer fals", "filme completo", "full movie", "compilado", "compilation",
-        "episodio completo", "episodios completos",
+        "react", "reaction", "reagindo", "reacao", "gameplay", "melhores momentos",
+        "teoria", "curiosidades", "erros de", "making of", "bastidores", "entrevista",
+        "podcast", "ao vivo", "trailer fals", "filme completo", "full movie", "compilado",
+        "compilation", "episodio completo", "episodios completos",
+        // Vídeos de canal/criador (muitos com a vinheta e a tela final do YouTube)
+        "se inscreva", "inscreva se", "deixe seu like", "deixa seu like", "deixe o like",
+        "da um like", "curta e compartilhe", "like e compartilhe", "compartilhe o video",
+        "ative o sininho", "sininho", "notificacoes", "no canal", "do canal", "nosso canal",
+        "meu canal", "youtube", "youtuber", "top 10", "top10", "assistir online",
+        "como baixar", "tutorial", "dublado completo", "trailer completo",
+    )
+
+    // Canais de cinema/estúdios/distribuidoras conhecidos: trailer oficial de verdade.
+    private val clipGoodChannels = listOf(
+        "adorocinema", "filmow", "ingresso", "cinemark", "kinoplex", "warner", "disney",
+        "marvel", "paramount", "universal", "sony", "netflix", "amazon", "prime video",
+        "globoplay", "telecine", "hbo", "max", "star", "fox", "apple tv", "lionsgate",
+        "dreamworks", "pixar", "dc", "studiocanal", "imagem filmes", "paris filmes",
+        "diamond films", "galeria distribuidora", "sinister", "playarte", "globo",
     )
 
     /**
@@ -521,6 +536,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (isSpanishClip(c)) s -= 160
         else if (lang in setOf("es", "fr", "it", "de", "ja", "ko", "ru", "ar")) s -= 90
         if (t.contains("oficial") || t.contains("official")) s += 8
+        // Prioriza trailer oficial de canal verificado/ conhecido, com boa audiência.
+        if (c.verified) s += 90
+        val owner = SearchRank.norm(c.owner.orEmpty())
+        if (owner.isNotEmpty() && clipGoodChannels.any { owner.contains(it) }) s += 60
+        if (c.views >= 100_000L) s += 30
+        else if (c.views >= 10_000L) s += 18
+        else if (c.views >= 1_000L) s += 8
+        else if (c.views in 1..99L) s -= 25
+        if (t.contains("trailer oficial") || t.contains("teaser oficial") ||
+            t.contains("official trailer") || t.contains("official teaser")
+        ) s += 20
         if (year != null && t.contains(year)) s += 16
         val match = clipMatch(aliases, c, isSeries, year)
         if (match == 100) {
@@ -530,10 +556,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             s += 50
         }
         val d = c.durationSeconds
-        if (d in 20..360) s += 14
-        else if (d in 361..600) s += 3
-        else if (d > 600) s -= 50
-        else if (d in 1..19) s -= 10
+        if (d in 30..240) s += 20
+        else if (d in 241..360) s += 4
+        else if (d > 360) s -= 60
+        else if (d in 1..29) s += 2
         return s
     }
 
@@ -541,11 +567,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun clipRelevant(aliases: List<String>, c: TrailerClip, year: String? = null, isSeries: Boolean = false): Boolean {
         val raw = clipRaw(c)
         val t = SearchRank.norm(raw)
+        if (c.spam) return false
         if (clipBad.any { t.contains(it) }) return false
         if (!(t.contains("trailer") || t.contains("teaser") || t.contains("avance") ||
                 t.contains("previa") || t.contains("previas"))
         ) return false
-        if (c.durationSeconds > 0 && c.durationSeconds !in 8..600) return false
+        if (c.durationSeconds > 0 && c.durationSeconds !in 12..360) return false
+        // Canal não verificado com quase nenhuma audiência costuma ser reupload aleatório.
+        if (c.source == "Dailymotion" && !c.verified && c.views in 1..199L &&
+            !(t.contains("oficial") || t.contains("official"))
+        ) return false
         if (!isSeries && clipYearMismatch(c, year)) return false
         if (clipMatch(aliases, c, isSeries, year) <= 0) return false
         if (!isSeries) {
@@ -626,14 +657,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .getOrNull().orEmpty()
         }
 
-        val firstOriginal = originalJob.await()
+        val firstOriginal = withTimeoutOrNull(2_500) { originalJob.await() }.orEmpty()
         val cachedAliases = TrailerSources.cachedTitles(m.name, Artwork.imdbId(m.id)) ?: listOf(m.name)
-        val firstDubbed = rank(firstOriginal, cachedAliases).filter { isDubbed(it) }
+        val initialRanked = rank(firstOriginal, cachedAliases)
+        val firstDubbed = initialRanked.filter { isDubbed(it) }
         if (firstDubbed.isNotEmpty()) {
             // Já tem dublado: não espera as outras buscas para o primeiro clipe abrir.
             officialJob.cancel()
             titleJob.cancel()
             return@coroutineScope labelClips(firstDubbed.take(3))
+        }
+        if (initialRanked.isNotEmpty()) {
+            // Qualquer trailer relevante já serve para começar na hora; a lista
+            // completa continua em paralelo e pode trazer um dublado logo depois.
+            officialJob.cancel()
+            titleJob.cancel()
+            return@coroutineScope labelClips(initialRanked.take(3))
         }
 
         val aliases = withTimeoutOrNull(2_300) { titleJob.await() }
@@ -682,6 +721,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     trailerLists[key] = merged
                     val cur = trailerCache[key]
                     trailerCache[key] = cur?.takeIf { id -> merged.any { it.id == id } } ?: merged.first().id
+                    TrailerSources.saveList(key, merged)
+                    viewModelScope.launch { runCatching { TrailerSources.resolve(merged.first()) } }
                 } else {
                     trailerListCache[key] = emptyList()
                     if (trailerLists[key].isNullOrEmpty()) {
@@ -819,6 +860,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             trailerCache[key] = c.id
             return
         }
+        // Lista já escolhida antes (mesmo depois de fechar o app): abre na hora e
+        // só resolve o endereço do vídeo, sem repetir a busca na internet.
+        if (trailerListCache[key] == null) {
+            val failedNow = trailerFailedIds[key]
+            val saved = TrailerSources.cachedList(key)
+                ?.filter { failedNow?.contains(it.id) != true }
+            if (!saved.isNullOrEmpty()) {
+                trailerLists[key] = saved
+                trailerCache[key] = saved.first().id
+                viewModelScope.launch { runCatching { TrailerSources.resolve(saved.first()) } }
+                return
+            }
+        }
         if (!trailerQuickLoading.add(key)) return
         try {
             val list = quickTrailerList(m)
@@ -827,6 +881,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (list.isNotEmpty()) {
                     trailerLists[key] = list
                     trailerCache[key] = list.first().id
+                    TrailerSources.saveList(key, list)
+                    // Já resolve o endereço do vídeo enquanto a tela de detalhes monta.
+                    viewModelScope.launch { runCatching { TrailerSources.resolve(list.first()) } }
                 } else if (trailerLists[key] == null) {
                     trailerLists[key] = emptyList()
                     trailerCache[key] = ""
@@ -849,6 +906,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Deixa os primeiros clipes prontos (trailer + endereço do vídeo) antes de abrir a aba. */
     private fun warmClips(limit: Int = 4) {
         val picks = recs.filter { it.poster != null || it.background != null }.take(limit)
+        picks.forEach { m -> warmTrailer(m) }
+    }
+
+    /** Aquece os trailers dos primeiros títulos do Início, que são os mais abertos. */
+    private fun warmHomeTrailers() {
+        val picks = homeRows.take(2).flatMap { it.items }
+            .filter { !Artwork.isChannel(it) && !ContentFilter.isGame(it.id, it.name) && it.name.isNotBlank() }
+            .distinctBy { it.id }
+            .take(6)
         picks.forEach { m -> warmTrailer(m) }
     }
 
@@ -883,9 +949,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (rest.isNotEmpty()) {
             trailerLists[key] = rest
             trailerCache[key] = rest.first().id
+            TrailerSources.saveList(key, rest)
         } else {
             trailerLists.remove(key)
             trailerCache.remove(key)
+            TrailerSources.removeList(key)
             if (failed.size < 10) {
                 viewModelScope.launch { loadTrailer(m) }
             } else {
@@ -1327,6 +1395,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         homeRows = done.toSortedMap().values.toList().ifEmpty { homeRows }
         homeLoading = false
+        // Deixa os trailers dos primeiros títulos prontos em segundo plano, para
+        // abrir os detalhes já tocando em vez de esperar a busca na internet.
+        viewModelScope.launch {
+            delay(1_000)
+            warmHomeTrailers()
+        }
         // Monta as recomendações uma vez, já com o conjunto completo de catálogos:
         // durante o uso elas só mudam por ações do usuário (consumo, busca, lista/nota).
         refreshRecs(0, force = false)

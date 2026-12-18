@@ -239,13 +239,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                                     controlsShown = trailerControls,
                                     soundOn = sound,
                                     onTap = {
-                                        if (trailerPaused) {
-                                            touchTrailer()
-                                        } else if (trailerControls) {
-                                            trailerControls = false
-                                        } else {
-                                            touchTrailer()
-                                        }
+                                        if (trailerControls) trailerControls = false else touchTrailer()
                                     },
                                     onTogglePause = {
                                         trailerPaused = !trailerPaused
