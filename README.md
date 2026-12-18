@@ -2,7 +2,7 @@
 
 **Seus filmes e séries, organizados e prontos para assistir no Android.**
 
-Netcine é um aplicativo gratuito de streaming para Android. Ele reúne os catálogos de filmes e séries fornecidos por add-ons compatíveis com o Stremio em uma interface simples, com destaques, trailers, busca, player completo, downloads e perfis.
+Netcine é um aplicativo gratuito de streaming para Android. Ele reúne filmes e séries de várias fontes em uma interface simples, com destaques, trailers, busca, player completo, downloads e perfis.
 
 > O Netcine não hospeda nem distribui conteúdo. Ele apenas organiza e reproduz o que os add-ons escolhidos por você oferecem.
 
@@ -37,7 +37,7 @@ Não é preciso criar conta.
 - **Perfis** — até 5 perfis por aparelho, cada um com lista, histórico, avaliações e preferências próprias.
 - **Minha Netcine** — um só lugar para continuar assistindo, curtidos, sua lista, trailers vistos e o histórico completo.
 - **Configurações** — reprodução, notificações, downloads e diagnóstico do aparelho.
-- **Add-ons** — instalação por link, importação do arquivo do add-on ou de um backup do Stremio.
+- **Add-ons** — instalação por link ou importação do arquivo do add-on.
 
 ## Add-ons que já vêm instalados
 
