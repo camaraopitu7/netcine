@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,8 +50,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -119,6 +123,7 @@ fun SettingsScreen(vm: AppViewModel) {
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 15.dp).padding(bottom = 130.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            DeveloperCard { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/camaraopitu7")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
             Section("Reprodução de vídeo")
             SRow("cloud", "Uso de dados da rede celular", if (vm.wifiOnlyPlay) "Somente Wi-Fi" else "Automático") { dataPick = true }
             SRow("volume", "Audiodescrição", "Ligue para ouvir a narração das cenas, quando houver.", trailing = {
@@ -144,7 +149,6 @@ fun SettingsScreen(vm: AppViewModel) {
 
             Section("Meu conteúdo")
             SRow("puzzle", "Add-ons", "${(vm.addons.size - 1).coerceAtLeast(0)} instalado(s), além do acervo livre", chevron = true) { vm.openPage("addons") }
-            SRow("swap", "Perfis", "${vm.profiles.size} perfil(is)", chevron = true) { vm.showProfileMenu() }
 
             Section("Atualizações")
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(RowBg).padding(14.dp)) {
@@ -212,13 +216,6 @@ fun SettingsScreen(vm: AppViewModel) {
                 }
             }
             SRow("user", "Conta", null, external = true) { vm.openPage("conta") }
-
-            Section("Apoie o projeto")
-            SRow(
-                "heart", "Apoie o Netcine",
-                "Faça uma doação via Pix e veja os créditos do desenvolvedor.",
-                chevron = true,
-            ) { vm.openPage("doacao") }
 
             Section("Diagnóstico")
             SRow("cloud", "Verifique a rede", null) {
@@ -306,6 +303,62 @@ fun SettingsScreen(vm: AppViewModel) {
                 updateRecheck++
             },
         )
+    }
+}
+
+/** Crédito curto do desenvolvedor no topo das Configurações, com assinatura e link do GitHub. */
+@Composable
+private fun DeveloperCard(onGithub: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF2A1B0C), RowBg)))
+            .border(1.dp, Color(0xFFE5B54A).copy(alpha = 0.32f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(46.dp).clip(RoundedCornerShape(12.dp))
+                .background(Brush.linearGradient(listOf(Color(0x55E5B54A), Color(0xFF2A1014))))
+                .border(1.dp, Color(0xFFE5B54A).copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "RNϟ",
+                color = Color.White,
+                fontFamily = FontFamily.Serif,
+                fontStyle = FontStyle.Italic,
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp,
+                letterSpacing = 0.2.sp,
+            )
+        }
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            Text("Desenvolvedor do Netcine", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Feito com carinho para deixar seu streaming mais simples.",
+                color = SubGray, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp),
+            )
+            Text(
+                "@camaraopitu7",
+                color = Color(0xFFE5B54A), fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        Row(
+            Modifier.clip(RoundedCornerShape(10.dp))
+                .background(Color.White.copy(alpha = 0.08f))
+                .tvFocusRing(RoundedCornerShape(10.dp))
+                .clickable(onClick = onGithub)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LIcon("github", Color.White, 18.dp)
+            Text(
+                "GitHub", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 6.dp),
+            )
+        }
     }
 }
 

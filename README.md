@@ -45,7 +45,7 @@ Não é preciso criar conta.
 - **Downloads** — baixe títulos para assistir sem internet, com opções de Wi-Fi e economia de espaço.
 - **Perfis** — até 5 perfis por aparelho, cada um com lista, histórico, avaliações e preferências próprias.
 - **Minha Netcine** — um só lugar para continuar assistindo, curtidos, sua lista, trailers vistos e o histórico completo.
-- **Configurações** — reprodução, notificações, downloads e diagnóstico do aparelho.
+- **Configurações** — reprodução, notificações, downloads, diagnóstico do aparelho e, no topo, o crédito do desenvolvedor com link para o GitHub.
 - **Add-ons** — instalação por link ou importação do arquivo do add-on.
 
 ## Add-ons que já vêm instalados
@@ -79,18 +79,6 @@ Não. O conteúdo vem dos add-ons que você instala.
 **Por que um título não abre?**
 A disponibilidade depende dos add-ons. Tente outra fonte na tela de detalhes ou instale mais add-ons.
 
-## Apoie o Netcine
-
-O Netcine é gratuito, sem anúncios e sem conta. Se quiser ajudar no desenvolvimento, faça uma doação via Pix.
-
-<p align="center">
-  <img src="docs/pix_qr.png" alt="QR code Pix para doação ao Netcine" width="240">
-</p>
-
-**Chave Pix (aleatória):** `a67f039e-098e-4d27-9eef-bbcc5b2cf40b`
-
-No aplicativo, a doação fica em **Perfil → Configurações do aplicativo → Apoie o Netcine** (celular) ou **Preferências → Apoie o Netcine** (TV), com o QR code e um botão para copiar o código Pix.
-
 ## Privacidade
 
 - Sem conta, cadastro ou servidor próprio.
@@ -102,7 +90,9 @@ No aplicativo, a doação fica em **Perfil → Configurações do aplicativo →
 
 Desenvolvido por **[@camaraopitu7](https://github.com/camaraopitu7)** — assinatura **RNϟ**.
 
-Sugestões, problemas e doações: use a opção **Apoie o Netcine** no aplicativo ou abra uma [issue](../../issues).
+No aplicativo, o crédito ao desenvolvedor aparece no topo de **Configurações do aplicativo**, com um textinho curto, o @camaraopitu7, a assinatura RNϟ e um botão para o GitHub.
+
+Sugestões e problemas: abra uma [issue](../../issues).
 
 ## Aviso legal
 

@@ -11,15 +11,18 @@ Código-fonte do aplicativo **Netcine** para Android.
 - `core/` — núcleo auxiliar em Rust
 - `fallback/old/` — referência de versão (mantida em dia a cada release)
 
-## Apoie o Netcine
+## Desenvolvedor
 
-Doações via Pix e créditos do desenvolvedor estão na opção **Apoie o Netcine** do aplicativo e no README principal do repositório.
+Desenvolvido por [@camaraopitu7](https://github.com/camaraopitu7) — assinatura **RNϟ**. No aplicativo, o crédito aparece no topo de **Configurações do aplicativo**, com um botão para o GitHub.
 
 ## Novidades dos detalhes
 
-- Ao tocar no trailer, os controles aparecem sobre o vídeo levemente escurecido: pausar/continuar, som, barra de progresso arrastável e o tempo atual no canto direito (ex.: `00:30`).
+- Ao tocar no trailer, os controles aparecem sobre o vídeo levemente escurecido: pausar/continuar, som, barra de progresso arrastável e o tempo atual no canto direito (ex.: `00:30`). Tocar na área livre do vídeo esconde os controles; tocar de novo mostra.
+- O trailer sempre começa do início, sem retomar de onde parou.
 - O som escolhido vale para os trailers dos próximos títulos: ligado continua ligado, desligado continua desligado.
-- O topo dos detalhes tem uma faixa preta com voltar à esquerda e transmitir à direita, e o trailer começa logo abaixo dela.
+- A escolha dos trailers prioriza clipes oficiais de canais verificados e distribuidoras conhecidas, descartando vídeos de canal/criador com pedidos de inscrição, like, análise, reação e top 10.
+- O trailer é buscado e pré-carregado em segundo plano, e a lista fica guardada no aparelho para abrir mais rápido.
+- O topo dos detalhes tem uma faixa preta fina com voltar à esquerda e transmitir à direita, e o trailer começa logo abaixo dela.
 
 ## Build
 

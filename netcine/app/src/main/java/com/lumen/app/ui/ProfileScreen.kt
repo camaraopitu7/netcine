@@ -103,7 +103,6 @@ private fun ProfileScreenBody(vm: AppViewModel, page: String?) {
     }
     if (page == "prefs") { if (BuildConfig.TV) TvPreferences(vm) else SettingsScreen(vm); return }
     if (page == "settings") { SettingsScreen(vm); return }
-    if (page == "doacao") { DonationScreen(vm); return }
     if (page == "list") { ListPage(vm); return }
     if (page != null) {
         val title = when (page) {
@@ -453,7 +452,6 @@ private fun PrefsPage(vm: AppViewModel) {
             MenuRow("list", "Minha lista", (vm.user?.list?.size ?: 0).toString()) { vm.openPage("list") }
             MenuRow("clock", "Histórico", vm.historyList().size.toString()) { vm.openPage("hist") }
             MenuRow("download", "Downloads", vm.downloadsList().size.toString()) { vm.openPage("downloads") }
-            MenuRow("swap", "Perfis", vm.profiles.size.toString()) { vm.showProfileMenu() }
         }
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel).padding(14.dp),
