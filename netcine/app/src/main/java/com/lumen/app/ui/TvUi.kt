@@ -716,10 +716,11 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     val rating = vm.ratingOf(m.id)
     val pool = remember(vm.homeRows) { vm.homeRows.flatMap { it.items }.distinctBy { it.id } }
     val similar = remember(m.id, pool) { Recs.similar(m, pool, 12) }
-    var sound by remember(m.id) { mutableStateOf(false) }
+    val sound = TrailerSound.enabled
     var trailerPaused by remember(m.id) { mutableStateOf(false) }
-    val wakeRev = remember(m.id) { TrailerSound.rev }
-    LaunchedEffect(TrailerSound.rev) { if (TrailerSound.rev != wakeRev) sound = true }
+    var trailerControls by remember(m.id) { mutableStateOf(false) }
+    var trailerTouch by remember(m.id) { mutableStateOf(0) }
+    val trailerCtl = remember(m.id) { TrailerController() }
     val play = remember { FocusRequester() }
 
     LaunchedEffect(m.id) {
@@ -737,12 +738,27 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
         }
     }
     val activeClip = vm.trailerClip(m)
-    LaunchedEffect(activeClip?.id) { trailerPaused = false }
+    LaunchedEffect(activeClip?.id) {
+        trailerPaused = false
+        trailerControls = false
+        trailerCtl.reset()
+    }
+    LaunchedEffect(trailerControls, trailerPaused, trailerTouch) {
+        if (trailerControls && !trailerPaused) {
+            delay(4000)
+            trailerControls = false
+        }
+    }
     val trailerOn = activeClip != null && vm.playing == null && ProfilePrefs.autoPreview(vm.user?.name)
     LaunchedEffect(trailerOn, m.id) { if (trailerOn) vm.trailerSeen(m) }
 
     fun playMain() {
         if (isSeries && m.videos.isEmpty()) vm.quickPlay(m) else vm.playVideo(m, t.video)
+    }
+
+    fun touchTrailer() {
+        trailerControls = true
+        trailerTouch++
     }
 
     Box(Modifier.fillMaxSize().background(Color(0xFF141414))) {
@@ -756,25 +772,40 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                         plainDark = Artwork.isChannel(m),
                     )
                     if (trailerOn && activeClip != null) {
-                        TrailerPlayer(
-                            clip = activeClip, sound = sound,
-                            modifier = Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f / 9f),
-                            playing = !trailerPaused,
-                            onFailed = { vm.trailerFailed(m, activeClip) },
-                        )
-                        // Toque no trailer pausa/continua só o trailer; não rouba o foco do controle.
-                        Box(
-                            Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f / 9f)
-                                .pointerInput(activeClip.id) {
-                                    detectTapGestures { trailerPaused = !trailerPaused }
+                        Box(Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f / 9f)) {
+                            TrailerPlayer(
+                                clip = activeClip, sound = sound,
+                                modifier = Modifier.fillMaxSize(),
+                                playing = !trailerPaused,
+                                controller = trailerCtl,
+                                onFailed = { vm.trailerFailed(m, activeClip) },
+                            )
+                            TrailerOverlay(
+                                controller = trailerCtl,
+                                paused = trailerPaused,
+                                controlsShown = trailerControls,
+                                soundOn = sound,
+                                onTap = {
+                                    if (trailerPaused) {
+                                        touchTrailer()
+                                    } else if (trailerControls) {
+                                        trailerControls = false
+                                    } else {
+                                        touchTrailer()
+                                    }
                                 },
-                        )
-                        if (trailerPaused) {
-                            Box(
-                                Modifier.align(Alignment.Center).size(54.dp).clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.5f)),
-                                contentAlignment = Alignment.Center,
-                            ) { LIcon("play", Color.White, 30.dp) }
+                                onTogglePause = {
+                                    trailerPaused = !trailerPaused
+                                    touchTrailer()
+                                },
+                                onToggleSound = {
+                                    TrailerSound.toggle()
+                                    touchTrailer()
+                                },
+                                onSeek = { ms -> trailerCtl.seekTo(ms) },
+                                onInteract = { trailerTouch++ },
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
                     }
                     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color(0xFF141414))))
@@ -802,7 +833,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                             TvCircleButton("thumb", active = rating > 0) { vm.rate(m, 1) }
                             TvCircleButton("thumb", active = rating == -1, rotate = 180f) { vm.rate(m, -1) }
                             TvCircleButton("download") { vm.download(m, t.video) }
-                            if (trailerOn) TvCircleButton(if (sound) "volume" else "mute") { sound = !sound }
+                            if (trailerOn) TvCircleButton(if (sound) "volume" else "mute") { TrailerSound.toggle() }
                         }
                     }
                 }

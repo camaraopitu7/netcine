@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -55,6 +56,44 @@ private object TrailerPosition {
 }
 
 /**
+ * Liga a barra de progresso e os controles do trailer ao player que está tocando.
+ * A posição é atualizada pelo próprio [TrailerPlayer] e o arrasto da barra chama [seekTo].
+ */
+class TrailerController {
+    private var exo: ExoPlayer? = null
+    var positionMs by mutableLongStateOf(0L)
+        private set
+    var durationMs by mutableLongStateOf(0L)
+        private set
+
+    internal fun attach(player: ExoPlayer) {
+        exo = player
+        sync(player.currentPosition, player.duration)
+    }
+
+    internal fun detach(player: ExoPlayer) {
+        if (exo === player) exo = null
+    }
+
+    internal fun sync(position: Long, duration: Long) {
+        positionMs = position.coerceAtLeast(0L)
+        if (duration > 0L) durationMs = duration
+    }
+
+    fun seekTo(ms: Long) {
+        val p = exo ?: return
+        val target = ms.coerceAtLeast(0L).let { if (durationMs > 0L) it.coerceAtMost(durationMs) else it }
+        p.seekTo(target)
+        positionMs = target
+    }
+
+    fun reset() {
+        positionMs = 0L
+        durationMs = 0L
+    }
+}
+
+/**
  * Toca um clipe/trailer de fonte de terceiros no player nativo (ExoPlayer).
  *
  * O endereço tocável é resolvido em segundo plano (Dailymotion devolve um HLS
@@ -68,6 +107,7 @@ fun TrailerPlayer(
     sound: Boolean,
     modifier: Modifier,
     playing: Boolean = true,
+    controller: TrailerController? = null,
     onShown: () -> Unit = {},
     onFailed: (() -> Unit)? = null,
 ) {
@@ -155,10 +195,12 @@ fun TrailerPlayer(
             }
         }
         exo.addListener(l)
+        controller?.attach(exo)
         onDispose {
             // Guarda o ponto exato antes de soltar o player (rolagem, troca de tela
             // ou saída do app): ao voltar, o trailer continua de onde parou.
             TrailerPosition.save(clip.id, exo.currentPosition)
+            controller?.detach(exo)
             exo.removeListener(l)
             exo.release()
         }
@@ -173,13 +215,19 @@ fun TrailerPlayer(
         exo.volume = if (sound) 1f else 0f
     }
     // Guarda o andamento enquanto toca, para não perder o ponto se o player for
-    // recriado de repente (remoção da tela pelo LazyColumn, por exemplo).
-    LaunchedEffect(exo, clip.id) {
+    // recriado de repente (remoção da tela pelo LazyColumn, por exemplo), e
+    // alimenta a barra de progresso do trailer.
+    LaunchedEffect(exo, clip.id, controller) {
+        var savedAt = 0
         while (true) {
-            delay(400)
-            if (exo.playWhenReady && exo.playbackState != Player.STATE_IDLE) {
-                TrailerPosition.save(clip.id, exo.currentPosition)
+            val pos = exo.currentPosition
+            controller?.sync(pos, exo.duration)
+            if (exo.playWhenReady && exo.playbackState != Player.STATE_IDLE && savedAt >= 400) {
+                savedAt = 0
+                TrailerPosition.save(clip.id, pos)
             }
+            delay(100)
+            savedAt += 100
         }
     }
 

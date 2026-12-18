@@ -39,7 +39,7 @@ Não é preciso criar conta.
 - **Início** — destaque principal, filtros de filmes e séries, "Continuar assistindo", recomendações e catálogos.
 - **Clipes** — feed vertical com os trailers dos destaques, tocando automaticamente.
 - **Busca** — pesquisa em todos os add-ons instalados ao mesmo tempo, com resultados por relevância, tolerância a acentos e pequenos erros de digitação.
-- **Detalhes** — sinopse com tradução automática para português, elenco, temporadas, episódios, trailer e títulos parecidos.
+- **Detalhes** — sinopse com tradução automática para português, elenco, temporadas, episódios, trailer com controles de pausa, progresso, tempo e som (a escolha de som vale para os próximos títulos), faixa preta no topo com voltar e transmitir, e títulos parecidos.
 - **Player próprio** — abre no primeiro add-on que responde, com HLS, MP4, MKV e WebM, escolha de fonte, áudio e legendas, retomada de onde parou, brilho ajustável e troca automática de servidor.
 - **Transmitir para a TV** — encontra Chromecast e TVs com Google Cast na mesma rede Wi-Fi e envia o vídeo para a tela grande.
 - **Downloads** — baixe títulos para assistir sem internet, com opções de Wi-Fi e economia de espaço.

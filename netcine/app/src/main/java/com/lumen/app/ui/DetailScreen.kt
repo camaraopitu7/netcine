@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -48,6 +49,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.border
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -87,6 +89,23 @@ private fun remaining(posMs: Long, durMs: Long): String {
     return if (m >= 60) "${m / 60} h ${m % 60} min" else "$m min"
 }
 
+/** Faixa preta no topo dos detalhes, como na inspiração: voltar à esquerda e transmitir à direita. */
+@Composable
+private fun DetailTopBar(onBack: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(Color.Black).statusBarsPadding()
+            .height(54.dp).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onBack),
+            contentAlignment = Alignment.Center,
+        ) { LIcon("back", Color.White, 24.dp) }
+        Spacer(Modifier.weight(1f))
+        CastButton(25.dp)
+    }
+}
+
 @Composable
 fun DetailScreen(vm: AppViewModel, d: DetailState) {
     val m = d.meta ?: d.seed
@@ -113,10 +132,11 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
     val rating = vm.ratingOf(m.id)
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    var sound by remember(m.id) { mutableStateOf(false) }
+    val sound = TrailerSound.enabled
     var trailerPaused by remember(m.id) { mutableStateOf(false) }
-    val wakeRev = remember(m.id) { TrailerSound.rev }
-    LaunchedEffect(TrailerSound.rev) { if (TrailerSound.rev != wakeRev) sound = true }
+    var trailerControls by remember(m.id) { mutableStateOf(false) }
+    var trailerTouch by remember(m.id) { mutableStateOf(0) }
+    val trailerCtl = remember(m.id) { TrailerController() }
     var picked by remember(m.id) { mutableStateOf<String?>(null) }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -130,7 +150,11 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
     }
     val trailers = vm.trailersFor(m)
     val activeClip = trailers.firstOrNull { it.id == picked } ?: trailers.firstOrNull()
-    LaunchedEffect(activeClip?.id) { trailerPaused = false }
+    LaunchedEffect(activeClip?.id) {
+        trailerPaused = false
+        trailerControls = false
+        trailerCtl.reset()
+    }
     val trailerOn = activeClip != null && vm.playing == null && ProfilePrefs.autoPreview(vm.user?.name)
     LaunchedEffect(trailerOn, m.id) { if (trailerOn) vm.trailerSeen(m) }
     // O trailer toca sozinho no topo; ao rolar para baixo ele fica fora da tela
@@ -145,6 +169,15 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
         }
     }
     val trailerPlaying = trailerOn && trailerVisible
+    // Os controles do trailer somem sozinhos depois de alguns segundos tocando;
+    // pausado, eles ficam na tela até a pessoa continuar ou fechar.
+    LaunchedEffect(trailerControls, trailerPaused, trailerPlaying, trailerTouch, trailerVisible) {
+        if (trailerControls && !trailerPaused && trailerPlaying) {
+            delay(4000)
+            trailerControls = false
+        }
+    }
+    LaunchedEffect(trailerVisible) { if (!trailerVisible) trailerControls = false }
     val eps = remember(m, season) { vm.sortedVideos(m).filter { it.season == season } }
     val seasonYear = eps.mapNotNull { it.released?.take(4)?.toIntOrNull() }.minOrNull()?.toString()
         ?: m.releaseInfo?.take(4)
@@ -153,62 +186,83 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
         if (isSeries && m.videos.isEmpty()) vm.quickPlay(m) else vm.playVideo(m, t.video)
     }
 
+    fun touchTrailer() {
+        trailerControls = true
+        trailerTouch++
+    }
+
     // Com a avaliação ou as temporadas abertas, a página de trás não pode rolar:
     // era isso que fazia a tela "tremer" e piscar branco ao arrastar.
     val overlayOpen = rateOpen || seasonOpen
 
     Box(Modifier.fillMaxSize().background(Color.Black).clickable(enabled = false) {}) {
-        LazyColumn(
-            Modifier.fillMaxSize(), state = listState, userScrollEnabled = !overlayOpen,
-            contentPadding = PaddingValues(bottom = 40.dp),
-        ) {
-            item {
-                Box(
-                    Modifier.fillMaxWidth()
-                        .then(if (BuildConfig.TV) Modifier.height(430.dp) else Modifier.aspectRatio(16f / 10f))
-                        .background(Color.Black)
-                        .onGloballyPositioned { headerPx = it.size.height },
-                ) {
-                    Cover(
-                        m.background ?: m.poster, m.name, Modifier.fillMaxSize(),
-                        fallbackUrl = if (Artwork.isChannel(m)) Artwork.background(m.background) else Artwork.poster(m.poster),
-                        id = m.id, kind = "background",
-                        fit = Artwork.isChannel(m) || m.background.isNullOrBlank(),
-                        plainDark = Artwork.isChannel(m),
-                    )
-                    if (trailerOn && activeClip != null) {
-                        TrailerPlayer(
-                            clip = activeClip, sound = sound,
-                            modifier = if (BuildConfig.TV) Modifier.align(Alignment.Center).height(430.dp).aspectRatio(16f / 9f)
-                            else Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f / 9f),
-                            playing = trailerPlaying && !trailerPaused,
-                            onFailed = { vm.trailerFailed(m, activeClip) },
+        Column(Modifier.fillMaxSize()) {
+            DetailTopBar { if (vm.preparing) vm.cancelPreparing() else vm.closeDetail() }
+            LazyColumn(
+                Modifier.fillMaxWidth().weight(1f), state = listState, userScrollEnabled = !overlayOpen,
+                contentPadding = PaddingValues(bottom = 40.dp),
+            ) {
+                item {
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .then(if (BuildConfig.TV) Modifier.height(430.dp) else Modifier.aspectRatio(16f / 9f))
+                            .background(Color.Black)
+                            .onGloballyPositioned { headerPx = it.size.height },
+                    ) {
+                        Cover(
+                            m.background ?: m.poster, m.name, Modifier.fillMaxSize(),
+                            fallbackUrl = if (Artwork.isChannel(m)) Artwork.background(m.background) else Artwork.poster(m.poster),
+                            id = m.id, kind = "background",
+                            fit = Artwork.isChannel(m) || m.background.isNullOrBlank(),
+                            plainDark = Artwork.isChannel(m),
                         )
-                    }
-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.6f to Color.Transparent, 1f to Color.Black)))
-                    if (trailerOn) {
-                        // Tocar no trailer pausa/continua só o trailer — nunca abre o filme/episódio.
-                        Box(
-                            Modifier.align(Alignment.Center)
-                                .then(if (BuildConfig.TV) Modifier.height(430.dp).aspectRatio(16f / 9f)
-                                else Modifier.fillMaxWidth().aspectRatio(16f / 9f))
-                                .clickable { trailerPaused = !trailerPaused },
-                        )
-                        if (trailerPaused) {
-                            Box(
-                                Modifier.align(Alignment.Center).size(64.dp).clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.5f)),
-                                contentAlignment = Alignment.Center,
-                            ) { LIcon("play", Color.White, 34.dp) }
+                        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.6f to Color.Transparent, 1f to Color.Black)))
+                        if (trailerOn && activeClip != null) {
+                            val videoMod = if (BuildConfig.TV) Modifier.align(Alignment.Center).height(430.dp).aspectRatio(16f / 9f)
+                            else Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f / 9f)
+                            Box(videoMod) {
+                                TrailerPlayer(
+                                    clip = activeClip, sound = sound,
+                                    modifier = Modifier.fillMaxSize(),
+                                    playing = trailerPlaying && !trailerPaused,
+                                    controller = trailerCtl,
+                                    onFailed = { vm.trailerFailed(m, activeClip) },
+                                )
+                                Box(
+                                    Modifier.fillMaxSize().background(
+                                        Brush.verticalGradient(0.72f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.55f)),
+                                    ),
+                                )
+                                TrailerOverlay(
+                                    controller = trailerCtl,
+                                    paused = trailerPaused,
+                                    controlsShown = trailerControls,
+                                    soundOn = sound,
+                                    onTap = {
+                                        if (trailerPaused) {
+                                            touchTrailer()
+                                        } else if (trailerControls) {
+                                            trailerControls = false
+                                        } else {
+                                            touchTrailer()
+                                        }
+                                    },
+                                    onTogglePause = {
+                                        trailerPaused = !trailerPaused
+                                        touchTrailer()
+                                    },
+                                    onToggleSound = {
+                                        TrailerSound.toggle()
+                                        touchTrailer()
+                                    },
+                                    onSeek = { ms -> trailerCtl.seekTo(ms) },
+                                    onInteract = { trailerTouch++ },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
                         }
-                        Box(
-                            Modifier.align(Alignment.BottomEnd).padding(12.dp).size(34.dp).clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.55f)).clickable { sound = !sound },
-                            contentAlignment = Alignment.Center,
-                        ) { LIcon(if (sound) "volume" else "mute", Color.White, 18.dp, stroke = 1.8f) }
                     }
                 }
-            }
             item {
                 Column(
                     Modifier.padding(horizontal = if (BuildConfig.TV) 48.dp else 16.dp),
@@ -361,12 +415,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                 }
             }
         }
-        Box(
-            Modifier.statusBarsPadding().padding(12.dp).size(40.dp).clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.5f))
-                .clickable { if (vm.preparing) vm.cancelPreparing() else vm.closeDetail() },
-            contentAlignment = Alignment.Center,
-        ) { LIcon("back", Color.White, 22.dp) }
+        }
 
         AnimatedVisibility(
             visible = rateOpen,

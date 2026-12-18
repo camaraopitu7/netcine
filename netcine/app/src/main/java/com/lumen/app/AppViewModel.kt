@@ -273,6 +273,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         Translator.init(app)
         TrailerSources.init(app)
         ProfilePrefs.init(app)
+        TrailerSound.init(app)
         reload()
         profiles = users.knownUsers()
         // Mantém os dados de versões antigas; na primeira vez, a tela pede para criar um perfil.
