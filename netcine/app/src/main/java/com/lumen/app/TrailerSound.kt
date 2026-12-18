@@ -29,16 +29,16 @@ object TrailerSound {
         enabled = p.getBoolean("trailer_sound", false)
     }
 
-    fun setEnabled(on: Boolean) {
+    fun change(on: Boolean) {
         if (enabled == on) return
         enabled = on
         prefs?.edit()?.putBoolean("trailer_sound", on)?.apply()
     }
 
-    fun toggle() = setEnabled(!enabled)
+    fun toggle() = change(!enabled)
 
     fun wake() {
         rev++
-        setEnabled(true)
+        change(true)
     }
 }
