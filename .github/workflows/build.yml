@@ -1,5 +1,9 @@
 name: Build APK
 
+# Uma única compilação: o aplicativo completo para celular e para Android TV.
+# O núcleo Rust é compilado antes e usado por essa compilação.
+# Os APKs finais ficam nos artefatos netcine-apk e netcine-apk-tv.
+
 on:
   push:
     branches: [main, master]
@@ -37,8 +41,8 @@ jobs:
           path: lumen/app/src/main/jniLibs
           if-no-files-found: ignore
 
-  plano-a:
-    name: Plano A - ferramentas novas e Haze
+  build:
+    name: Netcine - celular e TV
     needs: rust
     if: ${{ always() }}
     runs-on: ubuntu-latest
@@ -86,172 +90,29 @@ jobs:
         run: |
           mkdir -p logs
           set -o pipefail
-          gradle :app:assemblePhoneRelease :app:assembleTvRelease --no-daemon --stacktrace 2>&1 | tee logs/plano-a.log
+          gradle :app:assemblePhoneRelease :app:assembleTvRelease --no-daemon --stacktrace 2>&1 | tee logs/build.log
       - name: Nomear os APKs (celular e televisão)
         run: |
-          cp app/build/outputs/apk/phone/release/app-phone-release.apk lumen-plano-a.apk
-          cp app/build/outputs/apk/tv/release/app-tv-release.apk lumen-plano-a-tv.apk
+          cp app/build/outputs/apk/phone/release/app-phone-release.apk netcine.apk
+          cp app/build/outputs/apk/tv/release/app-tv-release.apk netcine-tv.apk
       - name: Conferir assinatura
         continue-on-error: true
         run: |
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | tail -1)
-          [ -n "$APKSIGNER" ] && "$APKSIGNER" verify --print-certs lumen-plano-a.apk | head -15
+          [ -n "$APKSIGNER" ] && "$APKSIGNER" verify --print-certs netcine.apk | head -15
+          [ -n "$APKSIGNER" ] && "$APKSIGNER" verify --print-certs netcine-tv.apk | head -15
       - uses: actions/upload-artifact@v4
         with:
-          name: lumen-plano-a
-          path: lumen/lumen-plano-a.apk
+          name: netcine-apk
+          path: lumen/netcine.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: lumen-plano-a-tv
-          path: lumen/lumen-plano-a-tv.apk
+          name: netcine-apk-tv
+          path: lumen/netcine-tv.apk
       - name: Enviar o log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: log-plano-a
-          path: lumen/logs/
-          if-no-files-found: ignore
-
-  plano-b:
-    name: Plano B - sem Haze
-    needs: rust
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: lumen
-    steps:
-      - uses: actions/checkout@v4
-      - name: Extrair lumen.zip
-        working-directory: .
-        run: unzip -q lumen.zip
-      - name: Preparar assinatura
-        working-directory: .
-        run: |
-          if [ -n "${{ secrets.NETCINE_KEYSTORE_B64 }}" ]; then
-            mkdir -p lumen/keystore
-            echo "${{ secrets.NETCINE_KEYSTORE_B64 }}" | base64 -d > lumen/keystore/netcine.p12
-            echo "Chave de assinatura preparada."
-          else
-            echo "Sem chave de assinatura; usando a assinatura de depuração."
-          fi
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - name: Baixar núcleo Rust (se foi compilado)
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: jnilibs
-          path: lumen/app/src/main/jniLibs
-      - name: Aplicar plano B
-        run: bash scripts/plan-b.sh
-      - name: Instalar Android SDK 37 (se existir)
-        continue-on-error: true
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;37.0.0" || true
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "9.6.0"
-      - name: Compilar APK
-        env:
-          NETCINE_STORE_PASSWORD: ${{ secrets.NETCINE_STORE_PASSWORD }}
-          NETCINE_KEY_ALIAS: ${{ secrets.NETCINE_KEY_ALIAS }}
-          NETCINE_KEY_PASSWORD: ${{ secrets.NETCINE_KEY_PASSWORD }}
-        run: |
-          mkdir -p logs
-          set -o pipefail
-          gradle :app:assemblePhoneRelease :app:assembleTvRelease --no-daemon --stacktrace 2>&1 | tee logs/plano-b.log
-      - name: Nomear os APKs (celular e televisão)
-        run: |
-          cp app/build/outputs/apk/phone/release/app-phone-release.apk lumen-plano-b.apk
-          cp app/build/outputs/apk/tv/release/app-tv-release.apk lumen-plano-b-tv.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: lumen-plano-b
-          path: lumen/lumen-plano-b.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: lumen-plano-b-tv
-          path: lumen/lumen-plano-b-tv.apk
-      - name: Enviar o log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: log-plano-b
-          path: lumen/logs/
-          if-no-files-found: ignore
-
-  plano-c:
-    name: Plano C - ferramentas antigas
-    needs: rust
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: lumen
-    steps:
-      - uses: actions/checkout@v4
-      - name: Extrair lumen.zip
-        working-directory: .
-        run: unzip -q lumen.zip
-      - name: Preparar assinatura
-        working-directory: .
-        run: |
-          if [ -n "${{ secrets.NETCINE_KEYSTORE_B64 }}" ]; then
-            mkdir -p lumen/keystore
-            echo "${{ secrets.NETCINE_KEYSTORE_B64 }}" | base64 -d > lumen/keystore/netcine.p12
-            echo "Chave de assinatura preparada."
-          else
-            echo "Sem chave de assinatura; usando a assinatura de depuração."
-          fi
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - name: Baixar núcleo Rust (se foi compilado)
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: jnilibs
-          path: lumen/app/src/main/jniLibs
-      - name: Aplicar plano C
-        run: bash scripts/plan-c.sh
-      - name: Instalar Android SDK 35
-        continue-on-error: true
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" || true
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.10.2"
-      - name: Compilar APK
-        env:
-          NETCINE_STORE_PASSWORD: ${{ secrets.NETCINE_STORE_PASSWORD }}
-          NETCINE_KEY_ALIAS: ${{ secrets.NETCINE_KEY_ALIAS }}
-          NETCINE_KEY_PASSWORD: ${{ secrets.NETCINE_KEY_PASSWORD }}
-        run: |
-          mkdir -p logs
-          set -o pipefail
-          gradle :app:assemblePhoneRelease :app:assembleTvRelease --no-daemon --stacktrace 2>&1 | tee logs/plano-c.log
-      - name: Nomear os APKs (celular e televisão)
-        run: |
-          cp app/build/outputs/apk/phone/release/app-phone-release.apk lumen-plano-c.apk
-          cp app/build/outputs/apk/tv/release/app-tv-release.apk lumen-plano-c-tv.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: lumen-plano-c
-          path: lumen/lumen-plano-c.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: lumen-plano-c-tv
-          path: lumen/lumen-plano-c-tv.apk
-      - name: Enviar o log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: log-plano-c
+          name: log-build
           path: lumen/logs/
           if-no-files-found: ignore
