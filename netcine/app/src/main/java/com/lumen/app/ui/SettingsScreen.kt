@@ -150,6 +150,13 @@ fun SettingsScreen(vm: AppViewModel) {
             Section("Meu conteúdo")
             SRow("puzzle", "Add-ons", "${(vm.addons.size - 1).coerceAtLeast(0)} instalado(s), além do acervo livre", chevron = true) { vm.openPage("addons") }
 
+            Section("Apoie o projeto")
+            SRow(
+                "heart", "Apoie o Netcine",
+                "Ajude no desenvolvimento do Netcine com uma doação via Pix.",
+                chevron = true,
+            ) { vm.openPage("doacao") }
+
             Section("Atualizações")
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(RowBg).padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

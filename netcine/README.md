@@ -11,6 +11,10 @@ Código-fonte do aplicativo **Netcine** para Android.
 - `core/` — núcleo auxiliar em Rust
 - `fallback/old/` — referência de versão (mantida em dia a cada release)
 
+## Apoie o Netcine
+
+Doações via Pix estão na opção **Apoie o Netcine** do aplicativo (em Configurações do aplicativo no celular e em Preferências na TV), com QR code e botão para copiar o código Pix.
+
 ## Desenvolvedor
 
 Desenvolvido por [@camaraopitu7](https://github.com/camaraopitu7) — assinatura **RNϟ**. No aplicativo, o crédito aparece no topo de **Configurações do aplicativo**, com um botão para o GitHub.

@@ -635,6 +635,7 @@ fun TvPreferences(vm: AppViewModel) {
             PrefItem("puzzle", "Add-ons", "${(vm.addons.size - 1).coerceAtLeast(0)} instalado(s), além do acervo livre") { vm.openPage("addons") },
             PrefItem("download", "Downloads", "Títulos baixados neste aparelho") { vm.openPage("downloads") },
             PrefItem("clock", "Histórico", "Tudo o que você já assistiu") { vm.openPage("hist") },
+            PrefItem("heart", "Apoie o Netcine", "Doação via Pix para ajudar no desenvolvimento") { vm.openPage("doacao") },
             PrefItem("user", "Conta", "Dados do perfil e do aplicativo") { vm.openPage("conta") },
             PrefItem("help", "Ajuda", "Dúvidas frequentes") { vm.openPage("ajuda") },
         )

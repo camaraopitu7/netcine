@@ -103,6 +103,7 @@ private fun ProfileScreenBody(vm: AppViewModel, page: String?) {
     }
     if (page == "prefs") { if (BuildConfig.TV) TvPreferences(vm) else SettingsScreen(vm); return }
     if (page == "settings") { SettingsScreen(vm); return }
+    if (page == "doacao") { DonationScreen(vm); return }
     if (page == "list") { ListPage(vm); return }
     if (page != null) {
         val title = when (page) {

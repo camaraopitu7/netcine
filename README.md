@@ -79,6 +79,18 @@ Não. O conteúdo vem dos add-ons que você instala.
 **Por que um título não abre?**
 A disponibilidade depende dos add-ons. Tente outra fonte na tela de detalhes ou instale mais add-ons.
 
+## Apoie o Netcine
+
+O Netcine é gratuito, sem anúncios e sem conta. Se quiser ajudar no desenvolvimento, faça uma doação via Pix.
+
+<p align="center">
+  <img src="docs/pix_qr.png" alt="QR code Pix para doação ao Netcine" width="240">
+</p>
+
+**Chave Pix (aleatória):** `a67f039e-098e-4d27-9eef-bbcc5b2cf40b`
+
+No aplicativo, a doação fica em **Configurações do aplicativo → Apoie o Netcine** (celular) ou **Preferências → Apoie o Netcine** (TV), com o QR code e um botão para copiar o código Pix.
+
 ## Privacidade
 
 - Sem conta, cadastro ou servidor próprio.
@@ -92,7 +104,7 @@ Desenvolvido por **[@camaraopitu7](https://github.com/camaraopitu7)** — assina
 
 No aplicativo, o crédito ao desenvolvedor aparece no topo de **Configurações do aplicativo**, com um textinho curto, o @camaraopitu7, a assinatura RNϟ e um botão para o GitHub.
 
-Sugestões e problemas: abra uma [issue](../../issues).
+Sugestões, problemas e doações: use a opção **Apoie o Netcine** no aplicativo ou abra uma [issue](../../issues).
 
 ## Aviso legal
 
