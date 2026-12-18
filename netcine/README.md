@@ -27,6 +27,8 @@ Desenvolvido por [@camaraopitu7](https://github.com/camaraopitu7) — assinatura
 - A escolha dos trailers prioriza clipes oficiais de canais verificados e distribuidoras conhecidas, descartando vídeos de canal/criador com pedidos de inscrição, like, análise, reação e top 10.
 - O trailer é buscado e pré-carregado em segundo plano, e a lista fica guardada no aparelho para abrir mais rápido.
 - O topo dos detalhes tem uma faixa preta fina com voltar à esquerda e transmitir à direita, e o trailer começa logo abaixo dela.
+- A opção **Acessibilidade**, nas configurações do celular e nas preferências da TV, reúne a Audiodescrição e futuros recursos de acessibilidade.
+- O crédito do desenvolvedor fica no topo das configurações, em um cartão compacto com "Desenvolvedor do Netcine", @camaraopitu7, assinatura RNϟ e botão GitHub.
 
 ## Build
 

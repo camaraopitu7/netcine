@@ -183,24 +183,27 @@ private fun HeroCard() {
 @Composable
 private fun QrCard(size: Dp, subtitle: String) {
     Column(
-        Modifier.width(size + 44.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(Color.White)
-            .padding(horizontal = 22.dp, vertical = 18.dp),
+        Modifier.width(size + 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Image(
-            painter = painterResource(R.drawable.pix_qr),
-            contentDescription = "QR code para doação via Pix",
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.size(size).clip(RoundedCornerShape(10.dp)),
-        )
+        Box(
+            Modifier.clip(RoundedCornerShape(14.dp))
+                .background(Color.White)
+                .padding(8.dp),
+        ) {
+            Image(
+                painter = painterResource(R.drawable.pix_qr),
+                contentDescription = "QR code para doação via Pix",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(size).clip(RoundedCornerShape(8.dp)),
+            )
+        }
         Spacer(Modifier.height(8.dp))
         Text(
             subtitle,
-            color = Color(0xFF3A3A3A),
-            fontSize = 11.5.sp,
-            lineHeight = 15.sp,
+            color = Color(0xFFD0D0D6),
+            fontSize = 12.5.sp,
+            lineHeight = 16.sp,
             textAlign = TextAlign.Center,
         )
     }

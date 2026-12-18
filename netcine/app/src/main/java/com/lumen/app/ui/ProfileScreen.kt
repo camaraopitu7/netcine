@@ -104,6 +104,7 @@ private fun ProfileScreenBody(vm: AppViewModel, page: String?) {
     if (page == "prefs") { if (BuildConfig.TV) TvPreferences(vm) else SettingsScreen(vm); return }
     if (page == "settings") { SettingsScreen(vm); return }
     if (page == "doacao") { DonationScreen(vm); return }
+    if (page == "acessibilidade") { AccessibilityScreen(vm); return }
     if (page == "list") { ListPage(vm); return }
     if (page != null) {
         val title = when (page) {
@@ -454,26 +455,8 @@ private fun PrefsPage(vm: AppViewModel) {
             MenuRow("clock", "Histórico", vm.historyList().size.toString()) { vm.openPage("hist") }
             MenuRow("download", "Downloads", vm.downloadsList().size.toString()) { vm.openPage("downloads") }
         }
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel).padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f).padding(end = 10.dp)) {
-                Text("Audiodescrição", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Text(
-                    "Toca a faixa com narração das cenas quando existir. Ao ligar, o Netcine procura e instala sozinho um add-on com audiodescrição, se você ainda não tiver um.",
-                    color = Muted, fontSize = 12.5.sp,
-                )
-            }
-            Switch(
-                checked = vm.adPreferred,
-                onCheckedChange = { vm.setAdPreferred(it) },
-                modifier = Modifier.tvFocusRing(RoundedCornerShape(50)),
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White, checkedTrackColor = Gold,
-                    uncheckedThumbColor = Muted, uncheckedTrackColor = Panel2, uncheckedBorderColor = Panel2,
-                ),
-            )
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel)) {
+            MenuRow("access", "Acessibilidade", "") { vm.openPage("acessibilidade") }
         }
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel).padding(14.dp)) {
             Text("Legendas", fontWeight = FontWeight.Bold, fontSize = 16.sp)

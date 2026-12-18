@@ -45,7 +45,7 @@ Não é preciso criar conta.
 - **Downloads** — baixe títulos para assistir sem internet, com opções de Wi-Fi e economia de espaço.
 - **Perfis** — até 5 perfis por aparelho, cada um com lista, histórico, avaliações e preferências próprias.
 - **Minha Netcine** — um só lugar para continuar assistindo, curtidos, sua lista, trailers vistos e o histórico completo.
-- **Configurações** — reprodução, notificações, downloads, diagnóstico do aparelho e, no topo, o crédito do desenvolvedor com link para o GitHub.
+- **Configurações** — reprodução, acessibilidade (com audiodescrição), notificações, downloads, diagnóstico do aparelho e, no topo, o crédito do desenvolvedor com link para o GitHub.
 - **Add-ons** — instalação por link ou importação do arquivo do add-on.
 
 ## Add-ons que já vêm instalados

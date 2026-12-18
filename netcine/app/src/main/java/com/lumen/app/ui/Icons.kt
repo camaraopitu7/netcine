@@ -113,6 +113,8 @@ private val GLYPHS: Map<String, List<Glyph>> = mapOf(
         Glyph(circle(12f, 9f, 1.7f)),
         Glyph("M8.6 16.4 6.2 20l3.2-1M15.4 16.4 17.8 20l-3.2-1"),
     ),
+    // Acessibilidade (pessoa estilizada).
+    "access" to listOf(Glyph("M12 2c1.1 0 2 .9 2 2s-.9 2-2 2-2-.9-2-2 .9-2 2-2zm9 7h-6v13h-2v-6h-2v6H9V9H3V7h18v2z", true)),
     // Marca do GitHub (botão "Ver Atualização no GitHub").
     "github" to listOf(
         Glyph(

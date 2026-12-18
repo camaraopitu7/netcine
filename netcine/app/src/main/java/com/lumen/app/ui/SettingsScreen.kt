@@ -56,6 +56,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumen.app.AppUpdate
@@ -126,10 +127,14 @@ fun SettingsScreen(vm: AppViewModel) {
             DeveloperCard { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/camaraopitu7")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
             Section("Reprodução de vídeo")
             SRow("cloud", "Uso de dados da rede celular", if (vm.wifiOnlyPlay) "Somente Wi-Fi" else "Automático") { dataPick = true }
-            SRow("volume", "Audiodescrição", "Ligue para ouvir a narração das cenas, quando houver.", trailing = {
-                SwitchBlue(vm.adPreferred) { vm.setAdPreferred(it) }
-            })
             SRow("lang", "Legendas", "Desligadas por padrão. Se o áudio não estiver em português, a legenda em português liga sozinha, quando houver.")
+
+            Section("Acessibilidade")
+            SRow(
+                "access", "Acessibilidade",
+                "Audiodescrição e outros recursos de acessibilidade.",
+                chevron = true,
+            ) { vm.openPage("acessibilidade") }
 
             Section("Notificações")
             SRow("bell", "Permitir notificações", "Avisa quando um download termina.", trailing = {
@@ -313,21 +318,21 @@ fun SettingsScreen(vm: AppViewModel) {
     }
 }
 
-/** Crédito curto do desenvolvedor no topo das Configurações, com assinatura e link do GitHub. */
+/** Crédito curto do desenvolvedor no topo das Configurações, compacto e com link do GitHub. */
 @Composable
 private fun DeveloperCard(onGithub: () -> Unit) {
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(Brush.linearGradient(listOf(Color(0xFF2A1B0C), RowBg)))
-            .border(1.dp, Color(0xFFE5B54A).copy(alpha = 0.32f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .border(1.dp, Color(0xFFE5B54A).copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(46.dp).clip(RoundedCornerShape(12.dp))
+            Modifier.size(38.dp).clip(RoundedCornerShape(10.dp))
                 .background(Brush.linearGradient(listOf(Color(0x55E5B54A), Color(0xFF2A1014))))
-                .border(1.dp, Color(0xFFE5B54A).copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
+                .border(1.dp, Color(0xFFE5B54A).copy(alpha = 0.5f), RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -336,34 +341,40 @@ private fun DeveloperCard(onGithub: () -> Unit) {
                 fontFamily = FontFamily.Serif,
                 fontStyle = FontStyle.Italic,
                 fontWeight = FontWeight.Bold,
-                fontSize = 17.sp,
-                letterSpacing = 0.2.sp,
+                fontSize = 14.sp,
+                maxLines = 1,
             )
         }
-        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text("Desenvolvedor do Netcine", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
             Text(
-                "Feito com carinho para deixar seu streaming mais simples.",
-                color = SubGray, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp),
+                "Desenvolvedor do Netcine",
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 "@camaraopitu7",
-                color = Color(0xFFE5B54A), fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 2.dp),
+                color = Color(0xFFE5B54A),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                modifier = Modifier.padding(top = 1.dp),
             )
         }
         Row(
-            Modifier.clip(RoundedCornerShape(10.dp))
+            Modifier.clip(RoundedCornerShape(9.dp))
                 .background(Color.White.copy(alpha = 0.08f))
-                .tvFocusRing(RoundedCornerShape(10.dp))
+                .tvFocusRing(RoundedCornerShape(9.dp))
                 .clickable(onClick = onGithub)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            LIcon("github", Color.White, 18.dp)
+            LIcon("github", Color.White, 16.dp)
             Text(
-                "GitHub", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 6.dp),
+                "GitHub", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 5.dp),
             )
         }
     }

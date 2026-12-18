@@ -12,8 +12,8 @@ android {
         applicationId = "com.lumen.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 45
-        versionName = "1.0.3"
+        versionCode = 46
+        versionName = "1.0.4"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -25,15 +25,15 @@ android {
     productFlavors {
         create("phone") {
             dimension = "device"
-            versionCode = 45
-            versionName = "1.0.3"
+            versionCode = 46
+            versionName = "1.0.4"
             buildConfigField("boolean", "TV", "false")
         }
         create("tv") {
             dimension = "device"
             applicationIdSuffix = ".tv"
-            versionCode = 26
-            versionName = "0.1.7"
+            versionCode = 27
+            versionName = "0.1.8"
             buildConfigField("boolean", "TV", "true")
         }
     }

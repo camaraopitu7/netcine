@@ -631,6 +631,7 @@ fun TvPreferences(vm: AppViewModel) {
     val items = remember(vm.addons.size, vm.profiles.size) {
         listOf(
             PrefItem("lang", "Idiomas e legendas", "Áudio, legendas e aparência das legendas") { editProfile = true },
+            PrefItem("access", "Acessibilidade", "Audiodescrição e recursos de acessibilidade") { vm.openPage("acessibilidade") },
             PrefItem("cog", "Configurações de reprodução", "Reprodução, downloads, notificações e atualizações") { vm.openPage("settings") },
             PrefItem("puzzle", "Add-ons", "${(vm.addons.size - 1).coerceAtLeast(0)} instalado(s), além do acervo livre") { vm.openPage("addons") },
             PrefItem("download", "Downloads", "Títulos baixados neste aparelho") { vm.openPage("downloads") },
