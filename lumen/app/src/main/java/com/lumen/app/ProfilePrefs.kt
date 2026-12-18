@@ -1,0 +1,173 @@
+package com.lumen.app
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.net.Uri
+import android.media.ExifInterface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import java.io.File
+import java.security.MessageDigest
+import java.util.UUID
+
+/**
+ * Ajustes de cada perfil, guardados neste aparelho (avatar, foto da galeria, PIN e opções de
+ * reprodução). Fica separado dos dados do perfil para não mexer no que já está salvo.
+ */
+object ProfilePrefs {
+    private var p: SharedPreferences? = null
+    private var dir: File? = null
+
+    /** Muda quando um avatar é trocado, para as telas redesenharem. */
+    var version by mutableIntStateOf(0)
+        private set
+
+    fun init(ctx: Context) {
+        if (p != null) return
+        val app = ctx.applicationContext
+        p = app.getSharedPreferences("lumen_profile_prefs", Context.MODE_PRIVATE)
+        dir = File(app.filesDir, "avatars").apply { mkdirs() }
+    }
+
+    private fun k(name: String, key: String) = "${name.trim().lowercase()}|$key"
+    private fun str(name: String, key: String): String? = p?.getString(k(name, key), null)
+    private fun put(name: String, key: String, v: String?) {
+        val e = p?.edit() ?: return
+        if (v == null) e.remove(k(name, key)) else e.putString(k(name, key), v)
+        e.apply()
+    }
+
+    // ---------------------------------------------------------------- avatar
+
+    /** "p0".."p15" (ícones prontos), "photo" (foto da galeria) ou null (padrão do nome). */
+    fun avatar(name: String): String? = str(name, "avatar")
+
+    fun setAvatar(name: String, spec: String?) {
+        put(name, "avatar", spec)
+        version++
+    }
+
+    fun photoFile(name: String): File? {
+        val f = str(name, "photo")?.let { File(it) } ?: return null
+        return f.takeIf { it.exists() }
+    }
+
+    /** Recorta a foto no centro (quadrada, 512 px), salva e passa a usá-la como avatar. */
+    fun savePhoto(ctx: Context, name: String, uri: Uri): Boolean {
+        val d = dir ?: return false
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            var sample = 1
+            while (opts.outWidth / (sample * 2) >= 1024 && opts.outHeight / (sample * 2) >= 1024) sample *= 2
+            val raw = ctx.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+            } ?: return false
+            val rot = try {
+                ctx.contentResolver.openInputStream(uri)?.use { s ->
+                    when (ExifInterface(s).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                        else -> 0f
+                    }
+                } ?: 0f
+            } catch (_: Exception) { 0f }
+            val side = minOf(raw.width, raw.height)
+            val m = Matrix().apply { if (rot != 0f) postRotate(rot) }
+            var sq = Bitmap.createBitmap(raw, (raw.width - side) / 2, (raw.height - side) / 2, side, side, m, true)
+            if (sq.width > 512) sq = Bitmap.createScaledBitmap(sq, 512, 512, true)
+            val out = File(d, UUID.randomUUID().toString() + ".jpg")
+            out.outputStream().use { sq.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            str(name, "photo")?.let { File(it).delete() }
+            put(name, "photo", out.path)
+            setAvatar(name, "photo")
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    // ---------------------------------------------------------------- PIN
+
+    fun hasPin(name: String) = str(name, "pin") != null
+
+    private fun hash(salt: String, pin: String): String =
+        MessageDigest.getInstance("SHA-256").digest((salt + pin).toByteArray()).joinToString("") { "%02x".format(it) }
+
+    fun setPin(name: String, pin: String?) {
+        if (pin == null) { put(name, "pin", null); put(name, "salt", null); return }
+        val salt = UUID.randomUUID().toString()
+        put(name, "salt", salt)
+        put(name, "pin", hash(salt, pin))
+    }
+
+    fun checkPin(name: String, pin: String): Boolean {
+        val salt = str(name, "salt") ?: return true
+        return str(name, "pin") == hash(salt, pin)
+    }
+
+    // ---------------------------------------------------------------- reprodução
+
+    private fun bool(name: String, key: String, def: Boolean) = p?.getBoolean(k(name, key), def) ?: def
+    private fun setBool(name: String, key: String, v: Boolean) { p?.edit()?.putBoolean(k(name, key), v)?.apply() }
+
+    fun autoNext(name: String?) = if (name == null) true else bool(name, "autonext", true)
+    fun setAutoNext(name: String, v: Boolean) = setBool(name, "autonext", v)
+
+    fun autoPreview(name: String?) = if (name == null) true else bool(name, "autopreview", true)
+    fun setAutoPreview(name: String, v: Boolean) = setBool(name, "autopreview", v)
+
+    /** "pt", "en" ou "es". */
+    fun audioLang(name: String?): String = name?.let { str(it, "audio") } ?: "pt"
+    fun setAudioLang(name: String, v: String) = put(name, "audio", v)
+
+    /** "pt", "en", "es" ou "off". */
+    fun subLang(name: String?): String = name?.let { str(it, "sub") } ?: "pt"
+    fun setSubLang(name: String, v: String) = put(name, "sub", v)
+
+    /** "small", "medium" ou "large". */
+    fun subSize(name: String?): String = name?.let { str(it, "subsize") } ?: "medium"
+    fun setSubSize(name: String, v: String) = put(name, "subsize", v)
+
+    /** "default", "box" (fundo preto) ou "yellow". */
+    fun subStyle(name: String?): String = name?.let { str(it, "substyle") } ?: "default"
+    fun setSubStyle(name: String, v: String) = put(name, "substyle", v)
+
+    // ---------------------------------------------------------------- manutenção
+
+    /** Acompanha a troca de nome do perfil. */
+    fun rename(old: String, new: String) {
+        val sp = p ?: return
+        val from = "${old.trim().lowercase()}|"
+        val to = "${new.trim().lowercase()}|"
+        if (from == to) return
+        val e = sp.edit()
+        sp.all.forEach { (key, value) ->
+            if (key.startsWith(from)) {
+                val nk = to + key.removePrefix(from)
+                when (value) {
+                    is String -> e.putString(nk, value)
+                    is Boolean -> e.putBoolean(nk, value)
+                }
+                e.remove(key)
+            }
+        }
+        e.apply()
+        version++
+    }
+
+    fun clear(name: String) {
+        val sp = p ?: return
+        str(name, "photo")?.let { File(it).delete() }
+        val from = "${name.trim().lowercase()}|"
+        val e = sp.edit()
+        sp.all.keys.filter { it.startsWith(from) }.forEach { e.remove(it) }
+        e.apply()
+        version++
+    }
+}

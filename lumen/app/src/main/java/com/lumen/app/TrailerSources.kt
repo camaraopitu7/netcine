@@ -1,0 +1,586 @@
+package com.lumen.app
+
+import android.content.Context
+import android.net.Uri
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.CookieJar
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+
+/** Endereço direto de um trailer, com os cabeçalhos que o servidor exige. */
+class TrailerStream(
+    val url: String,
+    val hls: Boolean,
+    val headers: Map<String, String>,
+    val expiresAt: Long,
+)
+
+/**
+ * Trailers e clipes de vídeo de fontes públicas de terceiros, sem depender de vídeo
+ * hospedado em plataforma de terceiros que bloqueia a reprodução:
+ * Dailymotion (busca pública + HLS) como fonte principal e Internet Archive como reserva
+ * para trailers clássicos e de domínio público servidos em MP4 direto.
+ */
+object TrailerSources {
+    private class Reply(val body: String, val setCookies: List<String>)
+
+    // Cliente curto para busca e metadados. Os cookies são tratados na mão (viram
+    // cabeçalho "Cookie" no player), porque o CDN do Dailymotion exige o cookie
+    // emitido pelo próprio metadata junto com Referer e Origin.
+    private val http: OkHttpClient = Http.client.newBuilder()
+        .cookieJar(CookieJar.NO_COOKIES)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
+        .build()
+
+    /** Cliente do player para os streams de trailer (sem callTimeout, cookie manual). */
+    val mediaClient: OkHttpClient = Http.mediaClient.newBuilder()
+        .cookieJar(CookieJar.NO_COOKIES)
+        .build()
+
+    private val cache = ConcurrentHashMap<String, TrailerStream>()
+    private val failedAt = ConcurrentHashMap<String, Long>()
+    private val inflight = ConcurrentHashMap<String, CompletableDeferred<TrailerStream?>>()
+
+    private class CachedQuery(val at: Long, val list: List<TrailerClip>)
+
+    private val queryCache = ConcurrentHashMap<String, CachedQuery>()
+    private val searchGate = Semaphore(6)
+    private val archiveGate = Semaphore(2)
+    private val titleGate = Semaphore(3)
+    private val jwGate = Semaphore(2)
+    private val titleCache = ConcurrentHashMap<String, List<String>>()
+    private var prefs: android.content.SharedPreferences? = null
+
+    fun init(context: Context) {
+        if (prefs == null) {
+            prefs = context.applicationContext.getSharedPreferences("lumen_trailers", Context.MODE_PRIVATE)
+        }
+    }
+
+    // v2: títulos localizados do JustWatch entram junto com o Wikidata; o prefixo
+    // novo ignora os nomes antigos guardados no aparelho, que não tinham esses títulos.
+    private fun titleKey(name: String, imdbId: String?): String =
+        "v2:" + (imdbId?.lowercase() ?: "n:" + name.trim().lowercase())
+
+    /** Títulos já localizados (original + português), guardados no aparelho. */
+    fun cachedTitles(name: String, imdbId: String?): List<String>? {
+        val clean = name.trim()
+        if (clean.isEmpty()) return null
+        val key = titleKey(clean, imdbId)
+        titleCache[key]?.let { return it }
+        val raw = prefs?.getString("tt_$key", null) ?: return null
+        val list = raw.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (list.isEmpty()) return null
+        titleCache[key] = list
+        return list
+    }
+
+    /**
+     * Nome original + títulos em português do Brasil (e variações usadas nas buscas).
+     * O título localizado vem do JustWatch (título no Brasil) e do Wikidata (rótulo
+     * pt-BR/pt e artigo da Wikipédia em português); o tradutor só entra como reserva
+     * quando nenhum deles deu um nome localizado e o título tem mais de uma palavra,
+     * para nomes próprios (ex.: "Wicked") não virarem tradução literal errada.
+     * A primeira chamada pode levar alguns segundos; depois fica guardada no aparelho.
+     */
+    suspend fun titles(name: String, imdbId: String?, year: String? = null): List<String> {
+        val clean = name.trim()
+        if (clean.isEmpty()) return emptyList()
+        cachedTitles(clean, imdbId)?.let { return it }
+        val key = titleKey(clean, imdbId)
+        val now = System.currentTimeMillis()
+        val tried = prefs?.getLong("ta_$key", 0L) ?: 0L
+        if (tried > 0 && now - tried < 12 * 60 * 60_000L) return listOf(clean)
+
+        val multiWord = SearchRank.tokens(clean).size >= 2
+        val triple = coroutineScope {
+            val wd = async {
+                runCatching { withTimeoutOrNull(2_800) { wikidataTitles(imdbId) } }
+                    .getOrNull().orEmpty()
+            }
+            val jw = async {
+                runCatching { withTimeoutOrNull(2_600) { justwatchTitles(clean, imdbId, year) } }
+                    .getOrNull().orEmpty()
+            }
+            val tr = async {
+                if (multiWord && Translator.looksEnglish(clean)) {
+                    runCatching { withTimeoutOrNull(2_200) { Translator.translate(clean) } }.getOrNull()
+                } else null
+            }
+            Triple(wd.await(), jw.await(), tr.await())
+        }
+        val normClean = SearchRank.norm(clean)
+        val jwVariants = triple.second
+            .filter { it.isNotBlank() && it.length in 2..80 && SearchRank.norm(it) != normClean }
+            .distinctBy { SearchRank.norm(it) }
+        val wikiAliases = triple.first
+            .filter { it.isNotBlank() && it.length in 2..80 && SearchRank.norm(it) != normClean }
+            .distinctBy { SearchRank.norm(it) }
+        val translatorAlias = triple.third
+            ?.takeIf { it.isNotBlank() && it.length <= 80 && SearchRank.norm(it) != normClean }
+        val out = LinkedHashSet<String>()
+        out += clean
+        jwVariants.take(4).forEach { out += it }
+        wikiAliases.take(3).forEach { out += it }
+        if (jwVariants.isEmpty() && wikiAliases.isEmpty()) translatorAlias?.let { out += it }
+
+        val list = out.toList()
+        val found = out.size > 1
+        if (found) titleCache[key] = list
+        val ed = prefs?.edit() ?: return list
+        if (found) ed.putString("tt_$key", list.joinToString("\n"))
+        ed.putLong("ta_$key", now).apply()
+        return list
+    }
+
+    /**
+     * Título em português do Brasil pelo catálogo do JustWatch (país BR, idioma pt) e
+     * as variações úteis para a busca ("Duna: Parte Dois", "A Casa do Dragão"...).
+     */
+    private suspend fun justwatchTitles(name: String, imdbId: String?, year: String?): List<String> = jwGate.withPermit {
+        val query = "query S(\$country:Country!, \$language:Language!, \$first:Int!, \$searchQuery:String!) { " +
+            "popularTitles(country:\$country, first:\$first, filter:{searchQuery:\$searchQuery}) { edges { node { " +
+            "... on Movie { content(country:\$country, language:\$language){ title originalTitle originalReleaseYear externalIds { imdbId } } } " +
+            "... on Show { content(country:\$country, language:\$language){ title originalTitle originalReleaseYear externalIds { imdbId } } } " +
+            "} } } }"
+        val body = JSONObject().put("query", query).put(
+            "variables",
+            JSONObject().put("country", "BR").put("language", "pt").put("first", 6).put("searchQuery", name),
+        ).toString()
+        val req = Request.Builder()
+            .url("https://apis.justwatch.com/graphql")
+            .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header("User-Agent", Http.PLAYER_UA)
+            .header("Accept", "application/json")
+            .header("Accept-Language", "pt-BR,pt;q=0.9")
+            .build()
+        val reply = get(req) ?: return@withPermit emptyList()
+        val edges = runCatching {
+            JSONObject(reply.body).optJSONObject("data")?.optJSONObject("popularTitles")?.optJSONArray("edges")
+        }.getOrNull() ?: return@withPermit emptyList()
+        class Node(val title: String, val original: String, val year: String, val imdb: String)
+        val nodes = ArrayList<Node>()
+        for (i in 0 until edges.length()) {
+            val c = edges.optJSONObject(i)?.optJSONObject("node")?.optJSONObject("content") ?: continue
+            val title = c.optString("title").trim()
+            if (title.isEmpty()) continue
+            nodes += Node(
+                title = title,
+                original = c.optString("originalTitle").trim(),
+                year = c.opt("originalReleaseYear")?.takeIf { it != JSONObject.NULL }?.toString()?.take(4).orEmpty(),
+                imdb = c.optJSONObject("externalIds")?.optString("imdbId").orEmpty().trim(),
+            )
+        }
+        if (nodes.isEmpty()) return@withPermit emptyList()
+        val wantImdb = imdbId?.trim()?.lowercase().orEmpty()
+        val wantName = SearchRank.norm(name)
+        val wantYear = year?.take(4)?.takeIf { it.length == 4 }
+        var hit = if (wantImdb.isNotEmpty()) nodes.firstOrNull { it.imdb.equals(wantImdb, true) } else null
+        if (hit == null) {
+            hit = nodes.firstOrNull {
+                (SearchRank.norm(it.original) == wantName || SearchRank.norm(it.title) == wantName) &&
+                    (wantYear == null || it.year.isEmpty() || it.year == wantYear)
+            }
+        }
+        if (hit == null) {
+            hit = nodes.firstOrNull { SearchRank.norm(it.original) == wantName || SearchRank.norm(it.title) == wantName }
+        }
+        val chosen = hit ?: return@withPermit emptyList()
+        localizedVariants(chosen.title, name)
+    }
+
+    private val VARIANT_GENERIC = setOf(
+        "parte", "part", "temporada", "season", "capitulo", "episodio", "volume", "vol",
+        "de", "do", "da", "the", "of", "a", "o", "e", "1", "2", "3", "4", "5",
+    )
+    private val DASH_SPLIT = Regex("^(.+?)\\s+[-–—]\\s+(.+)$")
+    private val PART_START = Regex("^(parte|part|chapter|capitulo)\\b", RegexOption.IGNORE_CASE)
+
+    /**
+     * Variações de um título localizado que aparecem de verdade nos títulos dos
+     * trailers: sem o parêntese do título original, depois dos dois-pontos, depois
+     * do travessão quando o prefixo repete o nome original e com espaços no lugar do hífen.
+     */
+    private fun localizedVariants(pt: String?, orig: String): List<String> {
+        val base = pt?.trim().orEmpty()
+        if (base.isEmpty()) return emptyList()
+        val origNorm = SearchRank.clipTokens(orig).joinToString(" ")
+        val origToks = SearchRank.clipTokens(orig)
+        val seen = HashSet<String>()
+        val out = ArrayList<Pair<String, Int>>()
+        fun add(raw: String?, pri: Int) {
+            val s = raw?.trim()?.trim('-', '–', '—', ':', '|')?.replace(Regex("\\s+"), " ") ?: return
+            if (s.length < 2) return
+            val n = SearchRank.clipTokens(s).joinToString(" ")
+            if (n.isEmpty() || n == origNorm || !seen.add(n)) return
+            out += s to pri
+        }
+        val noParen = base.replace(Regex("\\s*\\([^)]*\\)\\s*$"), "").trim()
+        add(noParen, 0)
+        for (b in listOf(base, noParen).distinct()) {
+            val colon = b.indexOf(": ")
+            if (colon > 0) {
+                val suf = b.substring(colon + 2).trim()
+                val toks = SearchRank.clipTokens(suf)
+                if (toks.any { it.length >= 3 && it !in VARIANT_GENERIC }) add(suf, 1)
+            }
+            DASH_SPLIT.find(b)?.let { m ->
+                val pre = m.groupValues[1].trim()
+                val suf = m.groupValues[2].trim()
+                // "Malvadas - Parte 1" também é buscado só como "Malvadas".
+                if (PART_START.containsMatchIn(suf)) add(pre, 1)
+                val prefToks = SearchRank.clipTokens(pre).filter { it.length >= 3 }
+                if (prefToks.any { p -> origToks.any { o -> o == p || (p.length >= 4 && o.startsWith(p)) } }) add(suf, 1)
+            }
+            add(Regex("(\\p{L})-(?=\\p{L})").replace(b) { it.groupValues[1] + " " }, 2)
+            add(b, 3)
+        }
+        out.sortWith(compareBy<Pair<String, Int>> { it.second }.thenByDescending { it.first.length })
+        return out.map { it.first }.take(5)
+    }
+
+    private suspend fun wikidataTitles(imdbId: String?): List<String> = titleGate.withPermit {
+        if (imdbId.isNullOrBlank()) return@withPermit emptyList()
+        val searchUrl = "https://www.wikidata.org/w/api.php?" + buildString {
+            append("action=query&list=search&format=json&origin=*&srlimit=1&srsearch=")
+            append(Uri.encode("haswbstatement:P345=$imdbId"))
+        }
+        val qid = runCatching {
+            JSONObject(httpGet(searchUrl) ?: return@withPermit emptyList())
+                .optJSONObject("query")?.optJSONArray("search")
+                ?.optJSONObject(0)?.optString("title")
+        }.getOrNull()?.takeIf { it.startsWith("Q") } ?: return@withPermit emptyList()
+        val entityUrl = "https://www.wikidata.org/w/api.php?" + buildString {
+            append("action=wbgetentities&format=json&origin=*&sitefilter=ptwiki&languages=pt-br|pt&props=sitelinks|labels&ids=")
+            append(Uri.encode(qid))
+        }
+        val entity = runCatching {
+            JSONObject(httpGet(entityUrl) ?: return@withPermit emptyList())
+                .optJSONObject("entities")?.optJSONObject(qid)
+        }.getOrNull() ?: return@withPermit emptyList()
+        val labels = entity.optJSONObject("labels")
+        val labelBr = labels?.optJSONObject("pt-br")?.optString("value")?.trim().orEmpty()
+        val labelPt = labels?.optJSONObject("pt")?.optString("value")?.trim().orEmpty()
+        val sitelink = entity.optJSONObject("sitelinks")?.optJSONObject("ptwiki")?.optString("title")
+            ?.replace(Regex("\\s*\\([^)]*\\)\\s*$"), "")?.trim().orEmpty()
+        listOf(labelBr, labelPt, sitelink).filter { it.isNotBlank() }.distinct()
+    }
+
+    private suspend fun httpGet(url: String): String? =
+        runCatching { withTimeoutOrNull(2_800) { Http.get(url, retries = 1) } }.getOrNull()
+
+    /** Já resolvido e ainda válido, para o player abrir sem esperar rede. */
+    fun cached(id: String): TrailerStream? = cache[id]?.takeIf { it.expiresAt > System.currentTimeMillis() }
+
+    /** Esquece o endereço quando o servidor recusou, evitando insistir por alguns minutos. */
+    fun forget(id: String) {
+        cache.remove(id)
+        failedAt[id] = System.currentTimeMillis()
+    }
+
+    /** Libera uma nova tentativa imediata (botão "Tentar de novo"). */
+    fun reset(id: String) {
+        cache.remove(id)
+        failedAt.remove(id)
+    }
+
+    private suspend fun get(req: Request): Reply? = suspendCancellableCoroutine { cont ->
+        val call = http.newCall(req)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resume(null)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { r ->
+                    val body = try {
+                        if (r.isSuccessful) r.body?.string().orEmpty() else null
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (cont.isActive) {
+                        if (body == null) cont.resume(null)
+                        else cont.resume(Reply(body, r.headers("Set-Cookie")))
+                    }
+                }
+            }
+        })
+    }
+
+    private fun jstr(o: JSONObject, key: String): String? = when {
+        o.isNull(key) -> null
+        else -> when (val v = o.opt(key)) {
+            is String -> v.takeIf { it.isNotBlank() && it != "null" }
+            is JSONArray -> if (v.length() > 0) v.optString(0).takeIf { it.isNotBlank() } else null
+            else -> null
+        }
+    }
+
+    private fun fmtDuration(seconds: Int): String? {
+        if (seconds <= 0) return null
+        val h = seconds / 3600
+        val m = (seconds % 3600) / 60
+        val s = seconds % 60
+        return if (h > 0) String.format(java.util.Locale.US, "%d:%02d:%02d", h, m, s)
+        else String.format(java.util.Locale.US, "%d:%02d", m, s)
+    }
+
+    private fun fmtDurationSeconds(raw: String?): String? =
+        fmtDuration(raw?.toDoubleOrNull()?.toInt() ?: 0)
+
+    /**
+     * Busca vídeos no Dailymotion pela API pública (sem chave). Devolve o título
+     * original em [TrailerClip.title]/[TrailerClip.sourceTitle]; o ViewModel
+     * aplica os rótulos ("Trailer oficial", "Temporada 2"...).
+     */
+    suspend fun searchDailymotion(query: String, limit: Int = 8): List<TrailerClip> {
+        val count = limit.coerceIn(1, 20)
+        val key = query.trim().lowercase() + "|" + count
+        val now = System.currentTimeMillis()
+        queryCache[key]?.let { c ->
+            val ttl = if (c.list.isEmpty()) 3 * 60_000L else 20 * 60_000L
+            if (now - c.at < ttl) return c.list
+        }
+        val out = searchGate.withPermit {
+            withContext(Dispatchers.IO) {
+                val url = "https://api.dailymotion.com/videos?search=${Uri.encode(query)}" +
+                    "&fields=id,title,duration,thumbnail_720_url,language&limit=$count&sort=relevance"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", Http.PLAYER_UA)
+                    .header("Accept", "application/json")
+                    .build()
+                val reply = get(req) ?: return@withContext emptyList()
+                val arr = runCatching { JSONObject(reply.body).optJSONArray("list") }.getOrNull()
+                    ?: return@withContext emptyList()
+                val list = ArrayList<TrailerClip>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val vid = jstr(o, "id") ?: continue
+                    val title = jstr(o, "title") ?: continue
+                    val duration = if (o.isNull("duration")) 0 else o.optInt("duration", 0)
+                    val poster = jstr(o, "thumbnail_720_url")
+                    val lang = jstr(o, "language")
+                    list += TrailerClip(
+                        id = "dm:$vid",
+                        title = title,
+                        sourceTitle = title,
+                        duration = fmtDuration(duration),
+                        durationSeconds = duration,
+                        poster = poster,
+                        source = "Dailymotion",
+                        language = lang,
+                    )
+                }
+                list
+            }
+        }
+        queryCache[key] = CachedQuery(now, out)
+        if (queryCache.size > 400) {
+            val cutoff = now - 30 * 60_000L
+            queryCache.keys.toList().forEach { k ->
+                queryCache[k]?.let { if (it.at < cutoff) queryCache.remove(k) }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Busca trailers no Internet Archive e resolve um arquivo MP4 tocável direto.
+     * Funciona bem para clássicos e trailers públicos; fica como reserva.
+     */
+    suspend fun searchArchive(name: String, limit: Int = 3): List<TrailerClip> =
+        archiveGate.withPermit {
+            withContext(Dispatchers.IO) {
+            val clean = name.replace("\"", " ").trim()
+            if (clean.isEmpty()) return@withContext emptyList()
+            val q = "title:(\"$clean\") AND mediatype:movies AND " +
+                "(title:trailer OR description:trailer OR title:teaser OR description:teaser)"
+            val url = "https://archive.org/advancedsearch.php?q=${Uri.encode(q)}" +
+                "&fl%5B%5D=identifier&fl%5B%5D=title&rows=${limit.coerceIn(1, 6)}&page=1&output=json"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", Http.PLAYER_UA)
+                .header("Accept", "application/json")
+                .build()
+            val reply = get(req) ?: return@withContext emptyList()
+            val docs = runCatching {
+                JSONObject(reply.body).optJSONObject("response")?.optJSONArray("docs")
+            }.getOrNull() ?: return@withContext emptyList()
+            val out = ArrayList<TrailerClip>()
+            for (i in 0 until docs.length()) {
+                if (out.size >= limit) break
+                val doc = docs.optJSONObject(i) ?: continue
+                val identifier = jstr(doc, "identifier") ?: continue
+                val itemTitle = jstr(doc, "title") ?: identifier
+                val clip = playableArchiveClip(identifier, itemTitle) ?: continue
+                out += clip
+            }
+            out
+            }
+        }
+
+    private suspend fun playableArchiveClip(identifier: String, itemTitle: String): TrailerClip? {
+        val metaUrl = "https://archive.org/metadata/${Uri.encode(identifier)}"
+        val req = Request.Builder()
+            .url(metaUrl)
+            .header("User-Agent", Http.PLAYER_UA)
+            .header("Accept", "application/json")
+            .build()
+        val reply = get(req) ?: return null
+        val files = runCatching { JSONObject(reply.body).optJSONArray("files") }.getOrNull() ?: return null
+        var best: JSONObject? = null
+        var bestScore = -1
+        for (i in 0 until files.length()) {
+            val f = files.optJSONObject(i) ?: continue
+            val fname = jstr(f, "name") ?: continue
+            val lower = fname.lowercase()
+            if (!(lower.endsWith(".mp4") || lower.endsWith(".m4v") || lower.endsWith(".webm"))) continue
+            if (lower.contains("sample") || lower.contains("thumb")) continue
+            val size = f.optString("size").toLongOrNull()
+            if (size != null && size > 450L * 1024L * 1024L) continue
+            val format = f.optString("format").lowercase()
+            var score = 0
+            if (format.contains("mpeg4") || format.contains("h.264")) score += 2
+            if (lower.contains("trailer") || lower.contains("teaser")) score += 3
+            if (lower.contains("dublado") || lower.contains("legendado")) score += 1
+            if (score > bestScore) {
+                bestScore = score
+                best = f
+            }
+        }
+        val file = best ?: return null
+        val fname = jstr(file, "name") ?: return null
+        val encodedName = fname.split('/').joinToString("/") { Uri.encode(it) }
+        val direct = "https://archive.org/download/${Uri.encode(identifier)}/$encodedName"
+        val duration = fmtDurationSeconds(jstr(file, "length"))
+        return TrailerClip(
+            id = "ia:$identifier:$fname",
+            title = itemTitle,
+            sourceTitle = itemTitle,
+            duration = duration,
+            durationSeconds = jstr(file, "length")?.toDoubleOrNull()?.toInt() ?: 0,
+            poster = "https://archive.org/services/img/${Uri.encode(identifier)}",
+            source = "Internet Archive",
+            directUrl = direct,
+            language = null,
+        )
+    }
+
+    /** Resolve o endereço tocável de um clipe (HLS do Dailymotion ou MP4 do Archive). */
+    suspend fun resolve(clip: TrailerClip): TrailerStream? {
+        while (true) {
+            cached(clip.id)?.let { return it }
+            val bad = failedAt[clip.id]
+            if (bad != null && System.currentTimeMillis() - bad < 5 * 60_000L) return null
+            val mine = CompletableDeferred<TrailerStream?>()
+            val prev = inflight.putIfAbsent(clip.id, mine)
+            if (prev != null) {
+                val r = prev.await()
+                if (r != null) return r
+                // Quem estava buscando desistiu (tela fechada/rolagem) ou falhou; se
+                // falhou, failedAt já foi marcado e a próxima volta sai; se desistiu, tentamos nós.
+                continue
+            }
+            var result: TrailerStream? = null
+            try {
+                val found = withContext(Dispatchers.IO) {
+                    when {
+                        clip.id.startsWith("dm:") -> resolveDailymotion(clip.id.removePrefix("dm:"))
+                        clip.id.startsWith("ia:") -> clip.directUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                            TrailerStream(
+                                url = url,
+                                hls = false,
+                                headers = mapOf("User-Agent" to Http.PLAYER_UA),
+                                expiresAt = Long.MAX_VALUE,
+                            )
+                        }
+                        else -> null
+                    }
+                }
+                result = found
+                if (found != null) {
+                    cache[clip.id] = found
+                    failedAt.remove(clip.id)
+                } else {
+                    failedAt[clip.id] = System.currentTimeMillis()
+                }
+                return found
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                failedAt[clip.id] = System.currentTimeMillis()
+                return null
+            } finally {
+                inflight.remove(clip.id, mine)
+                mine.complete(result)
+            }
+        }
+    }
+
+    private suspend fun resolveDailymotion(videoId: String): TrailerStream? {
+        if (videoId.isBlank()) return null
+        val req = Request.Builder()
+            .url("https://www.dailymotion.com/player/metadata/video/${Uri.encode(videoId)}")
+            .header("User-Agent", Http.PLAYER_UA)
+            .header("Accept", "application/json")
+            .header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
+            .header("Referer", "https://www.dailymotion.com/")
+            .build()
+        val reply = get(req) ?: return null
+        val json = runCatching { JSONObject(reply.body) }.getOrNull() ?: return null
+        val auto = json.optJSONObject("qualities")?.optJSONArray("auto") ?: return null
+        var hlsUrl: String? = null
+        var otherUrl: String? = null
+        for (i in 0 until auto.length()) {
+            val o = auto.optJSONObject(i) ?: continue
+            val u = o.optString("url")
+            if (u.isBlank()) continue
+            val type = o.optString("type")
+            if (u.contains(".m3u8", true) || type.contains("mpegurl", true)) {
+                hlsUrl = u
+                break
+            }
+            if (otherUrl == null) otherUrl = u
+        }
+        val url = hlsUrl ?: otherUrl ?: return null
+        val cookie = reply.setCookies
+            .mapNotNull { raw -> raw.substringBefore(';').trim().takeIf { it.contains('=') } }
+            .distinct()
+            .joinToString("; ")
+        val headers = LinkedHashMap<String, String>()
+        headers["User-Agent"] = Http.PLAYER_UA
+        headers["Referer"] = "https://www.dailymotion.com/"
+        headers["Origin"] = "https://www.dailymotion.com"
+        if (cookie.isNotBlank()) headers["Cookie"] = cookie
+        return TrailerStream(
+            url = url,
+            hls = hlsUrl != null || url.contains(".m3u8", true),
+            headers = headers,
+            expiresAt = System.currentTimeMillis() + 45 * 60_000L,
+        )
+    }
+}

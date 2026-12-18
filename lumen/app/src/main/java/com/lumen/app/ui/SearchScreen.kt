@@ -1,0 +1,395 @@
+package com.lumen.app.ui
+
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.lumen.app.AppViewModel
+import com.lumen.app.Artwork
+import com.lumen.app.BuildConfig
+import com.lumen.app.Meta
+import com.lumen.app.Recs
+import com.lumen.app.genrePt
+import kotlinx.coroutines.delay
+
+private class SearchRow(val title: String, val items: List<Meta>)
+
+/** Normaliza para comparar títulos sem acento e sem diferença de maiúsculas. */
+private fun norm(t: String): String =
+    java.text.Normalizer.normalize(t.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+
+/**
+ * Monta as categorias dos resultados, como na Netflix: primeiro o que combina com o que foi digitado,
+ * depois listas relacionadas (mesmos gêneros, parecidos, mais séries, mais filmes).
+ */
+private fun buildRows(query: String, results: List<Meta>, pool: List<Meta>): List<SearchRow> {
+    if (results.isEmpty()) return emptyList()
+    val q = norm(query.trim())
+    val sorted = results.sortedWith(
+        compareBy<Meta> { m ->
+            val n = norm(m.name)
+            when {
+                n == q -> 0
+                n.startsWith(q) -> 1
+                n.contains(q) -> 2
+                else -> 3
+            }
+        },
+    )
+    val top = sorted.take(12)
+    val rows = ArrayList<SearchRow>()
+    rows += SearchRow("Principais sugestões", top)
+    val shown = top.map { it.id }.toMutableSet()
+    val all = (results + pool).distinctBy { it.id }
+    val best = top.first()
+
+    // Mesmos gêneros do melhor resultado, separados em séries e filmes.
+    best.genres.take(3).forEach { g ->
+        listOf("series" to "Séries de", "movie" to "Filmes de").forEach { (type, label) ->
+            val list = all.filter { it.type == type && g in it.genres && it.id !in shown }.take(15)
+            if (list.size >= 4) {
+                rows += SearchRow("$label ${genrePt(g).lowercase()}", list)
+                shown += list.take(6).map { it.id }
+            }
+        }
+    }
+    val like = Recs.similar(best, all.filter { it.id !in shown }, 15)
+    if (like.size >= 4) rows += SearchRow("Parecidos com ${best.name}", like)
+
+    val moreSeries = sorted.drop(12).filter { it.type == "series" }.take(20)
+    if (moreSeries.size >= 3) rows += SearchRow("Mais séries", moreSeries)
+    val moreMovies = sorted.drop(12).filter { it.type == "movie" }.take(20)
+    if (moreMovies.size >= 3) rows += SearchRow("Mais filmes", moreMovies)
+    return rows
+}
+
+private const val SEARCH_HINT = "Busque séries, filmes, jogos..."
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SearchScreen(vm: AppViewModel) {
+    val u = vm.user ?: return
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusRequester = remember { FocusRequester() }
+    val pool = remember(vm.homeRows) {
+        vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) }.distinctBy { it.id }
+    }
+    // Recomendações estáveis da sessão, adaptadas ao consumo/buscas recentes.
+    // Lista ampliada (era 12): mais que o dobro para rolar sem parar cedo.
+    val suggestions = remember(vm.recs) { vm.recs.take(28) }
+    val rows = remember(vm.results, pool, vm.query) { buildRows(vm.query, vm.results, pool) }
+
+    // Título "Buscar" e botão de transmitir ficam recolhidos enquanto o teclado está
+    // aberto ou enquanto a pessoa rola o conteúdo para baixo. Reaparecem com uma
+    // animação leve ao fechar o teclado (voltar) ou ao puxar a lista para baixo.
+    val autoFocusOnOpen = remember { vm.searchFocusPending }
+    var headerVisible by remember { mutableStateOf(!autoFocusOnOpen) }
+    val imeVisible = WindowInsets.isImeVisible
+    var lastIme by remember { mutableStateOf(imeVisible) }
+    var suppressImeShow by remember { mutableStateOf(false) }
+    val imeNow by rememberUpdatedState(imeVisible)
+
+    // Primeira abertura ou volta pelo "voltar": já foca o campo e abre o teclado.
+    // Se o usuário fechou o teclado e trocou de aba manualmente, não reabre.
+    LaunchedEffect(Unit) {
+        if (vm.consumeSearchFocus()) {
+            headerVisible = false
+            delay(220)
+            runCatching { focusRequester.requestFocus() }
+            delay(70)
+            keyboard?.show()
+        }
+    }
+    LaunchedEffect(imeVisible) {
+        val wasVisible = lastIme
+        lastIme = imeVisible
+        if (imeVisible) {
+            headerVisible = false
+        } else if (wasVisible) {
+            // Se o teclado saiu por causa de uma rolagem, a direção do gesto é
+            // quem manda no cabeçalho; ao sair pelo "voltar", ele reaparece.
+            if (suppressImeShow) suppressImeShow = false else headerVisible = true
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { keyboard?.hide() }
+    }
+
+    val scrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val y = available.y
+                if (y < -1f || y > 1f) {
+                    if (imeNow) {
+                        suppressImeShow = true
+                        focus.clearFocus(force = true)
+                        keyboard?.hide()
+                    }
+                    headerVisible = y > 0f
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                val y = available.y
+                if (y < -1f) headerVisible = false
+                else if (y > 1f) headerVisible = true
+                return Offset.Zero
+            }
+        }
+    }
+
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (spoken.isNotEmpty()) {
+                vm.onQuery(spoken)
+                focus.clearFocus(force = true)
+                keyboard?.hide()
+                headerVisible = true
+            }
+        }
+    }
+    val launchVoice: () -> Unit = {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "pt-BR")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, SEARCH_HINT)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        try {
+            voiceLauncher.launch(intent)
+        } catch (_: Exception) {
+            vm.toast("Reconhecimento de voz indisponível neste aparelho.")
+        }
+    }
+
+    Column(Modifier.fillMaxSize().statusBarsPadding().nestedScroll(scrollConnection)) {
+        AnimatedVisibility(
+            visible = headerVisible,
+            enter = fadeIn(tween(180)) + expandVertically(tween(220), expandFrom = Alignment.Top) +
+                slideInVertically(tween(220)) { -it / 3 },
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(200), shrinkTowards = Alignment.Top) +
+                slideOutVertically(tween(200)) { -it / 3 },
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Buscar",
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                CastButton(size = 25.dp)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier.fillMaxWidth()
+                .height(46.dp)
+                .background(Color(0xFF2B2B2D)).padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LIcon("search", Color(0xFFB3B3B8), 24.dp, stroke = 1.8f)
+            Box(Modifier.weight(1f).padding(start = 14.dp)) {
+                if (vm.query.isEmpty()) {
+                    Text(
+                        SEARCH_HINT,
+                        color = Color(0xFFB3B3B8),
+                        fontSize = 17.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = vm.query,
+                    onValueChange = vm::onQuery,
+                    singleLine = true,
+                    textStyle = TextStyle(color = Color.White, fontSize = 17.sp),
+                    cursorBrush = SolidColor(Color.White),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+                )
+            }
+            if (vm.query.isEmpty()) {
+                Box(
+                    Modifier.clip(CircleShape).clickable(onClick = launchVoice).padding(7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LIcon("mic", Color(0xFFB3B3B8), 24.dp, stroke = 1.8f)
+                }
+            } else {
+                Box(Modifier.clickable { vm.onQuery("") }.padding(4.dp)) {
+                    LIcon("close", Color(0xFFD0D0D4), 24.dp, stroke = 1.8f)
+                }
+            }
+        }
+
+        // Sugestões e resultados vivem em cenas separadas para o voltar limpar a
+        // pesquisa com uma transição suave (resultados saem pela direita, sugestões
+        // entram pela esquerda), em vez de trocar o conteúdo de repente.
+        AnimatedContent(
+            targetState = vm.query.isBlank(),
+            transitionSpec = {
+                if (targetState) {
+                    (fadeIn(tween(200)) + slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 9 }) togetherWith
+                        (fadeOut(tween(140)) + slideOutHorizontally(tween(190)) { it / 9 })
+                } else {
+                    (fadeIn(tween(200)) + slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 9 }) togetherWith
+                        (fadeOut(tween(140)) + slideOutHorizontally(tween(190)) { -it / 9 })
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+            label = "searchMode",
+        ) { showSuggestions ->
+            if (showSuggestions) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 130.dp)) {
+                    item {
+                        Text(
+                            if (Recs.hasTaste(u)) "Sugestões para você" else "Séries e filmes recomendados",
+                            fontWeight = FontWeight.Bold, fontSize = 19.sp,
+                            modifier = Modifier.padding(start = 13.dp, top = 22.dp, bottom = 8.dp),
+                        )
+                    }
+                    if (suggestions.isEmpty()) item { Text("Carregando sugestões…", color = Muted, modifier = Modifier.padding(13.dp)) }
+                    items(suggestions, key = { "g_" + it.id }) { m ->
+                        Box(Modifier.padding(horizontal = 13.dp)) { TitleRow(m, { vm.openDetail(m) }, { vm.quickPlay(m) }) }
+                    }
+                }
+            } else {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 130.dp)) {
+                    if (vm.searching && vm.results.isEmpty()) item {
+                        Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Gold) }
+                    }
+                    if (vm.searched && !vm.searching && vm.results.isEmpty()) item {
+                        Text("Nada encontrado para “${vm.query}”.", color = Muted, modifier = Modifier.padding(13.dp).padding(top = 12.dp))
+                    }
+                    items(rows, key = { "row_" + it.title }) { row -> CategoryRow(row, vm) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Uma categoria: título e capas rolando para o lado. A fileira inteira usa uma
+ * só proporção (deitada quando canal é maioria): canal de TV e filme/série
+ * ficam exatamente do mesmo tamanho, lado a lado.
+ */
+@Composable
+private fun CategoryRow(row: SearchRow, vm: AppViewModel) {
+    val landscape = row.items.count { Artwork.isChannel(it) } > row.items.size / 2
+    Column(Modifier.fillMaxWidth().padding(top = 22.dp)) {
+        Text(
+            row.title, fontWeight = FontWeight.Bold,
+            fontSize = if (BuildConfig.TV) 24.sp else 19.sp,
+            modifier = Modifier.padding(start = if (BuildConfig.TV) 48.dp else 13.dp, bottom = 8.dp),
+        )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val card = when {
+                BuildConfig.TV && landscape -> 300.dp
+                BuildConfig.TV -> 200.dp
+                else -> maxWidth * 0.28f
+            }
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = if (BuildConfig.TV) 48.dp else 13.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 16.dp else 6.dp),
+            ) {
+                items(row.items, key = { it.id }) { m ->
+                    val ch = Artwork.isChannel(m)
+                    Box(
+                        Modifier.width(card).aspectRatio(if (landscape) 16f / 9f else 2f / 3f)
+                            .clip(RoundedCornerShape(4.dp)).bounceClick { vm.openDetail(m) },
+                    ) {
+                        Cover(
+                            m.poster ?: m.background, m.name, Modifier.fillMaxSize(),
+                            fallbackUrl = m.background, id = m.id,
+                            kind = if (ch || landscape) "background" else "poster",
+                            fit = ch, plainDark = ch,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

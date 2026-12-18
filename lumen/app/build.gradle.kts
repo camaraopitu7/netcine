@@ -1,0 +1,124 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "com.lumen.app"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "com.lumen.app"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 42
+        versionName = "1.0.0"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    // Duas edições do mesmo código: o app de celular e o app de Android TV.
+    // A edição de TV tem pacote, número e telas próprios (BuildConfig.TV),
+    // para poder conviver com a de celular e ser atualizada sozinha.
+    flavorDimensions += "device"
+    productFlavors {
+        create("phone") {
+            dimension = "device"
+            versionCode = 42
+            versionName = "1.0.0"
+            buildConfigField("boolean", "TV", "false")
+        }
+        create("tv") {
+            dimension = "device"
+            applicationIdSuffix = ".tv"
+            versionCode = 23
+            versionName = "0.1.4"
+            buildConfigField("boolean", "TV", "true")
+        }
+    }
+
+    // Assinatura fixa: com a mesma chave em todas as versões, o Android instala
+    // a atualização por cima da anterior e mantém listas, histórico e downloads.
+    // No GitHub Actions a chave vem dos segredos do repositório; localmente, de
+    // keystore/netcine.p12 (fora do controle de versão).
+    val chave = file(System.getenv("NETCINE_KEYSTORE") ?: "${rootProject.projectDir}/keystore/netcine.p12")
+    if (chave.exists()) {
+        signingConfigs {
+            create("netcine") {
+                storeFile = chave
+                storeType = "PKCS12"
+                storePassword = System.getenv("NETCINE_STORE_PASSWORD")
+                keyAlias = System.getenv("NETCINE_KEY_ALIAS")
+                keyPassword = System.getenv("NETCINE_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // Release de verdade (não depurável): o Compose roda várias vezes mais rápido
+            // que no Debug. Sem R8, para não arriscar quebrar nada por reflexão.
+            isMinifyEnabled = false
+            isDebuggable = false
+            // Mesma chave de sempre; sem ela, assina com a chave de depuração (instala igual).
+            signingConfig = if (chave.exists()) signingConfigs.getByName("netcine") else signingConfigs.getByName("debug")
+        }
+        debug {
+            if (chave.exists()) signingConfig = signingConfigs.getByName("netcine")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+kotlin { compilerOptions { freeCompilerArgs.add("-opt-in=dev.chrisbanes.haze.ExperimentalHazeApi") } }
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2025.10.01"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.compose.foundation:foundation")
+
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+
+    implementation("androidx.media3:media3-exoplayer:1.6.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.6.1")
+    implementation("androidx.media3:media3-ui:1.6.1")
+    implementation("androidx.media3:media3-datasource-okhttp:1.6.1")
+    // Decodificadores de áudio por software (AC3, E-AC3, DTS, TrueHD...): sem eles, vídeos
+    // com esses áudios tocavam sem som em aparelhos que não têm o codec.
+    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.6.1+2")
+
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // Google Cast: transmitir o vídeo para a TV (Chromecast e TVs com Google Cast).
+    implementation("com.google.android.gms:play-services-cast-framework:21.5.0")
+
+    // Vidro com desfoque real do fundo (Haze). Todos os módulos na mesma versão.
+    implementation("dev.chrisbanes.haze:haze:2.2.0")
+    implementation("dev.chrisbanes.haze:haze-blur:2.2.0")
+    implementation("dev.chrisbanes.haze:haze-blur-materials:2.2.0")
+    implementation("dev.chrisbanes.haze:haze-glass:2.2.0")
+}

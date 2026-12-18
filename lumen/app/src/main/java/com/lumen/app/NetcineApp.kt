@@ -1,0 +1,56 @@
+package com.lumen.app
+
+import android.app.Application
+import android.graphics.Bitmap
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+/**
+ * Configura o carregamento de imagens do app inteiro: mais conexões em paralelo,
+ * cache em memória e em disco maior, sem esperar animação de fade e com o mesmo
+ * User-Agent de navegador que os servidores de capas esperam.
+ */
+class NetcineApp : Application(), ImageLoaderFactory {
+    override fun onCreate() {
+        super.onCreate()
+        AutoUpdate.schedule(this)
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 16
+        }
+        val client = OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val b = req.newBuilder()
+                if (req.header("User-Agent") == null) b.header("User-Agent", Http.PLAYER_UA)
+                if (req.header("Accept") == null) b.header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                chain.proceed(b.build())
+            }
+            .build()
+        return ImageLoader.Builder(this)
+            .okHttpClient(client)
+            .crossfade(false)
+            .bitmapConfig(Bitmap.Config.ARGB_8888)
+            .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.25).build() }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("capas"))
+                    .maxSizeBytes(300L * 1024 * 1024)
+                    .build()
+            }
+            .build()
+    }
+}

@@ -1,0 +1,142 @@
+package com.lumen.app.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+
+/** Ícones desenhados em uma grade de 24x24: traço (contorno) ou preenchido. */
+private class Glyph(val d: String, val filled: Boolean = false)
+
+private fun circle(cx: Float, cy: Float, r: Float) =
+    "M${cx - r} $cy a$r $r 0 1 0 ${2 * r} 0 a$r $r 0 1 0 ${-2 * r} 0"
+
+private val GLYPHS: Map<String, List<Glyph>> = mapOf(
+    "home" to listOf(Glyph("M3 10.7 12 3l9 7.7V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z")),
+    "clips" to listOf(Glyph("M7 3h10a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4z"), Glyph("M10 8.5 15 12l-5 3.5z", true)),
+    // Rolo de filme, usado quando a capa não existe ou não carregou.
+    "film" to listOf(
+        Glyph("M3 5h18v14H3z"),
+        Glyph("M7.5 5v14M16.5 5v14"),
+        Glyph("M3 9h4.5M3 15h4.5M16.5 9H21M16.5 15H21"),
+    ),
+    "search" to listOf(Glyph(circle(11f, 11f, 7f)), Glyph("M20 20l-3.5-3.5")),
+    // Microfone da busca por voz.
+    "mic" to listOf(
+        Glyph("M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"),
+        Glyph("M5 11a7 7 0 0 0 14 0"),
+        Glyph("M12 18v3M8 21h8"),
+    ),
+    "user" to listOf(Glyph(circle(12f, 8f, 4f)), Glyph("M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7")),
+    // Carinha sorridente da barra inferior, igual à do perfil.
+    "profile" to listOf(
+        Glyph(circle(12f, 12f, 9f)),
+        Glyph(circle(9f, 10f, 1f), true),
+        Glyph(circle(15f, 10f, 1f), true),
+        Glyph("M8.4 14.2c1 1.4 2.2 2.1 3.6 2.1s2.6-.7 3.6-2.1"),
+    ),
+    "subs" to listOf(
+        Glyph("M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"),
+        Glyph("M7 12h4"), Glyph("M13 12h4"), Glyph("M7 15.5h6"),
+    ),
+    "edit" to listOf(Glyph("M4 20h4L20 8l-4-4L4 16z"), Glyph("M14.5 5.5l4 4")),
+    "help" to listOf(Glyph(circle(12f, 12f, 9f)), Glyph("M9.4 9.2a2.7 2.7 0 1 1 4.3 2.2c-.9.7-1.7 1.3-1.7 2.7"), Glyph("M12 17.4h.01")),
+    "logout" to listOf(Glyph("M10 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h5"), Glyph("M16.5 8.5 20 12l-3.5 3.5"), Glyph("M20 12H9")),
+    "trash" to listOf(Glyph("M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14")),
+    "back" to listOf(Glyph("M15 5l-7 7 7 7")),
+    "play" to listOf(Glyph("M7 4.5v15a1 1 0 0 0 1.5.9l12-7.5a1 1 0 0 0 0-1.8l-12-7.5A1 1 0 0 0 7 4.5z", true)),
+    "pause" to listOf(Glyph("M6 4h4.5v16H6z M13.5 4H18v16h-4.5z", true)),
+    "plus" to listOf(Glyph("M12 5v14M5 12h14")),
+    "check" to listOf(Glyph("M5 12.5l4.5 4.5L19 7")),
+    "share" to listOf(Glyph("M12 15V3M7 8l5-5 5 5"), Glyph("M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6")),
+    "download" to listOf(Glyph("M12 3v12M7 10l5 5 5-5"), Glyph("M5 20h14")),
+    "chev" to listOf(Glyph("M6 9l6 6 6-6")),
+    "close" to listOf(Glyph("M6 6l12 12M18 6L6 18")),
+    "clock" to listOf(Glyph(circle(12f, 12f, 9f)), Glyph("M12 7v5l3 2")),
+    "list" to listOf(Glyph("M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01")),
+    "puzzle" to listOf(Glyph("M10 4a2 2 0 1 1 4 0v2h4v4h-2a2 2 0 1 0 0 4h2v6h-6v-2a2 2 0 1 0-4 0v2H4v-6h2a2 2 0 1 0 0-4H4V6h6z")),
+    "cog" to listOf(Glyph(circle(12f, 12f, 3f)), Glyph("M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1")),
+    "swap" to listOf(Glyph("M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7")),
+    "cloud" to listOf(Glyph("M7 18a4 4 0 0 1-.5-8A6 6 0 0 1 18 11a3.5 3.5 0 0 1-.5 7z")),
+    "lock" to listOf(Glyph("M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2z"), Glyph("M8 11V8a4 4 0 0 1 8 0v3")),
+    "unlock" to listOf(Glyph("M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2z"), Glyph("M8 11V8a4 4 0 0 1 7.5-2")),
+    "sun" to listOf(Glyph(circle(12f, 12f, 4f)), Glyph("M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5")),
+    "speed" to listOf(Glyph("M4 18a9 9 0 1 1 16 0"), Glyph("M12 14l4-5")),
+    "eps" to listOf(Glyph("M5 8h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z"), Glyph("M7 4h14v11")),
+    "lang" to listOf(Glyph("M5 5h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z"), Glyph("M6 11h3M11 11h6M6 14.5h6")),
+    "next" to listOf(Glyph("M6 5l9 7-9 7z"), Glyph("M19 5v14")),
+    "replay" to listOf(Glyph("M4 12a8 8 0 1 0 3-6.2"), Glyph("M4 3v5h5")),
+    "forward" to listOf(Glyph("M20 12a8 8 0 1 1-3-6.2"), Glyph("M20 3v5h-5")),
+    "external" to listOf(Glyph("M14 3h7v7M21 3l-9 9M19 14v6H4V5h6")),
+    "thumb" to listOf(Glyph("M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2z")),
+    "heart" to listOf(Glyph("M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z")),
+    "volume" to listOf(Glyph("M3 10v4h4l5 4V6L7 10z"), Glyph("M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12")),
+    "mute" to listOf(Glyph("M3 10v4h4l5 4V6L7 10z"), Glyph("M16 9l5 6M21 9l-5 6")),
+    "info" to listOf(Glyph(circle(12f, 12f, 9f)), Glyph("M12 11v5M12 8h.01")),
+    // Transmitir para a TV: tela com as ondas no canto.
+    "cast" to listOf(
+        Glyph("M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-8"),
+        Glyph("M2 12a8 8 0 0 1 8 8"),
+        Glyph("M2 16a4 4 0 0 1 4 4"),
+        Glyph(circle(3f, 19f, 1.1f), true),
+    ),
+    // Sino de novidades.
+    "bell" to listOf(
+        Glyph("M6 16v-6a6 6 0 0 1 12 0v6l2 2H4z"),
+        Glyph("M10 21a2 2 0 0 0 4 0"),
+    ),
+    // Três pontinhos (mais opções).
+    "kebab" to listOf(
+        Glyph(circle(12f, 5f, 1.4f), true),
+        Glyph(circle(12f, 12f, 1.4f), true),
+        Glyph(circle(12f, 19f, 1.4f), true),
+    ),
+    // Foguete das telas de atualização.
+    "rocket" to listOf(
+        Glyph("M12 2c3.4 2.2 5.4 5.6 5.4 9.9 0 1.6-.3 3.1-.9 4.5H7.5c-.6-1.4-.9-2.9-.9-4.5C6.6 7.6 8.6 4.2 12 2z"),
+        Glyph(circle(12f, 9f, 1.7f)),
+        Glyph("M8.6 16.4 6.2 20l3.2-1M15.4 16.4 17.8 20l-3.2-1"),
+    ),
+    // Marca do GitHub (botão "Ver Atualização no GitHub").
+    "github" to listOf(
+        Glyph(
+            "M12 2C6.48 2 2 6.58 2 12.26c0 4.54 2.87 8.4 6.84 9.76.5.1.68-.22.68-.49 0-.24-.01-.87-.01-1.71-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.63.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.37-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.27 2.75 1.05A9.4 9.4 0 0 1 12 6.83c.85 0 1.71.12 2.51.35 1.91-1.32 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.94-2.34 4.81-4.57 5.06.36.32.68.94.68 1.9 0 1.37-.01 2.47-.01 2.81 0 .27.18.6.69.49A10.27 10.27 0 0 0 22 12.26C22 6.58 17.52 2 12 2z",
+            true,
+        ),
+    ),
+)
+
+@Composable
+fun LIcon(
+    name: String,
+    tint: Color,
+    size: Dp = 24.dp,
+    stroke: Float = 2f,
+    modifier: Modifier = Modifier,
+    rotate: Float = 0f,
+    solid: Boolean = false,
+) {
+    val glyphs = GLYPHS[name] ?: return
+    val paths = remember(name) { glyphs.map { g -> PathParser().parsePathString(g.d).toPath() to g.filled } }
+    Canvas(modifier.size(size)) {
+        val k = this.size.width / 24f
+        withTransform({ scale(k, k, pivot = Offset.Zero); rotate(rotate, pivot = Offset(12f, 12f)) }) {
+            paths.forEach { (p: Path, filled) ->
+                if (filled || solid) drawPath(p, tint, style = Fill)
+                else drawPath(p, tint, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+        }
+    }
+}

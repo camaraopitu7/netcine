@@ -1,0 +1,1834 @@
+@file:OptIn(UnstableApi::class)
+
+package com.lumen.app.ui
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
+import com.lumen.app.Video
+import com.lumen.app.runtimeShort
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import android.view.LayoutInflater
+import androidx.media3.common.AudioAttributes
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import com.lumen.app.BuildConfig
+import com.lumen.app.R
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.border
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
+import androidx.media3.ui.SubtitleView
+import androidx.media3.ui.PlayerView
+import com.lumen.app.Http
+import com.lumen.app.ImeBackHandler
+import com.lumen.app.PlayRequest
+import com.lumen.app.ProfilePrefs
+import com.lumen.app.cast.Cast
+import kotlinx.coroutines.delay
+import java.util.Locale
+
+/** Cabeçalhos da mídia: vários servidores recusam players que não se apresentam como navegador. */
+private fun mediaFactory(context: Context, req: PlayRequest): DefaultDataSource.Factory {
+    val playHeaders = HashMap(req.headers)
+    if (playHeaders.keys.none { it.equals("User-Agent", true) }) {
+        playHeaders["User-Agent"] = Http.PLAYER_UA
+    }
+    val http = OkHttpDataSource.Factory(Http.mediaClient).setDefaultRequestProperties(playHeaders)
+    return DefaultDataSource.Factory(context, http)
+}
+
+/** Dolby Vision sem decodificador próprio cai para o HEVC comum, em vez de ficar com a tela preta. */
+private val fallbackSelector = MediaCodecSelector { mime, secure, tunneling ->
+    var list = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+    if (list.isEmpty() && mime == MimeTypes.VIDEO_DOLBY_VISION) {
+        list = MediaCodecSelector.DEFAULT.getDecoderInfos(MimeTypes.VIDEO_H265, secure, tunneling)
+    }
+    list
+}
+
+/**
+ * Decodificadores: os do aparelho primeiro; se o aparelho não tiver (AC3, E-AC3, DTS, TrueHD...)
+ * entram os de software da biblioteca FFmpeg. Se um decodificador de vídeo falhar ao iniciar,
+ * tenta o próximo da lista em vez de ficar com a tela preta.
+ */
+private fun renderersFor(context: Context) = DefaultRenderersFactory(context)
+    .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+    .setEnableDecoderFallback(true)
+    .setMediaCodecSelector(fallbackSelector)
+
+/** Player pequeno, mudo e só de imagem, para mostrar a cena enquanto a pessoa arrasta a barra. */
+private fun buildPreview(context: Context, req: PlayRequest): ExoPlayer {
+    val load = DefaultLoadControl.Builder().setBufferDurationsMs(1_500, 6_000, 400, 800).build()
+    return ExoPlayer.Builder(context)
+        .setLoadControl(load)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(mediaFactory(context, req)))
+        .build()
+        .apply {
+            setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            volume = 0f
+            trackSelectionParameters = trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .setMaxVideoSize(480, 270)
+                .build()
+            setMediaItem(MediaItem.fromUri(req.url))
+            playWhenReady = false
+            prepare()
+        }
+}
+
+@Composable
+private fun ScrubPreview(req: PlayRequest, posMs: Long, modifier: Modifier) {
+    val context = LocalContext.current
+    val prev = remember(req.url) { runCatching { buildPreview(context, req) }.getOrNull() }
+    DisposableEffect(prev) { onDispose { runCatching { prev?.release() } } }
+    LaunchedEffect(prev, posMs / 700L) { runCatching { prev?.seekTo(posMs) } }
+    Box(modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xFF111114))) {
+        if (prev != null) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    (LayoutInflater.from(ctx).inflate(R.layout.player_preview, null, false) as PlayerView).apply { player = prev }
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Barra de progresso no estilo da Netflix: trilho fino, parte vista em vermelho e bolinha
+ * que cresce ao segurar. Funciona tocando num ponto ou deslizando o dedo; o vídeo só pula
+ * quando o dedo é solto.
+ */
+@Composable
+private fun NfSeekBar(
+    fraction: Float,
+    active: Boolean,
+    onStart: (Float) -> Unit,
+    onMove: (Float) -> Unit,
+    onEnd: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val start by rememberUpdatedState(onStart)
+    val move by rememberUpdatedState(onMove)
+    val end by rememberUpdatedState(onEnd)
+    val thumb by animateDpAsState(if (active) 22.dp else 15.dp, tween(140), label = "thumb")
+    val track by animateDpAsState(if (active) 5.dp else 3.dp, tween(140), label = "track")
+    val f = fraction.coerceIn(0f, 1f)
+    Canvas(
+        modifier.height(44.dp).pointerInput(Unit) {
+            val pad = 11.dp.toPx()
+            fun frac(x: Float) = ((x - pad) / (size.width - 2 * pad).coerceAtLeast(1f)).coerceIn(0f, 1f)
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                var last = frac(down.position.x)
+                start(last)
+                down.consume()
+                while (true) {
+                    val ev = awaitPointerEvent()
+                    val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!c.pressed) { c.consume(); break }
+                    last = frac(c.position.x)
+                    move(last)
+                    c.consume()
+                }
+                end(last)
+            }
+        },
+    ) {
+        val pad = 11.dp.toPx()
+        val w = size.width - 2 * pad
+        val y = size.height / 2f
+        val th = track.toPx()
+        drawLine(Color(0xFF7C7C80), Offset(pad, y), Offset(pad + w, y), strokeWidth = th, cap = StrokeCap.Round)
+        if (f > 0f) drawLine(Gold, Offset(pad, y), Offset(pad + w * f, y), strokeWidth = th, cap = StrokeCap.Round)
+        drawCircle(Gold, thumb.toPx() / 2f, Offset(pad + w * f, y))
+    }
+}
+
+private class TrackOpt(val group: Tracks.Group, val index: Int, val label: String, val selected: Boolean)
+
+private fun langName(code: String?, fallback: String): String {
+    if (code.isNullOrBlank() || code == "und") return fallback
+    val n = Locale(code).getDisplayLanguage(Locale("pt", "BR"))
+    return if (n.isBlank()) fallback else n.replaceFirstChar { it.uppercase() }
+}
+
+private fun trackOpts(tracks: Tracks, type: Int, kind: String): List<TrackOpt> {
+    val out = ArrayList<TrackOpt>()
+    var n = 0
+    for (g in tracks.groups) {
+        if (g.type != type) continue
+        for (i in 0 until g.length) {
+            if (!g.isTrackSupported(i)) continue
+            n++
+            val f = g.getTrackFormat(i)
+            var label = langName(f.language, "$kind $n")
+            if (f.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0) label += " - Audiodescrição"
+            out += TrackOpt(g, i, label, g.isTrackSelected(i))
+        }
+    }
+    return out
+}
+
+private fun friendly(e: PlaybackException): String = when (e.errorCode) {
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+        "A fonte de vídeo não respondeu. O servidor dela pode estar fora do ar — escolha outra fonte."
+    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+        "O servidor da fonte recusou este vídeo. Não é a sua internet: escolha outra fonte."
+    PlaybackException.ERROR_CODE_DECODING_FAILED,
+    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED -> "Este aparelho não conseguiu decodificar o vídeo."
+    else -> "Não foi possível reproduzir este título agora. Tente outra fonte."
+}
+
+/** O idioma da faixa ("pt", "por", "en"...) é o idioma escolhido ("pt", "en" ou "es")? */
+private fun langIs(l: String?, code: String): Boolean {
+    if (l == null) return false
+    return when (code) {
+        "pt" -> l.startsWith("pt", true) || l.startsWith("por", true)
+        "en" -> l.startsWith("en", true)
+        "es" -> l.startsWith("es", true) || l.startsWith("spa", true)
+        else -> false
+    }
+}
+
+/** Tamanho e estilo das legendas, conforme o perfil. */
+private fun styleSubs(v: SubtitleView, size: String, style: String) {
+    val k = when (size) { "small" -> 0.8f; "large" -> 1.35f; else -> 1f }
+    v.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * k)
+    val white = android.graphics.Color.WHITE
+    val none = android.graphics.Color.TRANSPARENT
+    val black = android.graphics.Color.BLACK
+    v.setStyle(
+        when (style) {
+            "box" -> CaptionStyleCompat(white, black, none, CaptionStyleCompat.EDGE_TYPE_NONE, white, null)
+            "yellow" -> CaptionStyleCompat(0xFFFFEB3B.toInt(), none, none, CaptionStyleCompat.EDGE_TYPE_OUTLINE, black, null)
+            else -> CaptionStyleCompat(white, none, none, CaptionStyleCompat.EDGE_TYPE_OUTLINE, black, null)
+        },
+    )
+}
+
+private fun clock(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    val h = s / 3600
+    val m = (s % 3600) / 60
+    val c = s % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, c) else "%02d:%02d".format(m, c)
+}
+
+/** Player em tela cheia, dentro do app, com controles no estilo dos grandes streamings. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlayerOverlay(
+    req: PlayRequest,
+    onClose: () -> Unit,
+    onProgress: (String, Long, Long) -> Unit,
+    onNext: (() -> Unit)?,
+    onEpisode: (String) -> Unit,
+    onFail: () -> Boolean,
+    profile: String? = null,
+    onDownload: (String) -> Unit = {},
+    episodeProgress: (String) -> Float = { 0f },
+    episodeSeasonName: (Int, List<Video>) -> String = { s, eps ->
+        if (s <= 0) "Extras"
+        else eps.firstOrNull { it.season == s && !it.seasonName.isNullOrBlank() }?.seasonName ?: "Temporada $s"
+    },
+    episodeOverview: (Video) -> String = { it.overview.orEmpty() },
+    translate: (String?) -> String? = { it },
+) {
+    val context = LocalContext.current
+    // Em algumas telas o contexto vem embrulhado; sem desembrulhar, o brilho
+    // e a rotação não tinham onde ser aplicados.
+    val activity = remember(context) { context.findActivity() }
+    val audioLang = ProfilePrefs.audioLang(profile)
+    val subLang = ProfilePrefs.subLang(profile)
+    val autoNext = ProfilePrefs.autoNext(profile)
+
+    var error by remember(req) { mutableStateOf<String?>(null) }
+    var visible by remember(req) { mutableStateOf(true) }
+    var locked by remember(req) { mutableStateOf(false) }
+    var lockExpanded by remember(req) { mutableStateOf(false) }
+    var panel by remember(req) { mutableStateOf<String?>(null) }
+    // A velocidade escolhida continua valendo ao trocar de episódio ou de fonte.
+    var speed by remember { mutableFloatStateOf(1f) }
+    var pos by remember(req) { mutableLongStateOf(req.startMs) }
+    var dur by remember(req) { mutableLongStateOf(0L) }
+    // Estado desejado de reprodução (playWhenReady): durante o buffer o ExoPlayer
+    // ainda não está "playing", mas continua mandando tocar — o botão precisa
+    // pausar em vez de mandar tocar de novo.
+    var playingNow by remember(req) { mutableStateOf(true) }
+    var buffering by remember(req) { mutableStateOf(true) }
+    var seeking by remember(req) { mutableStateOf(false) }
+    var seekPos by remember(req) { mutableFloatStateOf(0f) }
+    var touch by remember(req) { mutableIntStateOf(0) }
+    var ripple by remember(req) { mutableStateOf<Int?>(null) } // -1 esquerda, 1 direita
+    var tracks by remember(req) { mutableStateOf(Tracks.EMPTY) }
+    var brightness by remember(req) { mutableFloatStateOf(0.7f) }
+    var started by remember(req) { mutableStateOf(false) }
+    var lastSeekTarget by remember(req) { mutableLongStateOf(-1L) }
+    var lastSeekAt by remember(req) { mutableLongStateOf(0L) }
+
+    val exo = remember(req) {
+        // O UA precisa ir também na mídia, não só no add-on.
+        // Começa a tocar com o mínimo de buffer necessário: o vídeo aparece
+        // rápido e o restante continua carregando durante a reprodução. Em canal
+        // ao vivo o buffer é ainda menor, para entrar perto do tempo real.
+        val load = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                if (req.live) 800 else 20_000,
+                if (req.live) 12_000 else 90_000,
+                if (req.live) 300 else 1_000,
+                if (req.live) 800 else 1_500,
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        ExoPlayer.Builder(context)
+            .setRenderersFactory(renderersFor(context))
+            .setLoadControl(load)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(mediaFactory(context, req)))
+            .setAudioAttributes(
+                AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
+                true,
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+            .apply {
+                val subs = req.subtitles.map { s ->
+                    val mime = if (s.url.substringBefore('?').endsWith(".vtt", true)) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP
+                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url)).setMimeType(mime).setLanguage(s.lang).build()
+                }
+                val item = MediaItem.Builder()
+                    .setUri(req.url)
+                    .setSubtitleConfigurations(subs)
+                    .apply {
+                        if (req.live) {
+                            setLiveConfiguration(
+                                MediaItem.LiveConfiguration.Builder()
+                                    .setTargetOffsetMs(2_000L)
+                                    .setMinPlaybackSpeed(0.98f)
+                                    .setMaxPlaybackSpeed(1.02f)
+                                    .build(),
+                            )
+                        }
+                    }
+                    .build()
+                setMediaItem(item)
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setPreferredAudioLanguage(audioLang)
+                    .setPreferredTextLanguage(if (subLang == "off") null else subLang)
+                    .setPreferredAudioRoleFlags(if (req.adOn) C.ROLE_FLAG_DESCRIBES_VIDEO else 0)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true) // legendas começam desligadas
+                    .build()
+                if (req.startMs > 0) seekTo(req.startMs)
+                if (!req.live && speed != 1f) runCatching { setPlaybackSpeed(speed) }
+                playWhenReady = true
+                prepare()
+            }
+    }
+
+    var firstFrame by remember(req) { mutableStateOf(false) }
+    var trackProblem by remember(req) { mutableStateOf(false) }
+    var hasVideoTrack by remember(req) { mutableStateOf(false) }
+    val shownDur = if (dur > 0) dur else req.durMs
+    // Enquanto o vídeo não informa a duração, usa a do histórico: a barra já nasce no ponto certo.
+    val shownPos = if (seeking) seekPos.toLong() else pos
+    val fraction = if (shownDur > 0) (shownPos.toFloat() / shownDur).coerceIn(0f, 1f) else 0f
+    var remote by remember(req) { mutableStateOf(false) }
+    var rootFocused by remember { mutableStateOf(false) }
+    val rootFocus = remember { FocusRequester() }
+    val playFocus = remember { FocusRequester() }
+    val barFocus = remember { FocusRequester() }
+    val errorFocus = remember { FocusRequester() }
+
+    var autoSubDone by remember(req) { mutableStateOf(false) }
+    var autoAudioDone by remember(req) { mutableStateOf(false) }
+
+    // Informa o ponto atual (inclusive um salto recém-feito na barra) antes de
+    // fechar, trocar de vídeo ou sair do aplicativo. A chave do pedido vai junto
+    // para o progresso nunca ser gravado no episódio errado nem perdido na saída.
+    fun reportProgress(atMs: Long? = null) {
+        if (req.live || Cast.connected) return
+        // Um player que nem chegou a tocar (fonte recusada ou saída durante o
+        // carregamento) não pode apagar o progresso que já existia. Saltos
+        // manuais na barra (atMs) sempre valem, mesmo antes do primeiro quadro.
+        if (atMs == null && !started) return
+        val d = exo.duration.takeIf { it > 0L } ?: dur.takeIf { it > 0L } ?: req.durMs
+        if (d <= 0L) return
+        val p = when {
+            atMs != null -> atMs
+            seeking -> seekPos.toLong()
+            else -> exo.currentPosition
+        }.coerceIn(0L, d)
+        onProgress(req.key, p, d)
+    }
+
+    DisposableEffect(exo) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(e: PlaybackException) {
+                if (!onFail()) error = friendly(e)
+            }
+
+            override fun onRenderedFirstFrame() {
+                firstFrame = true
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) started = true
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                playingNow = playWhenReady
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                buffering = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_ENDED) {
+                    val endDur = exo.duration.takeIf { it > 0L } ?: dur.takeIf { it > 0L } ?: req.durMs
+                    if (endDur > 0L) onProgress(req.key, endDur, endDur)
+                    if (onNext != null && autoNext) onNext() else onClose()
+                }
+            }
+
+            override fun onTracksChanged(t: Tracks) {
+                tracks = t
+                hasVideoTrack = t.containsType(C.TRACK_TYPE_VIDEO)
+                // Faixa de imagem ou de som que o aparelho não sabe decodificar: troca de fonte
+                // na hora, em vez de deixar a tela preta ou o vídeo mudo.
+                if (!trackProblem && !req.live) {
+                    val noVideo = t.containsType(C.TRACK_TYPE_VIDEO) && !t.isTypeSupported(C.TRACK_TYPE_VIDEO, true)
+                    val noAudio = t.containsType(C.TRACK_TYPE_AUDIO) && !t.isTypeSupported(C.TRACK_TYPE_AUDIO, true)
+                    if (noVideo || noAudio) {
+                        trackProblem = true
+                        if (!onFail()) error = if (noVideo) "Este aparelho não consegue mostrar a imagem deste vídeo. Tente outra fonte." else "Este aparelho não consegue tocar o som deste vídeo. Tente outra fonte."
+                    }
+                }
+                // Audiodescrição só toca se a pessoa ligou. Sem isso, escolhe a faixa normal.
+                if (!autoAudioDone) {
+                    val all = trackOpts(t, C.TRACK_TYPE_AUDIO, "Áudio")
+                    if (all.isNotEmpty()) {
+                        autoAudioDone = true
+                        fun isAd(o: TrackOpt) = o.group.getTrackFormat(o.index).roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0
+                        val sel = all.firstOrNull { it.selected }
+                        val want: TrackOpt? = if (req.adOn) {
+                            if (sel == null || !isAd(sel)) all.firstOrNull { isAd(it) } else null
+                        } else {
+                            if (sel != null && isAd(sel)) {
+                                val lang = sel.group.getTrackFormat(sel.index).language
+                                all.firstOrNull { !isAd(it) && it.group.getTrackFormat(it.index).language == lang } ?: all.firstOrNull { !isAd(it) }
+                            } else null
+                        }
+                        if (want != null) {
+                            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                                .setOverrideForType(TrackSelectionOverride(want.group.mediaTrackGroup, want.index))
+                                .build()
+                        }
+                    }
+                }
+                // Áudio que não é português: liga a legenda em português, se existir.
+                if (!autoSubDone) {
+                    val audio = trackOpts(t, C.TRACK_TYPE_AUDIO, "Áudio").firstOrNull { it.selected }
+                    val text = trackOpts(t, C.TRACK_TYPE_TEXT, "Legenda")
+                    if (audio != null && text.isNotEmpty() && subLang != "off") {
+                        autoSubDone = true
+                        val lang = audio.group.getTrackFormat(audio.index).language ?: ""
+                        val isPt = langIs(lang, subLang)
+                        val pt = text.firstOrNull { langIs(it.group.getTrackFormat(it.index).language, subLang) }
+                        if (!isPt && pt != null) {
+                            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                .setOverrideForType(TrackSelectionOverride(pt.group.mediaTrackGroup, pt.index))
+                                .build()
+                        }
+                    }
+                }
+            }
+        }
+        exo.addListener(listener)
+        onDispose {
+            exo.removeListener(listener)
+            // Último ponto antes de soltar o player (fechar, trocar de episódio
+            // ou fonte, sair da tela): é o que deixa a linha de progresso e a
+            // retomada com o ponto exato em que a reprodução parou.
+            reportProgress()
+            exo.release()
+        }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        reportProgress()
+        exo.pause()
+    }
+
+    // Com uma TV conectada, o vídeo vai para ela e o player local fica parado.
+    LaunchedEffect(Cast.connected, req.key) {
+        if (Cast.connected) {
+            exo.pause()
+            Cast.play(req)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { if (Cast.connected) Cast.stop() }
+    }
+
+    // Posição e progresso, duas vezes por segundo.
+    LaunchedEffect(exo) {
+        var n = 0
+        while (true) {
+            if (!seeking) pos = exo.currentPosition
+            val d = exo.duration
+            if (d > 0) dur = d
+            n++
+            // Enquanto a TV toca, quem manda no progresso é a transmissão.
+            if (n % 10 == 0 && dur > 0 && !seeking) reportProgress()
+            delay(500)
+        }
+    }
+
+    // Se o vídeo não começa a tocar, troca de fonte sozinho em vez de deixar
+    // a bolinha girando para sempre.
+    LaunchedEffect(buffering, started, error) {
+        if (buffering && !started && error == null) {
+            // Uma fonte que não começa em 10 segundos já era: troca sozinho para
+            // a próxima, em vez de deixar a bolinha girando.
+            delay(10_000)
+            if (buffering && !started && error == null && exo.playWhenReady) {
+                if (!onFail()) error = "Não consegui iniciar este vídeo. Tente outra fonte."
+            }
+        }
+    }
+
+    // Tocando, mas nenhuma imagem apareceu: a fonte é ruim, passa para a próxima.
+    LaunchedEffect(started, hasVideoTrack, firstFrame, error) {
+        if (started && hasVideoTrack && !firstFrame && error == null && !req.live) {
+            delay(7_000)
+            if (!firstFrame && error == null && !Cast.connected && !trackProblem) {
+                trackProblem = true
+                if (!onFail()) error = "O vídeo toca, mas a imagem não aparece neste aparelho. Tente outra fonte."
+            }
+        }
+    }
+
+    // Esconde os controles depois de alguns segundos tocando. Pausado, com um painel
+    // aberto ou bloqueado, eles ficam na tela; qualquer toque ou foco reinicia a espera.
+    LaunchedEffect(visible, playingNow, touch, panel, seeking, locked, error) {
+        if (visible && !locked && playingNow && panel == null && !seeking && error == null) {
+            delay(4000)
+            visible = false
+        }
+    }
+    LaunchedEffect(ripple) {
+        if (ripple != null) {
+            delay(550)
+            ripple = null
+        }
+    }
+
+    // Tela cheia, paisagem, tela ligada e brilho do próprio app.
+    DisposableEffect(activity) {
+        val window = activity?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (window != null) {
+            val cur = window.attributes.screenBrightness
+            brightness = if (cur >= 0f) cur else {
+                // Mostra o brilho real do aparelho, em vez de um valor fixo.
+                runCatching {
+                    Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+                }.getOrDefault(178) / 255f
+            }.coerceIn(0.05f, 1f)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val lp = window.attributes
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                window.attributes = lp
+            }
+        }
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (window != null) {
+                val lp = window.attributes
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = lp
+            }
+        }
+    }
+
+    fun applyBrightness(v: Float) {
+        brightness = v
+        val w = activity?.window ?: return
+        val lp = w.attributes
+        lp.screenBrightness = v
+        w.attributes = lp
+    }
+
+    /** Alterna pausa e reprodução pelo estado desejado, não pelo "isPlaying" do buffer. */
+    fun togglePlay() {
+        if (exo.playWhenReady) exo.pause() else exo.play()
+        visible = true
+        touch++
+    }
+
+    fun seekBy(delta: Long) {
+        if (req.live) return
+        val d = when {
+            dur > 0L -> dur
+            req.durMs > 0L -> req.durMs
+            else -> Long.MAX_VALUE / 4
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        val base = when {
+            seeking -> seekPos.toLong()
+            lastSeekTarget >= 0L && now - lastSeekAt < 900L -> lastSeekTarget
+            else -> exo.currentPosition
+        }
+        val t = (base + delta).coerceIn(0L, d)
+        exo.seekTo(t)
+        pos = t
+        lastSeekTarget = t
+        lastSeekAt = now
+        reportProgress(t)
+    }
+
+    fun commitScrub() {
+        if (!seeking) return
+        val t = seekPos.toLong().coerceAtLeast(0L)
+        exo.seekTo(t)
+        pos = t
+        seeking = false
+        remote = false
+        reportProgress(t)
+    }
+
+    // Controle remoto: cada toque nas setas anda 10 s; segurando, o passo cresce (até 60 s).
+    // O vídeo só pula quando a pessoa para de apertar.
+    var nudgeTick by remember(req) { mutableIntStateOf(0) }
+    fun nudge(dir: Int, repeat: Int) {
+        if (req.live || locked) return
+        val d = if (dur > 0) dur else if (req.durMs > 0) req.durMs else Long.MAX_VALUE / 4
+        val base = if (seeking) seekPos.toLong() else exo.currentPosition
+        val step = 10_000L * (1 + (repeat / 4).coerceAtMost(5))
+        seekPos = (base + dir * step).coerceIn(0L, (d - 1_000L).coerceAtLeast(0L)).toFloat()
+        seeking = true
+        remote = true
+        visible = true
+        touch++
+        nudgeTick++
+    }
+    LaunchedEffect(nudgeTick) {
+        if (remote && seeking) {
+            delay(800)
+            if (remote) commitScrub()
+        }
+    }
+
+    // Na TV, com os controles na tela o foco fica no botão central (assim o contorno
+    // branco aparece logo ao abrir o player); quando os controles somem ou um painel
+    // fecha, o foco volta para a base do vídeo, onde as setas avançam e voltam.
+    LaunchedEffect(visible, panel, locked, error) {
+        if (BuildConfig.TV && panel == null && error == null && !locked) {
+            delay(80)
+            runCatching {
+                if (visible) playFocus.requestFocus() else rootFocus.requestFocus()
+            }
+        }
+    }
+    // Em caso de erro, o botão "Voltar" é o único caminho com o controle remoto.
+    LaunchedEffect(error) {
+        if (BuildConfig.TV && error != null) {
+            delay(100)
+            runCatching { errorFocus.requestFocus() }
+        }
+    }
+
+    ImeBackHandler(enabled = panel != null) { panel = null }
+
+    Box(
+        Modifier.fillMaxSize().background(Color.Black)
+            .focusRequester(rootFocus)
+            .onFocusChanged { rootFocused = it.isFocused }
+            .focusable()
+            .onKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                val rep = ev.nativeKeyEvent.repeatCount
+                when (ev.key) {
+                    Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
+                        if (ev.key == Key.MediaPlay) { exo.play(); visible = true; touch++ }
+                        else if (ev.key == Key.MediaPause) { exo.pause(); visible = true; touch++ }
+                        else togglePlay()
+                        true
+                    }
+                    Key.MediaFastForward -> { nudge(1, rep); true }
+                    Key.MediaRewind -> { nudge(-1, rep); true }
+                    Key.DirectionLeft -> if (rootFocused) { nudge(-1, rep); true } else false
+                    Key.DirectionRight -> if (rootFocused) { nudge(1, rep); true } else false
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> if (rootFocused) {
+                        if (seeking) { commitScrub(); visible = true; touch++ } else togglePlay()
+                        true
+                    } else false
+                    Key.DirectionUp, Key.DirectionDown -> if (rootFocused) {
+                        if (!visible) { visible = true; touch++ }
+                        else runCatching { playFocus.requestFocus() }
+                        true
+                    } else false
+                    else -> false
+                }
+            },
+    ) {
+        // Cada fonte tem o seu ExoPlayer: a tela de vídeo precisa trocar de player junto,
+        // senão ela ficava ligada num player já encerrado e só mostrava preto.
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                // TextureView: acompanha as animações do Compose sem ficar preta (SurfaceView ficava).
+                (LayoutInflater.from(ctx).inflate(R.layout.player_texture, null, false) as PlayerView).apply {
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                }
+            },
+            update = { v ->
+                if (v.player !== exo) v.player = exo
+                v.subtitleView?.let { styleSubs(it, ProfilePrefs.subSize(profile), ProfilePrefs.subStyle(profile)) }
+            },
+        )
+
+        // Toques: um toque mostra ou esconde, dois toques pulam 10 s.
+        Box(
+            Modifier.fillMaxSize().pointerInput(locked) {
+                detectTapGestures(
+                    onTap = {
+                        touch++
+                        when {
+                            panel != null -> panel = null
+                            locked -> Unit
+                            else -> visible = !visible
+                        }
+                    },
+                    onDoubleTap = { off ->
+                        if (!locked && panel == null && !req.live) {
+                            val right = off.x > size.width / 2
+                            seekBy(if (right) 10_000L else -10_000L)
+                            ripple = if (right) 1 else -1
+                            touch++
+                            visible = true
+                        }
+                    },
+                )
+            },
+        )
+
+        ripple?.let { side ->
+            Box(
+                Modifier.align(if (side > 0) Alignment.CenterEnd else Alignment.CenterStart).padding(horizontal = 60.dp)
+                    .size(110.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.2f)),
+                contentAlignment = Alignment.Center,
+            ) { Text(if (side > 0) "+10 s" else "-10 s", color = Color.White, fontWeight = FontWeight.Bold) }
+        }
+
+        if (buffering && error == null) {
+            androidx.compose.material3.CircularProgressIndicator(color = Gold, modifier = Modifier.align(Alignment.Center).size(44.dp))
+        }
+
+        val chrome by animateFloatAsState(if (seeking) 0f else 1f, tween(160), label = "chrome")
+        val scrubDim by animateFloatAsState(if (seeking) 0.92f else 0f, tween(180), label = "scrubDim")
+
+        AnimatedVisibility(visible = visible && !locked && panel == null && error == null, modifier = Modifier.fillMaxSize()) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.65f), 0.3f to Color.Transparent, 0.65f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.85f)))
+                    .drawScrubDim { scrubDim }
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(horizontal = if (BuildConfig.TV) 48.dp else 20.dp, vertical = 10.dp),
+            ) {
+                // topo
+                Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).graphicsLayer { alpha = chrome }, verticalAlignment = Alignment.CenterVertically) {
+                    IconTap("back", 28.dp, onFocus = { touch++; visible = true }) { onClose() }
+                    Text(
+                        req.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                    )
+                    CastButton(23.dp)
+                    // Na televisão não há toque para desbloquear: o botão de bloqueio fica só no celular.
+                    if (!BuildConfig.TV) IconTap("unlock", 26.dp, onFocus = { touch++ }) {
+                        locked = true
+                        lockExpanded = false
+                        visible = false
+                        touch++
+                    }
+                }
+
+                // brilho (só faz sentido com toque; na televisão o controle é o brilho da própria TV)
+                if (!com.lumen.app.BuildConfig.TV) Column(Modifier.align(Alignment.CenterStart).graphicsLayer { alpha = chrome }.padding(start = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    LIcon("sun", Color.White, 22.dp)
+                    Text("${(brightness * 100).toInt()}%", fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f), modifier = Modifier.padding(top = 3.dp))
+                    Box(
+                        Modifier.padding(top = 8.dp).width(46.dp).height(150.dp).pointerInput(Unit) {
+                            detectVerticalDragGestures(onDragStart = { touch++ }) { change, _ ->
+                                applyBrightness((1f - change.position.y / size.height).coerceIn(0.05f, 1f))
+                                touch++
+                                change.consume()
+                            }
+                        },
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        Box(Modifier.width(5.dp).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.3f)))
+                        Box(Modifier.width(5.dp).fillMaxHeight(brightness.coerceIn(0.05f, 1f)).clip(RoundedCornerShape(3.dp)).background(Gold))
+                        Box(
+                            Modifier.align(Alignment.BottomCenter)
+                                .offset(y = -(150.dp * brightness.coerceIn(0.05f, 1f) - 8.dp))
+                                .size(16.dp).clip(CircleShape).background(Color.White),
+                        )
+                    }
+                }
+
+                // centro
+                Row(
+                    Modifier.align(Alignment.Center).graphicsLayer { alpha = chrome },
+                    horizontalArrangement = Arrangement.spacedBy(56.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!req.live) SeekIcon("replay", onFocus = { touch++; visible = true }) { seekBy(-10_000L); touch++ }
+                    var playFocused by remember { mutableStateOf(false) }
+                    Box(
+                        Modifier.size(72.dp).clip(CircleShape)
+                            .focusRequester(playFocus)
+                            .onFocusChanged {
+                                val now = it.isFocused
+                                if (now && !playFocused) { touch++; visible = true }
+                                playFocused = now
+                            }
+                            .then(if (playFocused) Modifier.border(3.dp, Color.White, CircleShape) else Modifier)
+                            .clickable { togglePlay() },
+                        contentAlignment = Alignment.Center,
+                    ) { LIcon(if (playingNow) "pause" else "play", Color.White, 58.dp) }
+                    if (!req.live) SeekIcon("forward", onFocus = { touch++; visible = true }) { seekBy(10_000L); touch++ }
+                }
+
+                // prévia da cena enquanto arrasta a barra
+                if (!req.live && seeking) {
+                    BoxWithConstraints(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(end = 76.dp, bottom = 112.dp)) {
+                        val tw = 176.dp
+                        val x = (maxWidth * fraction - tw / 2).coerceIn(0.dp, (maxWidth - tw).coerceAtLeast(0.dp))
+                        Column(Modifier.offset(x = x).width(tw), horizontalAlignment = Alignment.CenterHorizontally) {
+                            ScrubPreview(req, seekPos.toLong(), Modifier.fillMaxWidth().height(99.dp))
+                            Text(clock(seekPos.toLong()), fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+                }
+
+                // base
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                    if (req.live) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(Color(0xFFE50914)))
+                            Text(
+                                "AO VIVO", color = Color.White, fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp, letterSpacing = 1.2.sp,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                            Box(Modifier.weight(1f))
+                            Text(
+                                req.title, color = Color.White.copy(alpha = 0.82f), fontSize = 13.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 16.dp),
+                            )
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            var barFocused by remember { mutableStateOf(false) }
+                            NfSeekBar(
+                                fraction = fraction,
+                                active = seeking || barFocused,
+                                onStart = { f -> if (shownDur > 0) { seeking = true; remote = false; seekPos = f * shownDur; touch++ } },
+                                onMove = { f -> if (shownDur > 0) { seekPos = f * shownDur; touch++ } },
+                                onEnd = { f -> if (shownDur > 0) { seekPos = f * shownDur; commitScrub() } else seeking = false },
+                                modifier = Modifier.weight(1f)
+                                    .focusRequester(barFocus)
+                                    .onFocusChanged {
+                                        val now = it.isFocused
+                                        if (now && !barFocused) { touch++; visible = true }
+                                        barFocused = now
+                                    }
+                                    .focusable()
+                                    .onKeyEvent { ev ->
+                                        if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                                        when (ev.key) {
+                                            Key.DirectionLeft -> { nudge(-1, ev.nativeKeyEvent.repeatCount); true }
+                                            Key.DirectionRight -> { nudge(1, ev.nativeKeyEvent.repeatCount); true }
+                                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { if (seeking) { commitScrub(); visible = true; touch++ } else togglePlay(); true }
+                                            else -> false
+                                        }
+                                    },
+                            )
+                            Text(
+                                clock((shownDur - shownPos).coerceAtLeast(0L)),
+                                fontSize = 15.sp, modifier = Modifier.padding(start = 12.dp).width(64.dp), textAlign = TextAlign.End,
+                            )
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
+                        if (seeking) {
+                            Text(req.title, fontSize = 14.sp, color = Color.White.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        } else {
+                            Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                if (!req.live) BottomBtn("speed", "Velocidade (${speedLabel(speed)}x)", onFocus = { touch++; visible = true }) { panel = "speed"; touch++ }
+                                if (req.episodes.isNotEmpty()) BottomBtn("eps", "Episódios", onFocus = { touch++; visible = true }) { panel = "eps"; touch++ }
+                                BottomBtn("lang", "Idioma e legendas", onFocus = { touch++; visible = true }) { panel = "lang"; touch++ }
+                                if (req.hasNext && onNext != null) BottomBtn("next", "Próx. ep.", onFocus = { touch++; visible = true }) { onNext() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // painéis
+        panel?.let { p ->
+            when (p) {
+                "lang" -> LangPanel(tracks, exo) { panel = null; touch++ }
+                "speed" -> SpeedPanel(
+                    speed = speed,
+                    onSpeed = { v ->
+                        speed = v
+                        if (!req.live) runCatching { exo.setPlaybackSpeed(v) }
+                        touch++
+                    },
+                    onClose = { panel = null; touch++ },
+                )
+                "eps" -> EpisodesPanel(
+                    req = req,
+                    currentFraction = fraction,
+                    episodeProgress = episodeProgress,
+                    episodeOverview = episodeOverview,
+                    seasonName = { s, eps -> episodeSeasonName(s, eps.ifEmpty { req.episodes }) },
+                    translate = translate,
+                    onPlay = { id ->
+                        panel = null
+                        touch++
+                        if (id != req.currentVideoId) onEpisode(id)
+                    },
+                    onDownload = { id -> onDownload(id); touch++ },
+                    onClose = { panel = null; touch++ },
+                )
+            }
+        }
+
+        error?.let { msg ->
+            Column(
+                Modifier.align(Alignment.Center).padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(msg, color = Color.White, textAlign = TextAlign.Center)
+                Button(
+                    onClick = onClose,
+                    colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color.White),
+                    modifier = Modifier.padding(top = 16.dp).focusRequester(errorFocus).tvFocusRing(RoundedCornerShape(8.dp)),
+                ) { Text("Voltar", fontWeight = FontWeight.Bold) }
+            }
+        }
+
+        // Tela de bloqueio em dois estágios: o primeiro toque expande o círculo branco
+        // em uma pílula e o segundo desbloqueia os controles.
+        if (locked) {
+            LockScreen(
+                title = req.title,
+                expanded = lockExpanded,
+                onTap = {
+                    touch++
+                    if (!lockExpanded) {
+                        lockExpanded = true
+                    } else {
+                        locked = false
+                        lockExpanded = false
+                        visible = true
+                    }
+                },
+            )
+        }
+
+        // Transmissão para a TV: cobre o player local e controla o vídeo na TV.
+        if (Cast.connected) {
+            CastingPanel(
+                fallbackTitle = req.title,
+                onWatchHere = {
+                    val at = Cast.position
+                    Cast.disconnect()
+                    runCatching {
+                        exo.seekTo(at)
+                        exo.play()
+                    }
+                },
+                onProgress = { p, d -> onProgress(req.key, p, d) },
+            )
+        }
+    }
+}
+
+/** Escurece o fundo dos controles enquanto a barra é arrastada (valor lido só na hora de desenhar). */
+private fun Modifier.drawScrubDim(alpha: () -> Float): Modifier = this.drawBehind {
+    val a = alpha()
+    if (a > 0.001f) drawRect(Color.Black.copy(alpha = a))
+}
+
+private fun speedLabel(v: Float): String =
+    if (v == v.toInt().toFloat()) v.toInt().toString() else v.toString().replace('.', ',')
+
+@Composable
+private fun IconTap(icon: String, size: androidx.compose.ui.unit.Dp, onFocus: () -> Unit = {}, onClick: () -> Unit) {
+    // Na televisão o botão em foco ganha moldura branca (controle remoto).
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier.size(44.dp).clip(CircleShape)
+            .onFocusChanged {
+                val now = it.isFocused
+                if (now && !focused) onFocus()
+                focused = now
+            }
+            .then(if (focused) Modifier.border(2.dp, Color.White, CircleShape) else Modifier)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        LIcon(icon, Color.White, size)
+    }
+}
+
+@Composable
+private fun SeekIcon(icon: String, onFocus: () -> Unit = {}, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier.size(56.dp).clip(CircleShape)
+            .onFocusChanged {
+                val now = it.isFocused
+                if (now && !focused) onFocus()
+                focused = now
+            }
+            .then(if (focused) Modifier.border(2.dp, Color.White, CircleShape) else Modifier)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        LIcon(icon, Color.White, 46.dp, stroke = 1.8f)
+        Text("10", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+    }
+}
+
+@Composable
+private fun BottomBtn(icon: String, text: String, onFocus: () -> Unit = {}, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(8.dp)
+    Row(
+        Modifier.clip(shape)
+            .onFocusChanged {
+                val now = it.isFocused
+                if (now && !focused) onFocus()
+                focused = now
+            }
+            .then(if (focused) Modifier.border(2.dp, Color.White, shape) else Modifier)
+            .clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LIcon(icon, Color.White, 22.dp)
+        Text(text, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(start = 8.dp))
+    }
+}
+
+/** Tela de bloqueio do player: círculo branco que vira pílula no primeiro toque. */
+@Composable
+private fun LockScreen(title: String, expanded: Boolean, onTap: () -> Unit) {
+    val tapState = rememberUpdatedState(onTap)
+    val pillWidth by animateDpAsState(if (expanded) 294.dp else 76.dp, tween(260), label = "pillWidth")
+    Box(
+        Modifier.fillMaxSize()
+            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.82f), Color.Black.copy(alpha = 0.90f))))
+            .pointerInput(Unit) { detectTapGestures(onTap = { tapState.value() }) }
+            .windowInsetsPadding(WindowInsets.displayCutout),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 56.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                title,
+                color = Color.White.copy(alpha = 0.10f),
+                fontSize = if (BuildConfig.TV) 46.sp else 34.sp,
+                lineHeight = if (BuildConfig.TV) 52.sp else 40.sp,
+                fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "Reprodução em andamento",
+                color = Color.White.copy(alpha = 0.08f),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                Modifier.height(76.dp).width(pillWidth).clip(RoundedCornerShape(50)).background(Color.White),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                    LIcon("lock", Color.Black, 30.dp, stroke = 2.2f)
+                    if (expanded) {
+                        Text(
+                            "Desbloquear controles?",
+                            color = Color.Black,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            maxLines = 1,
+                            modifier = Modifier.padding(start = 10.dp),
+                        )
+                    }
+                }
+            }
+            if (expanded) {
+                Text(
+                    "Toque novamente para desbloquear",
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 22.dp),
+                )
+            } else {
+                Text(
+                    "Tela bloqueada",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 21.sp,
+                    modifier = Modifier.padding(top = 22.dp),
+                )
+                Text(
+                    "Toque para desbloquear",
+                    color = Color.White.copy(alpha = 0.75f),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
+    }
+}
+
+private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f)
+
+/**
+ * Painel de velocidade no estilo da referência: fundo escuro sobre o vídeo que continua
+ * tocando, barra branca até a escolha, marcador vertical, opções com toque direto e
+ * arrasto com encaixe na opção mais próxima. A velocidade muda na hora.
+ */
+@Composable
+private fun BoxScope.SpeedPanel(
+    speed: Float,
+    onSpeed: (Float) -> Unit,
+    onClose: () -> Unit,
+) {
+    val options = SPEED_OPTIONS
+    val labels = remember { options.map { speedLabel(it) + "x" } }
+    val descriptions = remember { listOf("Muito lenta", "Lenta", "Normal", "Rápida", "Muito rápida") }
+    fun nearest(v: Float): Int = options.indices.minByOrNull { abs(options[it] - v) } ?: 2
+    val selected = nearest(speed)
+    val speedState = rememberUpdatedState(speed)
+    val changeState = rememberUpdatedState(onSpeed)
+    val closeState = rememberUpdatedState(onClose)
+    val targetFrac = if (options.size > 1) selected / (options.size - 1).toFloat() else 0.5f
+    val frac by animateFloatAsState(targetFrac, tween(110), label = "speedFrac")
+    val focus = remember { FocusRequester() }
+    if (BuildConfig.TV) {
+        LaunchedEffect(Unit) {
+            delay(80)
+            runCatching { focus.requestFocus() }
+        }
+    }
+    Box(
+        Modifier.fillMaxSize()
+            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.84f), Color.Black.copy(alpha = 0.80f))))
+            .pointerInput(Unit) { detectTapGestures(onTap = { closeState.value() }) }
+            .then(
+                if (BuildConfig.TV) {
+                    Modifier.focusRequester(focus).focusable().onKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                        val cur = nearest(speedState.value)
+                        when (ev.key) {
+                            Key.DirectionLeft -> {
+                                if (cur > 0) changeState.value(options[cur - 1])
+                                true
+                            }
+                            Key.DirectionRight -> {
+                                if (cur < options.lastIndex) changeState.value(options[cur + 1])
+                                true
+                            }
+                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { closeState.value(); true }
+                            else -> false
+                        }
+                    }
+                } else Modifier,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = if (BuildConfig.TV) 140.dp else 40.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                "Velocidade de reprodução",
+                color = Color.White,
+                fontSize = if (BuildConfig.TV) 28.sp else 21.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(if (BuildConfig.TV) 34.dp else 22.dp))
+            BoxWithConstraints(
+                Modifier.fillMaxWidth().height(124.dp)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            fun pick(x: Float): Int {
+                                val f = (x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                                return (f * options.lastIndex).roundToInt().coerceIn(0, options.lastIndex)
+                            }
+                            var last = pick(down.position.x)
+                            changeState.value(options[last])
+                            down.consume()
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!c.pressed) { c.consume(); break }
+                                val ni = pick(c.position.x)
+                                if (ni != last) {
+                                    last = ni
+                                    changeState.value(options[ni])
+                                }
+                                c.consume()
+                            }
+                        }
+                    },
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val y = 36.dp.toPx()
+                    val trackH = 8.dp.toPx()
+                    val radius = trackH / 2f
+                    val w = size.width
+                    drawRoundRect(
+                        color = Color(0xFF63636B),
+                        topLeft = Offset(0f, y - radius),
+                        size = Size(w, trackH),
+                        cornerRadius = CornerRadius(radius, radius),
+                    )
+                    drawCircle(Color(0xFFD8D8E0), radius = 5.dp.toPx(), center = Offset(w, y))
+                    val fill = (w * frac).coerceIn(radius, w)
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(0f, y - radius),
+                        size = Size(fill, trackH),
+                        cornerRadius = CornerRadius(radius, radius),
+                    )
+                    val mh = 30.dp.toPx()
+                    val mw = 4.dp.toPx()
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = Offset(w * frac - mw / 2f, y - mh / 2f),
+                        size = Size(mw, mh),
+                        cornerRadius = CornerRadius(mw / 2f, mw / 2f),
+                    )
+                }
+                SpeedLabels(
+                    labels = labels,
+                    selected = selected,
+                    description = descriptions.getOrElse(selected) { "Normal" },
+                    modifier = Modifier.fillMaxWidth().align(Alignment.TopStart).offset(y = 60.dp),
+                )
+            }
+            if (BuildConfig.TV) {
+                Text(
+                    "Use as setas ← → para ajustar",
+                    color = Color.White.copy(alpha = 0.48f),
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 14.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpeedLabels(labels: List<String>, selected: Int, description: String, modifier: Modifier = Modifier) {
+    Layout(
+        modifier = modifier,
+        content = {
+            labels.forEachIndexed { i, label ->
+                Text(
+                    label,
+                    color = if (i == selected) Color.White else Color.White.copy(alpha = 0.55f),
+                    fontSize = if (BuildConfig.TV) 18.sp else 15.sp,
+                    fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+            Text(
+                description,
+                color = Color.White.copy(alpha = 0.82f),
+                fontSize = if (BuildConfig.TV) 16.sp else 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        },
+    ) { measurables, constraints ->
+        val placeables = measurables.map { it.measure(Constraints()) }
+        val ticks = placeables.dropLast(1)
+        val desc = placeables.last()
+        val labelH = ticks.maxOfOrNull { it.height } ?: 0
+        val gap = 14.dp.roundToPx()
+        val w = constraints.maxWidth
+        val totalH = labelH + gap + desc.height
+        layout(w, totalH) {
+            val n = ticks.size
+            ticks.forEachIndexed { i, p ->
+                val center = if (n <= 1) w / 2f else w * i / (n - 1f)
+                p.placeRelative((center - p.width / 2f).roundToInt(), 0)
+            }
+            val selCenter = if (n <= 1) w / 2f else w * selected.coerceIn(0, n - 1) / (n - 1f)
+            val dx = (selCenter - desc.width / 2f).roundToInt().coerceIn(0, (w - desc.width).coerceAtLeast(0))
+            desc.placeRelative(dx, labelH + gap)
+        }
+    }
+}
+
+/**
+ * Painel de episódios no estilo da referência: seta de voltar, seletor de temporada e
+ * cartões largos em uma fileira horizontal, com o episódio atual em primeiro plano.
+ */
+@Composable
+private fun BoxScope.EpisodesPanel(
+    req: PlayRequest,
+    currentFraction: Float,
+    episodeProgress: (String) -> Float,
+    episodeOverview: (Video) -> String,
+    seasonName: (Int, List<Video>) -> String,
+    translate: (String?) -> String?,
+    onPlay: (String) -> Unit,
+    onDownload: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    val closeState = rememberUpdatedState(onClose)
+    val currentEp = remember(req.currentVideoId, req.episodes) { req.episodes.firstOrNull { it.id == req.currentVideoId } }
+    val seasons = remember(req.episodes) {
+        req.episodes
+            .sortedWith(compareBy<Video>({ if (it.season <= 0) Int.MAX_VALUE else it.season }, { it.episode }, { it.id }))
+            .groupBy { it.season }
+            .map { (s, eps) -> s to eps }
+    }
+    val currentSeason = currentEp?.season ?: seasons.firstOrNull()?.first ?: 0
+    var season by remember(req.currentVideoId, req.episodes) { mutableIntStateOf(currentSeason) }
+    var menuOpen by remember { mutableStateOf(false) }
+    val eps = seasons.firstOrNull { it.first == season }?.second ?: emptyList()
+    val menuFocus = remember { FocusRequester() }
+    LaunchedEffect(menuOpen) {
+        if (BuildConfig.TV && menuOpen) {
+            delay(90)
+            runCatching { menuFocus.requestFocus() }
+        }
+    }
+    val side = if (BuildConfig.TV) 54.dp else 22.dp
+    Box(
+        Modifier.fillMaxSize()
+            .background(Brush.verticalGradient(listOf(Color(0xFF111116), Color(0xFF070709))))
+            .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+            .windowInsetsPadding(WindowInsets.displayCutout),
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = side, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconTap("back", 28.dp) { closeState.value() }
+                Spacer(Modifier.weight(1f))
+                val label = seasonName(season, eps.ifEmpty { req.episodes })
+                Row(
+                    Modifier.clip(RoundedCornerShape(10.dp))
+                        .clickable { menuOpen = !menuOpen }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(label, color = Color.White, fontSize = if (BuildConfig.TV) 20.sp else 16.sp, fontWeight = FontWeight.SemiBold)
+                    LIcon("chev", Color.White, 18.dp, rotate = if (menuOpen) 180f else 0f, modifier = Modifier.padding(start = 6.dp))
+                }
+            }
+            if (eps.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Nenhum episódio disponível", color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp)
+                }
+            } else {
+                key(season, eps.size) {
+                    EpisodePager(
+                        eps = eps,
+                        initialPage = if (season == currentSeason) eps.indexOfFirst { it.id == req.currentVideoId }.coerceAtLeast(0) else 0,
+                        currentVideoId = req.currentVideoId,
+                        currentFraction = currentFraction,
+                        fallbackArt = req.art,
+                        episodeProgress = episodeProgress,
+                        episodeOverview = episodeOverview,
+                        translate = translate,
+                        onPlay = onPlay,
+                        onDownload = onDownload,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                    )
+                }
+            }
+        }
+        if (menuOpen) {
+            Box(
+                Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { menuOpen = false }) },
+            )
+            Column(
+                Modifier.align(Alignment.TopEnd).padding(top = 58.dp, end = side)
+                    .width(if (BuildConfig.TV) 320.dp else 250.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF1D1D24))
+                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 6.dp),
+            ) {
+                seasons.forEach { (s, list) ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .then(if (BuildConfig.TV && s == season) Modifier.focusRequester(menuFocus) else Modifier)
+                            .clickable { season = s; menuOpen = false }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            seasonName(s, list),
+                            color = if (s == season) Color.White else Color(0xFFC4C4CC),
+                            fontSize = if (BuildConfig.TV) 18.sp else 15.sp,
+                            fontWeight = if (s == season) FontWeight.Bold else FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (s == season) LIcon("check", Color.White, 20.dp, stroke = 2.2f)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EpisodePager(
+    eps: List<Video>,
+    initialPage: Int,
+    currentVideoId: String?,
+    currentFraction: Float,
+    fallbackArt: String?,
+    episodeProgress: (String) -> Float,
+    episodeOverview: (Video) -> String,
+    translate: (String?) -> String?,
+    onPlay: (String) -> Unit,
+    onDownload: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val pagerState = rememberPagerState(
+        initialPage = initialPage.coerceIn(0, (eps.size - 1).coerceAtLeast(0)),
+        pageCount = { eps.size },
+    )
+    val scope = rememberCoroutineScope()
+    val focusers = remember(eps) { List(eps.size) { FocusRequester() } }
+    if (BuildConfig.TV) {
+        LaunchedEffect(eps) {
+            delay(140)
+            runCatching { focusers.getOrNull(pagerState.currentPage)?.requestFocus() }
+        }
+    }
+    BoxWithConstraints(modifier) {
+        val compact = maxHeight < 460.dp
+        val topEstimate = if (BuildConfig.TV) 104.dp else 66.dp
+        val textEstimate = when {
+            compact -> 132.dp
+            BuildConfig.TV -> 206.dp
+            else -> 184.dp
+        }
+        val byHeight = ((maxHeight - topEstimate - textEstimate).coerceAtLeast(140.dp)) * (16f / 9f)
+        val preferred = if (BuildConfig.TV) maxWidth * 0.52f else maxWidth * 0.46f
+        val cap = if (BuildConfig.TV) 640.dp else 430.dp
+        val cardW = minOf(preferred.coerceAtMost(cap), byHeight).coerceAtLeast(220.dp)
+        val sidePad = ((maxWidth - cardW) / 2f).coerceAtLeast(12.dp)
+        val centered = maxHeight > 520.dp
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = sidePad),
+            pageSpacing = if (BuildConfig.TV) 24.dp else 14.dp,
+        ) { page ->
+            val ep = eps.getOrNull(page) ?: return@HorizontalPager
+            val isCurrent = ep.id == currentVideoId
+            val frac = if (isCurrent) currentFraction else episodeProgress(ep.id)
+            Box(
+                Modifier.fillMaxSize(),
+                contentAlignment = if (centered) Alignment.Center else Alignment.TopCenter,
+            ) {
+                EpisodeCard(
+                    ep = ep,
+                    current = isCurrent,
+                    fraction = frac,
+                    fallbackArt = fallbackArt,
+                    compact = compact,
+                    title = translate(ep.title) ?: ep.title,
+                    overview = episodeOverview(ep),
+                    cardFocus = if (BuildConfig.TV) focusers.getOrNull(page) else null,
+                    onNavigate = { step ->
+                        val target = (page + step).coerceIn(0, eps.lastIndex)
+                        if (target != page) {
+                            scope.launch {
+                                pagerState.animateScrollToPage(target)
+                                delay(50)
+                                runCatching { focusers.getOrNull(target)?.requestFocus() }
+                            }
+                        }
+                    },
+                    onPlay = { onPlay(ep.id) },
+                    onDownload = { onDownload(ep.id) },
+                    modifier = Modifier.fillMaxWidth()
+                        .then(if (BuildConfig.TV) Modifier.focusRequester(focusers[page]) else Modifier),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EpisodeCard(
+    ep: Video,
+    current: Boolean,
+    fraction: Float,
+    fallbackArt: String?,
+    compact: Boolean,
+    title: String,
+    overview: String,
+    cardFocus: FocusRequester?,
+    onNavigate: (Int) -> Unit,
+    onPlay: () -> Unit,
+    onDownload: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val playState = rememberUpdatedState(onPlay)
+    val downloadState = rememberUpdatedState(onDownload)
+    val navState = rememberUpdatedState(onNavigate)
+    val dlFocus = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    var dlFocused by remember { mutableStateOf(false) }
+    val radius = RoundedCornerShape(14.dp)
+    Column(
+        modifier
+            .clip(radius)
+            .background(Color(0xFF17171C))
+            .onFocusChanged { focused = it.isFocused }
+            .then(if (BuildConfig.TV && focused) Modifier.border(2.dp, Color.White, radius) else Modifier)
+            .then(
+                if (BuildConfig.TV) Modifier.onKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                    when (ev.key) {
+                        Key.DirectionLeft -> { navState.value(-1); true }
+                        Key.DirectionRight -> { navState.value(1); true }
+                        Key.DirectionDown -> { runCatching { dlFocus.requestFocus() }; true }
+                        else -> false
+                    }
+                } else Modifier,
+            )
+            .clickable { playState.value() },
+    ) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color(0xFF222229))) {
+            Cover(
+                ep.thumbnail ?: fallbackArt,
+                title,
+                Modifier.fillMaxSize(),
+                id = ep.id,
+                kind = "background",
+            )
+            Box(
+                Modifier.align(Alignment.Center).size(if (compact) 46.dp else 56.dp)
+                    .clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
+                contentAlignment = Alignment.Center,
+            ) { LIcon("play", Color.White, if (compact) 25.dp else 31.dp) }
+            if (current) {
+                Box(
+                    Modifier.align(Alignment.TopStart).padding(10.dp)
+                        .clip(RoundedCornerShape(50)).background(Gold)
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                ) {
+                    Text("Assistindo", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            if (fraction > 0f) {
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(4.dp).background(Color.White.copy(alpha = 0.28f))) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).background(Gold))
+                }
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 13.dp else 16.dp, vertical = if (compact) 10.dp else 14.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    val line = if (ep.episode > 0) "${ep.episode}. $title" else title
+                    Text(
+                        line,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = if (compact) 15.sp else if (BuildConfig.TV) 21.sp else 18.sp,
+                        lineHeight = if (compact) 19.sp else if (BuildConfig.TV) 26.sp else 23.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val dur = runtimeShort(ep.runtime)
+                    if (!dur.isNullOrBlank()) {
+                        Text(
+                            dur,
+                            color = Color(0xFFB7B7C0),
+                            fontSize = if (compact) 12.sp else 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 3.dp),
+                        )
+                    }
+                }
+                Box(
+                    Modifier.padding(start = 8.dp)
+                        .size(if (compact) 34.dp else 40.dp).clip(CircleShape)
+                        .focusRequester(dlFocus)
+                        .onFocusChanged { dlFocused = it.isFocused }
+                        .then(if (BuildConfig.TV && dlFocused) Modifier.border(2.dp, Color.White, CircleShape) else Modifier)
+                        .then(
+                            if (BuildConfig.TV) Modifier.onKeyEvent { ev ->
+                                if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
+                                when (ev.key) {
+                                    Key.DirectionUp -> { runCatching { cardFocus?.requestFocus() }; true }
+                                    Key.DirectionLeft -> { navState.value(-1); true }
+                                    Key.DirectionRight -> { navState.value(1); true }
+                                    else -> false
+                                }
+                            } else Modifier,
+                        )
+                        .clickable { downloadState.value() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    LIcon("download", Color.White, if (compact) 20.dp else 23.dp, stroke = 1.9f)
+                }
+            }
+            if (overview.isNotBlank()) {
+                Text(
+                    overview,
+                    color = Color(0xFFC4C4CC),
+                    fontSize = if (compact) 12.5.sp else if (BuildConfig.TV) 16.sp else 14.sp,
+                    lineHeight = if (compact) 17.sp else 20.sp,
+                    maxLines = if (compact) 2 else 4,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = if (compact) 6.dp else 10.dp),
+                )
+            }
+        }
+    }
+}
+
+/** Menu de áudio e legendas em duas colunas, com Cancelar e Aplicar. */
+@Composable
+private fun BoxScope.LangPanel(tracks: Tracks, exo: ExoPlayer, onClose: () -> Unit) {
+    val audio = remember(tracks) { trackOpts(tracks, C.TRACK_TYPE_AUDIO, "Áudio") }
+    val text = remember(tracks) { trackOpts(tracks, C.TRACK_TYPE_TEXT, "Legenda") }
+    var pa by remember(tracks) { mutableIntStateOf(audio.indexOfFirst { it.selected }) }
+    var ps by remember(tracks) { mutableIntStateOf(text.indexOfFirst { it.selected }) } // -1 = desligadas
+    val firstFocus = remember { FocusRequester() }
+    if (BuildConfig.TV) {
+        LaunchedEffect(Unit) {
+            delay(100)
+            runCatching { firstFocus.requestFocus() }
+        }
+    }
+
+    fun apply() {
+        var b = exo.trackSelectionParameters.buildUpon()
+        audio.getOrNull(pa)?.let { b = b.setOverrideForType(TrackSelectionOverride(it.group.mediaTrackGroup, it.index)) }
+        val s = text.getOrNull(ps)
+        b = if (s == null) {
+            b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        } else {
+            b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setOverrideForType(TrackSelectionOverride(s.group.mediaTrackGroup, s.index))
+        }
+        exo.trackSelectionParameters = b.build()
+    }
+
+    Box(
+        Modifier.fillMaxSize().background(Color(0xF5000000))
+            .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+            .windowInsetsPadding(WindowInsets.displayCutout),
+    ) {
+        Row(Modifier.fillMaxSize().padding(start = 40.dp, end = 40.dp, top = 28.dp, bottom = 88.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                Text("Áudio", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(bottom = 12.dp))
+                if (audio.isEmpty()) Text("Faixa única", color = Muted, fontSize = 18.sp)
+                audio.forEachIndexed { i, o ->
+                    LangRow(
+                        o.label, i == pa,
+                        modifier = if (BuildConfig.TV && i == 0) Modifier.focusRequester(firstFocus) else Modifier,
+                    ) { pa = i }
+                }
+            }
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                Text("Legendas", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(bottom = 12.dp))
+                LangRow(
+                    "Desligadas", ps == -1,
+                    modifier = if (BuildConfig.TV && audio.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier,
+                ) { ps = -1 }
+                text.forEachIndexed { i, o -> LangRow(o.label, i == ps) { ps = i } }
+            }
+        }
+        Row(
+            Modifier.align(Alignment.BottomEnd).padding(end = 40.dp, bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                "Cancelar", fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF333336)).clickable(onClick = onClose).padding(horizontal = 24.dp, vertical = 12.dp),
+            )
+            Text(
+                "Aplicar", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.White).clickable { apply(); onClose() }.padding(horizontal = 24.dp, vertical = 12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LangRow(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(40.dp)) { if (selected) LIcon("check", Color.White, 26.dp, stroke = 2.4f) }
+        Text(label, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = if (selected) Color.White else Color(0xFFB0B0B6))
+    }
+}
+
+/** Sobe pelos contextos embrulhados até encontrar a Activity. */
+private fun Context.findActivity(): Activity? {
+    var c: Context? = this
+    while (c is ContextWrapper) {
+        if (c is Activity) return c
+        c = c.baseContext
+    }
+    return null
+}

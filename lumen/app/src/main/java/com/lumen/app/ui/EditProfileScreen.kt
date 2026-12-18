@@ -1,0 +1,658 @@
+package com.lumen.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.lumen.app.AppViewModel
+import com.lumen.app.ProfilePrefs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val CardDark = Color(0xFF1C1C1C)
+private val SubText = Color(0xFFB3B3B3)
+
+private class Opt(val key: String, val label: String)
+
+private val AUDIO_OPTS = listOf(Opt("pt", "Português"), Opt("en", "English"), Opt("es", "Español"))
+private val SUB_OPTS = listOf(Opt("pt", "Português"), Opt("en", "English"), Opt("es", "Español"), Opt("off", "Desativadas"))
+private val SIZE_OPTS = listOf(Opt("small", "Pequeno"), Opt("medium", "Médio"), Opt("large", "Grande"))
+private val STYLE_OPTS = listOf(
+    Opt("default", "Padrão (branco com contorno)"),
+    Opt("box", "Texto branco com fundo preto"),
+    Opt("yellow", "Amarelo com contorno"),
+)
+
+private fun label(opts: List<Opt>, key: String) = opts.firstOrNull { it.key == key }?.label ?: ""
+
+/**
+ * Tela "Editar perfil": avatar (ícones prontos ou foto da galeria), nome, bloqueio com PIN e
+ * ajustes de reprodução deste perfil. Tudo o que aparece aqui funciona de verdade.
+ */
+@Composable
+fun EditProfileScreen(vm: AppViewModel, profileName: String, create: Boolean = false, onCreated: (String) -> Unit = {}, onBack: () -> Unit) {
+    val name = profileName
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var page by remember { mutableStateOf("main") }
+    var nameInput by remember { mutableStateOf(if (create) "" else name) }
+
+    var autoNext by remember { mutableStateOf(if (create) true else ProfilePrefs.autoNext(name)) }
+    var autoPreview by remember { mutableStateOf(if (create) true else ProfilePrefs.autoPreview(name)) }
+    var audio by remember { mutableStateOf(if (create) "pt" else ProfilePrefs.audioLang(name)) }
+    var sub by remember { mutableStateOf(if (create) "pt" else ProfilePrefs.subLang(name)) }
+    var subSize by remember { mutableStateOf(if (create) "medium" else ProfilePrefs.subSize(name)) }
+    var subStyle by remember { mutableStateOf(if (create) "default" else ProfilePrefs.subStyle(name)) }
+    var hasPin by remember { mutableStateOf(if (create) false else ProfilePrefs.hasPin(name)) }
+    // Modo criar: avatar escolhido localmente até salvar.
+    var pendingAvatar by remember { mutableStateOf("p" + kotlin.random.Random.nextInt(AVATAR_PRESETS.size)) }
+    var pendingPhotoUri by remember { mutableStateOf<android.net.Uri?>(null) }
+
+    var dlg by remember { mutableStateOf<String?>(null) } // "lang", "subs", "delete"
+    var pinInput by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf(false) }
+    var pinStep by remember { mutableStateOf("intro") } // intro, manage, new, confirm, verify_change, verify_remove
+    var firstPin by remember { mutableStateOf("") }
+
+    fun save() {
+        val n = nameInput.trim()
+        if (create) {
+            if (n.isEmpty()) { vm.toast("Digite um nome para o perfil."); return }
+            if (!vm.createProfile(n)) return
+            // salva ajustes do novo perfil
+            ProfilePrefs.setAutoNext(n, autoNext)
+            ProfilePrefs.setAutoPreview(n, autoPreview)
+            ProfilePrefs.setAudioLang(n, audio)
+            ProfilePrefs.setSubLang(n, sub)
+            ProfilePrefs.setSubSize(n, subSize)
+            ProfilePrefs.setSubStyle(n, subStyle)
+            val uri = pendingPhotoUri
+            if (uri != null) {
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) { ProfilePrefs.savePhoto(ctx, n, uri) }
+                    if (!saved) ProfilePrefs.setAvatar(n, pendingAvatar)
+                    onCreated(n)
+                    onBack()
+                }
+            } else {
+                ProfilePrefs.setAvatar(n, pendingAvatar)
+                onCreated(n)
+                onBack()
+            }
+            return
+        }
+        if (n.isNotEmpty() && n != name) {
+            if (vm.renameProfile(name, n)) onBack()
+        } else {
+            onBack()
+        }
+    }
+
+    // Voltar/cancelar sempre retorna à tela anterior, sem validar o nome nem salvar.
+    fun cancel() = onBack()
+
+    fun pinHome() = if (hasPin) "manage" else "intro"
+    fun onPinDigits(d: String) {
+        pinInput = d
+        pinError = false
+        if (d.length < 4) return
+        when (pinStep) {
+            "new" -> { firstPin = d; pinInput = ""; pinStep = "confirm" }
+            "confirm" -> if (d == firstPin) {
+                ProfilePrefs.setPin(name, d); hasPin = true
+                vm.toast("Bloqueio de perfil criado.")
+                pinInput = ""; page = "main"
+            } else { pinError = true; pinInput = "" }
+            "verify_change" -> if (ProfilePrefs.checkPin(name, d)) { pinInput = ""; pinStep = "new" } else { pinError = true; pinInput = "" }
+            "verify_remove" -> if (ProfilePrefs.checkPin(name, d)) {
+                ProfilePrefs.setPin(name, null); hasPin = false
+                vm.toast("Bloqueio de perfil removido.")
+                pinInput = ""; page = "main"
+            } else { pinError = true; pinInput = "" }
+        }
+    }
+
+    BackHandler {
+        when {
+            page == "pin" && pinStep != "intro" && pinStep != "manage" -> { pinInput = ""; pinError = false; pinStep = pinHome() }
+            page == "pin" || page == "avatar" -> page = "main"
+            else -> cancel()
+        }
+    }
+
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            if (create) {
+                pendingPhotoUri = uri
+                page = "main"
+            } else scope.launch {
+                val ok = withContext(Dispatchers.IO) { ProfilePrefs.savePhoto(ctx, name, uri) }
+                if (ok) page = "main" else vm.toast("Não consegui usar essa foto.")
+            }
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .then(if (com.lumen.app.BuildConfig.TV) Modifier.focusProperties { canFocus = false } else Modifier)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        if (page == "pin") {
+            PinPage(
+                step = pinStep,
+                value = pinInput,
+                error = pinError,
+                onBack = {
+                    if (pinStep != "intro" && pinStep != "manage") { pinInput = ""; pinError = false; pinStep = pinHome() } else page = "main"
+                },
+                onStart = { pinInput = ""; pinError = false; pinStep = "new" },
+                onChange = { pinInput = ""; pinError = false; pinStep = "verify_change" },
+                onRemove = { pinInput = ""; pinError = false; pinStep = "verify_remove" },
+                onDigits = ::onPinDigits,
+            )
+        } else if (page == "avatar") {
+            val firstAvatarFocus = remember { FocusRequester() }
+            if (com.lumen.app.BuildConfig.TV) {
+                LaunchedEffect(Unit) {
+                    delay(80)
+                    runCatching { firstAvatarFocus.requestFocus() }
+                }
+            }
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                TopBar("Escolha um ícone") { page = "main" }
+                Spacer(Modifier.height(8.dp))
+                val cells: List<Int> = listOf(-1) + AVATAR_PRESETS.indices.toList()
+                val current = if (create) (if (pendingPhotoUri != null) "photo" else pendingAvatar) else ProfilePrefs.avatar(name)
+                cells.chunked(4).forEach { row ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        row.forEach { i ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                if (i == -1) {
+                                    Box(
+                                        Modifier.size(76.dp)
+                                            .then(if (com.lumen.app.BuildConfig.TV) Modifier.focusRequester(firstAvatarFocus) else Modifier)
+                                            .clip(RoundedCornerShape(10.dp)).background(Color(0xFF2A2A2A))
+                                            .then(if (current == "photo") Modifier.border(3.dp, Color.White, RoundedCornerShape(10.dp)) else Modifier)
+                                            .clickable { pick.launch("image/*") },
+                                        contentAlignment = Alignment.Center,
+                                    ) { LIcon("plus", Color.White, 30.dp) }
+                                    Text("Galeria", color = SubText, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                                } else {
+                                    val pr = AVATAR_PRESETS[i]
+                                    val sel = current == "p$i"
+                                    Box(
+                                        Modifier.then(if (sel) Modifier.border(3.dp, Color.White, RoundedCornerShape(10.dp)) else Modifier)
+                                            .padding(if (sel) 0.dp else 0.dp)
+                                            .clickable {
+                                                if (create) { pendingAvatar = "p$i"; pendingPhotoUri = null; page = "main" }
+                                                else { ProfilePrefs.setAvatar(name, "p$i"); page = "main" }
+                                            },
+                                    ) { AvatarArt(pr.top, pr.bottom, pr.face, 76.dp, corner = 0.13f) }
+                                    Spacer(Modifier.height(18.dp))
+                                }
+                            }
+                        }
+                        repeat(4 - row.size) { Spacer(Modifier.width(76.dp)) }
+                    }
+                }
+            }
+        } else if (com.lumen.app.BuildConfig.TV) {
+            // Televisão: formulário no estilo da Netflix de TV, tudo na tela de uma vez.
+            TvProfileForm(
+                create = create,
+                name = nameInput,
+                onName = { nameInput = it },
+                avatar = {
+                    if (create) {
+                        val uri = pendingPhotoUri
+                        if (uri != null) {
+                            coil.compose.AsyncImage(
+                                model = uri, contentDescription = "Foto do perfil",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            val key = pendingAvatar.removePrefix("p").toIntOrNull() ?: 0
+                            val pr = AVATAR_PRESETS[key.coerceIn(0, AVATAR_PRESETS.lastIndex)]
+                            AvatarArt(pr.top, pr.bottom, pr.face, 84.dp, corner = 0.02f)
+                        }
+                    } else {
+                        ProfileAvatar(name, 104.dp, corner = 0.02f)
+                    }
+                },
+                onAvatar = { page = "avatar" },
+                audioOpts = AUDIO_OPTS.map { it.key to it.label },
+                audio = audio,
+                onAudio = { audio = it; if (!create) ProfilePrefs.setAudioLang(name, it) },
+                subOpts = SUB_OPTS.map { it.key to it.label },
+                sub = sub,
+                onSub = { sub = it; if (!create) ProfilePrefs.setSubLang(name, it) },
+                autoNext = autoNext,
+                onAutoNext = { autoNext = it; if (!create) ProfilePrefs.setAutoNext(name, it) },
+                autoPreview = autoPreview,
+                onAutoPreview = { autoPreview = it; if (!create) ProfilePrefs.setAutoPreview(name, it) },
+                hasPin = hasPin,
+                onPin = { pinInput = ""; pinError = false; pinStep = if (hasPin) "manage" else "intro"; page = "pin" },
+                onSubStyle = { dlg = "subs" },
+                canDelete = !create && vm.profiles.size > 1,
+                onDelete = { dlg = "delete" },
+                onSave = { save() },
+                onCancel = { cancel() },
+            )
+        } else {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 28.dp)) {
+                TopBar(if (create) "Adicionar perfil" else "Editar perfil", onSave = { save() }, onBack = { cancel() })
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.align(Alignment.CenterHorizontally).size(118.dp).clickable { page = "avatar" }) {
+                    if (create) {
+                        val uri = pendingPhotoUri
+                        if (uri != null) {
+                            coil.compose.AsyncImage(
+                                model = uri,
+                                contentDescription = "Foto do perfil",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape((118.dp.value * 0.07f).dp)),
+                            )
+                        } else {
+                            val key = pendingAvatar.removePrefix("p").toIntOrNull() ?: 0
+                            val pr = AVATAR_PRESETS[key.coerceIn(0, AVATAR_PRESETS.lastIndex)]
+                            AvatarArt(pr.top, pr.bottom, pr.face, 118.dp, corner = 0.07f)
+                        }
+                    } else {
+                        ProfileAvatar(name, 118.dp, corner = 0.07f)
+                    }
+                    Box(
+                        Modifier.align(Alignment.BottomEnd).offset(x = 5.dp, y = 5.dp).size(29.dp)
+                            .clip(RoundedCornerShape(6.dp)).background(Color.White),
+                        contentAlignment = Alignment.Center,
+                    ) { LIcon("edit", Color.Black, 18.dp) }
+                }
+                Spacer(Modifier.height(24.dp))
+                Box(
+                    Modifier.align(Alignment.CenterHorizontally).fillMaxWidth(0.68f).height(58.dp)
+                        .clip(RoundedCornerShape(4.dp)).background(Color(0xFF2A2A2A)),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    BasicTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it.take(20) },
+                        singleLine = true,
+                        textStyle = TextStyle(color = Color.White, fontSize = 20.sp),
+                        cursorBrush = SolidColor(Color.White),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp),
+                    )
+                }
+                Spacer(Modifier.height(22.dp))
+
+                if (!create) {
+                    SettingRow("lock", "Bloqueio de perfil", if (hasPin) "Este perfil pede um PIN de 4 dígitos para entrar" else "Adicione um PIN de 4 dígitos a este perfil") {
+                        pinInput = ""; pinError = false; pinStep = if (hasPin) "manage" else "intro"; page = "pin"
+                    }
+                }
+                SettingRow("lang", "Idiomas de áudio e legendas", "Áudio: ${label(AUDIO_OPTS, audio)} · Legendas: ${label(SUB_OPTS, sub)}") { dlg = "lang" }
+                SettingRow("subs", "Exibição das legendas", "${label(SIZE_OPTS, subSize)} · ${label(STYLE_OPTS, subStyle)}") { dlg = "subs" }
+                SwitchRow("next", "Reprodução automática do próximo episódio", autoNext) {
+                    autoNext = it; ProfilePrefs.setAutoNext(name, it)
+                }
+                SwitchRow("clips", "Reprodução automática das prévias", autoPreview) {
+                    autoPreview = it; ProfilePrefs.setAutoPreview(name, it)
+                }
+                if (!create && vm.profiles.size > 1) {
+                    Text(
+                        "Excluir perfil",
+                        color = Color(0xFFFF6B6B),
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(top = 14.dp).clickable { dlg = "delete" }.padding(vertical = 14.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    // ---- diálogos
+    when (dlg) {
+        "lang" -> PickDialog(
+            "Idiomas de áudio e legendas",
+            listOf(Triple("Áudio", AUDIO_OPTS, audio), Triple("Legendas", SUB_OPTS, sub)),
+            onPick = { g, k ->
+                if (g == 0) { audio = k; ProfilePrefs.setAudioLang(name, k) } else { sub = k; ProfilePrefs.setSubLang(name, k) }
+            },
+            onClose = { dlg = null },
+        )
+        "subs" -> PickDialog(
+            "Exibição das legendas",
+            listOf(Triple("Tamanho", SIZE_OPTS, subSize), Triple("Estilo", STYLE_OPTS, subStyle)),
+            onPick = { g, k ->
+                if (g == 0) { subSize = k; ProfilePrefs.setSubSize(name, k) } else { subStyle = k; ProfilePrefs.setSubStyle(name, k) }
+            },
+            onClose = { dlg = null },
+        )
+        "delete" -> {
+            val deleteFocus = remember { FocusRequester() }
+            if (com.lumen.app.BuildConfig.TV) {
+                LaunchedEffect(Unit) {
+                    delay(150)
+                    runCatching { deleteFocus.requestFocus() }
+                }
+            }
+            AlertDialog(
+                onDismissRequest = { dlg = null },
+                containerColor = Color(0xFF2B2B2B),
+                titleContentColor = Color.White,
+                textContentColor = SubText,
+                title = { Text("Excluir perfil?", fontWeight = FontWeight.Bold) },
+                text = { Text("O histórico, a lista e as notas de $name serão apagados deste aparelho.") },
+                confirmButton = {
+                    TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = { dlg = null; vm.deleteProfile(name); onBack() }) {
+                        Text("Excluir", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        modifier = Modifier
+                            .then(if (com.lumen.app.BuildConfig.TV) Modifier.focusRequester(deleteFocus) else Modifier)
+                            .tvFocusRing(RoundedCornerShape(8.dp)),
+                        onClick = { dlg = null },
+                    ) { Text("Cancelar", color = Color.White) }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun TopBar(title: String, onSave: (() -> Unit)? = null, onBack: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 10.dp, top = 10.dp, end = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable(onClick = onBack), contentAlignment = Alignment.Center) {
+            LIcon("back", Color.White, 26.dp)
+        }
+        Text(
+            title, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold,
+            maxLines = 1, modifier = Modifier.weight(1f).padding(start = 10.dp, end = 8.dp),
+        )
+        if (onSave != null) {
+            Row(
+                Modifier.clip(RoundedCornerShape(50)).background(Gold)
+                    .clickable(onClick = onSave).padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LIcon("check", Color.White, 18.dp, stroke = 2.6f)
+                Spacer(Modifier.width(6.dp))
+                Text("Salvar", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingRow(icon: String, title: String, subtitle: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 9.dp)
+            .clip(RoundedCornerShape(12.dp)).background(CardDark).clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) { LIcon(icon, Color.White, 27.dp, stroke = 1.7f) }
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = SubText, fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 3.dp))
+        }
+        LIcon("chev", Color.White, 22.dp, rotate = -90f)
+    }
+}
+
+@Composable
+private fun SwitchRow(icon: String, title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 9.dp)
+            .clip(RoundedCornerShape(12.dp)).background(CardDark).clickable { onChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) { LIcon(icon, Color.White, 27.dp, stroke = 1.7f) }
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp)
+            Text("Neste perfil", color = SubText, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp))
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            modifier = Modifier.then(if (com.lumen.app.BuildConfig.TV) Modifier.focusProperties { canFocus = false } else Modifier),
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = Color(0xFF0A6EE5), checkedThumbColor = Color(0xFFE6E6E6),
+                checkedBorderColor = Color.Transparent,
+                uncheckedTrackColor = Color(0xFF3A3A3A), uncheckedThumbColor = Color(0xFF9A9AA5),
+                uncheckedBorderColor = Color.Transparent,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun PickDialog(
+    title: String,
+    groups: List<Triple<String, List<Opt>, String>>,
+    onPick: (Int, String) -> Unit,
+    onClose: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    if (com.lumen.app.BuildConfig.TV) {
+        LaunchedEffect(Unit) {
+            delay(150)
+            runCatching { firstFocus.requestFocus() }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = Color(0xFF2B2B2B),
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                groups.forEachIndexed { gi, (gt, opts, selected) ->
+                    Text(gt, color = SubText, fontSize = 13.sp, modifier = Modifier.padding(top = if (gi == 0) 0.dp else 14.dp, bottom = 4.dp))
+                    opts.forEach { o ->
+                        val isFirst = gi == 0 && o === opts.firstOrNull()
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .then(if (com.lumen.app.BuildConfig.TV && isFirst) Modifier.focusRequester(firstFocus) else Modifier)
+                                .clip(RoundedCornerShape(8.dp)).clickable { onPick(gi, o.key) }.padding(vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(o.label, color = Color.White, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                            if (o.key == selected) LIcon("check", Gold, 22.dp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = onClose) { Text("Pronto", color = Gold, fontWeight = FontWeight.Bold) } },
+    )
+}
+
+
+/** Página "Bloqueio de perfil": apresentação com cadeado e, depois, a digitação do PIN de 4 dígitos. */
+@Composable
+private fun PinPage(
+    step: String,
+    value: String,
+    error: Boolean,
+    onBack: () -> Unit,
+    onStart: () -> Unit,
+    onChange: () -> Unit,
+    onRemove: () -> Unit,
+    onDigits: (String) -> Unit,
+) {
+    val entering = step != "intro" && step != "manage"
+    val firstBtnFocus = remember { FocusRequester() }
+    if (com.lumen.app.BuildConfig.TV) {
+        LaunchedEffect(step) {
+            if (!entering) {
+                delay(80)
+                runCatching { firstBtnFocus.requestFocus() }
+            }
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        TopBar("Bloqueio de perfil", onBack = onBack)
+        if (!entering) {
+            Column(
+                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Box(Modifier.size(124.dp).clip(CircleShape).background(Color(0xFF2A2A2A)), contentAlignment = Alignment.Center) {
+                    LIcon("lock", Color.White, 54.dp, stroke = 1.6f)
+                }
+                Text(
+                    if (step == "manage") "Este perfil está bloqueado" else "Crie um bloqueio de perfil",
+                    color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                    lineHeight = 34.sp, modifier = Modifier.padding(top = 28.dp),
+                )
+                Text(
+                    if (step == "manage") "Um PIN de 4 dígitos é pedido sempre que alguém tentar entrar neste perfil."
+                    else "Torne este perfil privado adicionando um PIN de 4 dígitos que deverá ser inserido para acessá-lo.",
+                    color = SubText, fontSize = 16.sp, lineHeight = 23.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 14.dp),
+                )
+            }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (step == "manage") {
+                    PinButton(
+                        "Alterar PIN", true, onChange,
+                        if (com.lumen.app.BuildConfig.TV) Modifier.focusRequester(firstBtnFocus) else Modifier,
+                    )
+                    PinButton("Remover bloqueio", false, onRemove)
+                } else {
+                    PinButton(
+                        "Criar bloqueio de perfil", true, onStart,
+                        if (com.lumen.app.BuildConfig.TV) Modifier.focusRequester(firstBtnFocus) else Modifier,
+                    )
+                }
+            }
+        } else {
+            val focus = remember { FocusRequester() }
+            LaunchedEffect(step) {
+                if (com.lumen.app.BuildConfig.TV) delay(120)
+                runCatching { focus.requestFocus() }
+            }
+            Column(
+                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp)
+                    .then(if (com.lumen.app.BuildConfig.TV) Modifier.focusProperties { canFocus = false } else Modifier)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() }, indication = null,
+                    ) { focus.requestFocus() },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    when (step) {
+                        "new" -> "Crie um PIN"
+                        "confirm" -> "Confirme o PIN"
+                        else -> "Digite o PIN atual"
+                    },
+                    color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                )
+                Text(
+                    if (error) (if (step == "confirm") "Os PINs não são iguais. Tente de novo." else "PIN incorreto. Tente de novo.")
+                    else "Use 4 dígitos.",
+                    color = if (error) Color(0xFFFF6B6B) else SubText, fontSize = 15.sp, modifier = Modifier.padding(top = 10.dp),
+                )
+                Row(Modifier.padding(top = 34.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                    repeat(4) { i ->
+                        Box(
+                            Modifier.size(20.dp).clip(CircleShape)
+                                .background(if (i < value.length) Color.White else Color.Transparent)
+                                .border(2.dp, if (error) Color(0xFFFF6B6B) else Color.White.copy(alpha = 0.7f), CircleShape),
+                        )
+                    }
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = { onDigits(it.filter(Char::isDigit).take(4)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier.size(1.dp).alpha(0f).focusRequester(focus),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PinButton(text: String, primary: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
+            .background(if (primary) Color.White else Color(0xFF333333))
+            .clickable(onClick = onClick).padding(vertical = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = if (primary) Color.Black else Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+    }
+}

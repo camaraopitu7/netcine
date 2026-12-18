@@ -1,0 +1,940 @@
+package com.lumen.app.ui
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.lumen.app.AppViewModel
+import com.lumen.app.Artwork
+import com.lumen.app.BuildConfig
+import com.lumen.app.DetailState
+import com.lumen.app.HomeRow
+import com.lumen.app.Meta
+import com.lumen.app.ProfilePrefs
+import com.lumen.app.Recs
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import com.lumen.app.Synopsis
+import com.lumen.app.TrailerSound
+import com.lumen.app.Video
+import com.lumen.app.genrePt
+import com.lumen.app.runtimeShort
+import com.lumen.app.toMeta
+import androidx.compose.ui.text.withStyle
+import androidx.compose.material3.LocalContentColor
+import kotlinx.coroutines.delay
+
+/*
+ * Interface da edição de TV, feita para o controle remoto: barra de navegação no topo,
+ * destaque grande no Início, busca com teclado na lateral, Minha Netcine em fileiras,
+ * Preferências em lista e detalhes com elenco e episódios. Tudo navegável pelas setas.
+ */
+
+private val TvCard = Color(0xFF1A1A1C)
+private val TvSoft = Color(0xFFB8B8BF)
+private const val TV_SIDE = 48
+
+// ---------------------------------------------------------------- peças
+
+@Composable
+private fun TvButton(
+    label: String,
+    icon: String?,
+    primary: Boolean,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    onClick: () -> Unit,
+) {
+    var f by remember { mutableStateOf(false) }
+    val bg = when {
+        f -> Color.White
+        primary -> Color.White.copy(alpha = 0.92f)
+        else -> Color.White.copy(alpha = 0.22f)
+    }
+    val fg = if (primary || f) Color.Black else Color.White
+    Row(
+        modifier
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .onFocusChanged { f = it.isFocused }
+            .graphicsLayer { val s = if (f) 1.07f else 1f; scaleX = s; scaleY = s }
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) LIcon(icon, fg, 20.dp, stroke = 2.2f)
+        Text(label, color = fg, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(start = if (icon != null) 8.dp else 0.dp))
+    }
+}
+
+@Composable
+private fun TvCircleButton(icon: String, active: Boolean = false, rotate: Float = 0f, onClick: () -> Unit) {
+    var f by remember { mutableStateOf(false) }
+    Box(
+        Modifier
+            .onFocusChanged { f = it.isFocused }
+            .graphicsLayer { val s = if (f) 1.12f else 1f; scaleX = s; scaleY = s }
+            .size(46.dp)
+            .clip(CircleShape)
+            .background(if (f) Color.White else Color.Black.copy(alpha = 0.45f))
+            .border(1.5.dp, if (f) Color.White else Color.White.copy(alpha = 0.55f), CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        LIcon(icon, if (f) Color.Black else Color.White, 22.dp, stroke = 2f, rotate = rotate, solid = active && icon == "thumb")
+    }
+}
+
+@Composable
+private fun TvRowTitle(text: String) {
+    Text(
+        text, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(start = TV_SIDE.dp, top = 18.dp, bottom = 8.dp),
+    )
+}
+
+private fun typeLabel(m: Meta) = if (m.type == "series") "Série" else if (m.type == "movie") "Filme" else "TV"
+
+private fun metaLine(m: Meta): String = buildList {
+    add(typeLabel(m))
+    m.genres.take(2).forEach { add(genrePt(it)) }
+    m.releaseInfo?.take(4)?.takeIf { it.isNotBlank() }?.let { add(it) }
+    m.ageRating?.takeIf { it.isNotBlank() }?.let { add(it) }
+}.joinToString("  •  ")
+
+// ---------------------------------------------------------------- barra superior
+
+@Composable
+fun TvTopBar(vm: AppViewModel, modifier: Modifier = Modifier) {
+    val tab = vm.tab
+    val filter = vm.homeFilter
+    // 0 busca, 1 início, 2 séries, 3 filmes, 4 minha netcine, 5 clipes
+    val sel = when {
+        tab == 2 -> 0
+        tab == 0 && filter == "series" -> 2
+        tab == 0 && filter == "movie" -> 3
+        tab == 0 -> 1
+        tab == 3 -> 4
+        tab == 1 -> 5
+        else -> -1
+    }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.94f), 0.7f to Color.Black.copy(alpha = 0.7f), 1f to Color.Transparent))
+            .padding(start = TV_SIDE.dp, end = TV_SIDE.dp, top = 16.dp, bottom = 22.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Perfil: troca de perfil na tela "Quem está assistindo?".
+        TvNavItem(selected = false, onClick = { vm.signOut() }) {
+            ProfileAvatar(vm.user?.name ?: "?", 30.dp, corner = 0.2f)
+            Text("▾", color = TvSoft, fontSize = 11.sp, modifier = Modifier.padding(start = 5.dp))
+        }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                TvNavItem(selected = sel == 0, onClick = { vm.selectTab(2) }) {
+                    LIcon("search", LocalContentColor.current, 20.dp, stroke = 2.2f)
+                    if (tab == 2 && vm.query.isNotBlank()) {
+                        Text(vm.query, fontSize = 15.sp, maxLines = 1, modifier = Modifier.padding(start = 8.dp).width(150.dp))
+                    }
+                }
+                TvNavItem(selected = sel == 1, onClick = { vm.homeFilter = null; vm.selectTab(0) }) { TvNavText("Início", sel == 1) }
+                TvNavItem(selected = sel == 2, onClick = { vm.homeFilter = "series"; vm.selectTab(0) }) { TvNavText("Séries", sel == 2) }
+                TvNavItem(selected = sel == 3, onClick = { vm.homeFilter = "movie"; vm.selectTab(0) }) { TvNavText("Filmes", sel == 3) }
+                TvNavItem(selected = sel == 5, onClick = { vm.selectTab(1) }) { TvNavText("Clipes", sel == 5) }
+                TvNavItem(selected = sel == 4, onClick = { vm.selectTab(3) }) { TvNavText("Minha Netcine", sel == 4) }
+            }
+        }
+        NetcineMark(height = 30.dp)
+    }
+}
+
+@Composable
+private fun TvNavText(text: String, selected: Boolean) {
+    Text(text, fontSize = 15.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+}
+
+@Composable
+private fun TvNavItem(selected: Boolean, onClick: () -> Unit, content: @Composable () -> Unit) {
+    var f by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(50)
+    CompositionLocalProviderText(if (f) Color.Black else Color.White) {
+        Row(
+            Modifier
+                .onFocusChanged { f = it.isFocused }
+                .graphicsLayer { val s = if (f) 1.06f else 1f; scaleX = s; scaleY = s }
+                .clip(shape)
+                .background(
+                    when {
+                        f -> Color.White
+                        selected -> Color.White.copy(alpha = 0.2f)
+                        else -> Color.Transparent
+                    },
+                )
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) { content() }
+    }
+}
+
+@Composable
+private fun CompositionLocalProviderText(color: Color, content: @Composable () -> Unit) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.material3.LocalContentColor provides color,
+        content = content,
+    )
+}
+
+// ---------------------------------------------------------------- Início / Séries / Filmes
+
+@Composable
+fun TvHomeScreen(vm: AppViewModel) {
+    val u = vm.user ?: return
+    val type = vm.homeFilter?.takeIf { it == "series" || it == "movie" }
+    val rows = vm.homeRows
+    val shownRows = remember(rows, type) {
+        if (type == null) rows.filter { r -> r.items.any { !Artwork.isChannel(it) } || r.items.isEmpty() }
+        else rows.map { HomeRow(it.title, it.items.filter { m -> m.type == type }) }.filter { it.items.size >= 4 }
+    }
+    val ranked = remember(vm.recs, type) { vm.recs.filter { type == null || it.type == type } }
+    val hero = remember(ranked, shownRows) {
+        ranked.firstOrNull { !Artwork.isChannel(it) && !it.background.isNullOrBlank() }
+            ?: ranked.firstOrNull { !Artwork.isChannel(it) }
+            ?: shownRows.firstNotNullOfOrNull { r -> r.items.firstOrNull { !Artwork.isChannel(it) } }
+    }
+    val cont = remember(u.history, type) { vm.continueList().filter { type == null || it.type == type } }
+    HomePreload(rows, ranked)
+    val heroFocus = remember { FocusRequester() }
+    // Volta o foco ao destaque quando nada está tapando o Início (detalhes, player,
+    // downloads ou a folha de perfil) e ao fechar essas telas.
+    val blocked = vm.detail != null || vm.playing != null || vm.downloadsOpen || vm.showProfileSheet
+    if (BuildConfig.TV) {
+        LaunchedEffect(hero?.id, blocked) {
+            if (hero != null && !blocked) {
+                delay(60)
+                runCatching { heroFocus.requestFocus() }
+            }
+        }
+    }
+
+    AnimatedContent(
+        targetState = type,
+        transitionSpec = { fadeIn(tween(260, delayMillis = 40)).togetherWith(fadeOut(tween(140))) },
+        label = "tvHomeType",
+    ) { _ ->
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 78.dp, bottom = 48.dp)) {
+            if (vm.homeLoading && shownRows.isEmpty()) {
+                item {
+                    Box(
+                        Modifier.fillMaxWidth().padding(horizontal = TV_SIDE.dp).height(330.dp)
+                            .clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = 0.06f)),
+                    )
+                }
+            } else {
+                if (hero != null) item(key = "hero") { TvHero(hero, vm, heroFocus) }
+                if (cont.isNotEmpty()) {
+                    item(key = "cont") {
+                        Column {
+                            TvRowTitle("Continuar assistindo")
+                            LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                items(cont, key = { it.key }) { e -> TvContinueCard(e, vm) }
+                            }
+                        }
+                    }
+                }
+                val next = ranked.drop(1).take(18)
+                if (next.isNotEmpty()) {
+                    item(key = "next") {
+                        Column {
+                            TvRowTitle(if (Recs.hasTaste(u)) "Sua próxima sessão" else "Em alta no Netcine")
+                            TvPosterRow(next, vm)
+                        }
+                    }
+                }
+                items(shownRows.size, key = { i -> "${i}_${shownRows[i].title}" }) { i ->
+                    val row = shownRows[i]
+                    Column {
+                        TvRowTitle(row.title)
+                        TvPosterRow(row.items, vm)
+                    }
+                }
+                if (!vm.homeLoading && shownRows.isEmpty() && hero == null) item {
+                    Text(
+                        "Não consegui carregar os catálogos agora. Instale ou verifique os add-ons em Minha Netcine > Preferências.",
+                        color = TvSoft, modifier = Modifier.padding(TV_SIDE.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvPosterRow(list: List<Meta>, vm: AppViewModel) {
+    val distinct = remember(list) { list.distinctBy { it.id } }
+    val channels = remember(distinct) { distinct.count { Artwork.isChannel(it) } > distinct.size / 2 }
+    LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        items(distinct, key = { it.id }, contentType = { "poster" }) { m ->
+            PosterCard(m, Modifier.width(if (channels) 230.dp else 150.dp), fixedLandscape = channels) { vm.openDetail(m) }
+        }
+    }
+}
+
+@Composable
+private fun TvContinueCard(e: com.lumen.app.WatchEntry, vm: AppViewModel) {
+    val frac = if (e.dur > 0) e.pos.toFloat() / e.dur else 0f
+    Column(Modifier.bounceClick { vm.quickPlay(e.toMeta()) }.width(240.dp)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))) {
+            Cover(
+                Artwork.background(e.background) ?: Artwork.poster(e.poster), e.name, Modifier.fillMaxSize(),
+                fallbackUrl = Artwork.poster(e.poster), id = e.id, kind = "background",
+            )
+            Box(Modifier.align(Alignment.Center)) { PlayCircle(38.dp) }
+            ProgressLine(frac, Modifier.align(Alignment.BottomCenter))
+        }
+        Text(
+            if (e.type == "series" && e.season > 0) "${e.name} · T${e.season}:E${e.episode}" else e.name,
+            color = TvSoft, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+    }
+}
+
+/** Destaque grande do Início: arte, logotipo, informações, sinopse e botões. */
+@Composable
+private fun TvHero(m: Meta, vm: AppViewModel, focus: FocusRequester) {
+    val t = remember(m, vm.user) { vm.target(m) }
+    val inList = vm.inList(m.id)
+    Box(
+        Modifier.fillMaxWidth().padding(horizontal = TV_SIDE.dp).height(330.dp)
+            .clip(RoundedCornerShape(20.dp)),
+    ) {
+        Cover(m.background ?: m.poster, m.name, Modifier.fillMaxSize(), fallbackUrl = m.poster, id = m.id, kind = "background")
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.horizontalGradient(
+                    0f to Color.Black.copy(alpha = 0.88f),
+                    0.5f to Color.Black.copy(alpha = 0.45f),
+                    0.85f to Color.Transparent,
+                ),
+            ),
+        )
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.7f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.55f))))
+        Column(
+            Modifier.align(Alignment.CenterStart).fillMaxWidth(0.58f).padding(start = 34.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Text(
+                if (m.type == "series") "SÉRIE" else "FILME",
+                color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, fontWeight = FontWeight.Bold,
+            )
+            var logoOk by remember(m.id) { mutableStateOf(!m.logo.isNullOrBlank()) }
+            if (logoOk) {
+                AsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current).data(Artwork.logo(m.logo)).crossfade(300).build(),
+                    contentDescription = m.name,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.CenterStart,
+                    onError = { logoOk = false },
+                    modifier = Modifier.width(300.dp).height(70.dp),
+                )
+            } else {
+                Text(m.name, color = Color.White, fontSize = 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Text(metaLine(m), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            val synopsis = vm.pt(Synopsis.short(m.description, 200))?.takeIf { it.isNotBlank() }
+            if (synopsis != null) {
+                Text(synopsis, color = Color.White.copy(alpha = 0.92f), fontSize = 14.sp, lineHeight = 20.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                TvButton(if (t.resume) "Continuar" else "Assistir", "play", true, focusRequester = focus) { vm.quickPlay(m) }
+                TvButton("Mais informações", null, false) { vm.openDetail(m) }
+                TvCircleButton(if (inList) "check" else "plus") { vm.toggleList(m) }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Busca
+
+@Composable
+fun TvSearchScreen(vm: AppViewModel) {
+    val pool = remember(vm.homeRows) {
+        vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) }.distinctBy { it.id }
+    }
+    val genres = remember(pool) {
+        pool.flatMap { it.genres }.map { it.trim() }.filter { it.isNotEmpty() }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(14).map { it.key }
+    }
+    var genre by remember { mutableStateOf<String?>(null) }
+    val query = vm.query
+    val shown: List<Meta> = when {
+        query.isNotBlank() -> vm.results
+        genre != null -> pool.filter { m -> m.genres.any { it.equals(genre, true) } }
+        else -> vm.recs.take(32)
+    }
+    val title = when {
+        query.isNotBlank() -> "Resultados para “$query”"
+        genre != null -> genrePt(genre!!)
+        else -> "Recomendações da sua busca"
+    }
+    val firstKey = remember { FocusRequester() }
+    val blocked = vm.detail != null || vm.playing != null || vm.downloadsOpen || vm.showProfileSheet
+    if (BuildConfig.TV) {
+        LaunchedEffect(Unit, blocked) {
+            if (!blocked) {
+                delay(80)
+                runCatching { firstKey.requestFocus() }
+            }
+        }
+    }
+
+    Row(Modifier.fillMaxSize().padding(top = 78.dp)) {
+        Column(Modifier.width(260.dp).fillMaxHeight().padding(start = TV_SIDE.dp)) {
+            TvKeyboard(
+                onChar = { genre = null; vm.onQuery(vm.query + it) },
+                onDelete = { vm.onQuery(vm.query.dropLast(1)) },
+                first = firstKey,
+            )
+            LazyColumn(Modifier.padding(top = 10.dp), contentPadding = PaddingValues(bottom = 40.dp)) {
+                items(genres, key = { it }) { g ->
+                    var f by remember { mutableStateOf(false) }
+                    Text(
+                        genrePt(g),
+                        color = if (f) Color.Black else if (genre == g) Color.White else TvSoft,
+                        fontSize = 15.sp,
+                        fontWeight = if (genre == g) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { f = it.isFocused }
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (f) Color.White else Color.Transparent)
+                            .clickable { vm.onQuery(""); genre = if (genre == g) null else g }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                    )
+                }
+            }
+        }
+        Column(Modifier.weight(1f).fillMaxHeight().padding(start = 24.dp, end = TV_SIDE.dp)) {
+            Text(title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 10.dp))
+            if (shown.isEmpty()) {
+                Text(
+                    if (vm.searching) "Buscando…" else if (query.isNotBlank()) "Nenhum resultado para essa busca." else "Nada para mostrar ainda.",
+                    color = TvSoft, fontSize = 15.sp,
+                )
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(4),
+                    contentPadding = PaddingValues(bottom = 40.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    gridItems(shown.distinctBy { it.id }, key = { it.id }) { m ->
+                        PosterCard(m, Modifier.fillMaxWidth()) { vm.openDetail(m) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvKeyboard(onChar: (String) -> Unit, onDelete: () -> Unit, first: FocusRequester) {
+    val keys = remember { ("abcdefghijklmnopqrstuvwxyz1234567890").map { it.toString() } }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TvKey("espaço", Modifier.weight(1f).focusRequester(first)) { onChar(" ") }
+            TvKey("⌫", Modifier.weight(1f)) { onDelete() }
+        }
+        keys.chunked(6).forEach { line ->
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                line.forEach { k -> TvKey(k, Modifier.weight(1f)) { onChar(k) } }
+                repeat(6 - line.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvKey(label: String, modifier: Modifier, onClick: () -> Unit) {
+    var f by remember { mutableStateOf(false) }
+    Box(
+        modifier
+            .height(34.dp)
+            .onFocusChanged { f = it.isFocused }
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (f) Color.White else Color(0xFF2A2A2D))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = if (f) Color.Black else Color.White, fontSize = if (label.length > 1) 12.sp else 15.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+// ---------------------------------------------------------------- Minha Netcine
+
+@Composable
+fun TvMyNetcine(vm: AppViewModel) {
+    val u = vm.user ?: return
+    val list = remember(u.list) { u.list.reversed() }
+    val cont = remember(u.history) { vm.continueList() }
+    val hist = remember(u.history) { vm.historyList().take(20) }
+    val liked = remember(u.ratedTitles, u.ratings) { u.ratedTitles.filter { (u.ratings[it.id] ?: 0) > 0 } }
+    val first = remember { FocusRequester() }
+    val blocked = vm.detail != null || vm.playing != null || vm.downloadsOpen || vm.showProfileSheet
+    if (BuildConfig.TV) {
+        LaunchedEffect(Unit, blocked) {
+            if (!blocked) {
+                delay(80)
+                runCatching { first.requestFocus() }
+            }
+        }
+    }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 78.dp, bottom = 48.dp)) {
+        item {
+            Row(
+                Modifier.padding(horizontal = TV_SIDE.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ProfileAvatar(u.name, 54.dp, corner = 0.2f)
+                Text(u.name, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(end = 14.dp))
+                TvButton("Preferências", "cog", false, focusRequester = first) { vm.openPage("prefs") }
+                TvButton("Downloads", "download", false) { vm.openPage("downloads") }
+                TvButton("Trocar perfil", "swap", false) { vm.signOut() }
+            }
+        }
+        if (list.isNotEmpty()) {
+            item(key = "mylist") {
+                Column {
+                    TvRowTitle("Minha lista")
+                    LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        items(list, key = { it.id }) { s ->
+                            val m = s.toMeta()
+                            if (s.id == list.first().id) PosterCard(m, Modifier.width(400.dp), fixedLandscape = true) { vm.openDetail(m) }
+                            else PosterCard(m, Modifier.width(150.dp)) { vm.openDetail(m) }
+                        }
+                    }
+                    val f = list.first()
+                    Text(
+                        buildList {
+                            add(if (f.type == "series") "Série" else "Filme")
+                            f.genres.take(3).forEach { add(genrePt(it)) }
+                        }.joinToString("  •  "),
+                        color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = TV_SIDE.dp, top = 10.dp),
+                    )
+                }
+            }
+        } else {
+            item {
+                Text(
+                    "Sua lista está vazia. Use “Minha lista” em qualquer título para guardá-lo aqui.",
+                    color = TvSoft, fontSize = 15.sp, modifier = Modifier.padding(horizontal = TV_SIDE.dp, vertical = 18.dp),
+                )
+            }
+        }
+        if (cont.isNotEmpty()) item(key = "cont") {
+            Column {
+                TvRowTitle("Continuar assistindo")
+                LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    items(cont, key = { it.key }) { e -> TvContinueCard(e, vm) }
+                }
+            }
+        }
+        if (liked.isNotEmpty()) item(key = "liked") {
+            Column {
+                TvRowTitle("Títulos que você curtiu")
+                TvPosterRow(liked.map { it.toMeta() }, vm)
+            }
+        }
+        if (hist.isNotEmpty()) item(key = "hist") {
+            Column {
+                TvRowTitle("Assistidos recentemente")
+                LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    items(hist, key = { it.key }) { e ->
+                        val m = e.toMeta()
+                        PosterCard(m, Modifier.width(230.dp), fixedLandscape = true) { vm.openDetail(m) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Preferências
+
+private class PrefItem(val icon: String, val title: String, val sub: String, val action: () -> Unit)
+
+@Composable
+fun TvPreferences(vm: AppViewModel) {
+    var editProfile by remember { mutableStateOf(false) }
+    val name = vm.user?.name ?: return
+    val items = remember(vm.addons.size, vm.profiles.size) {
+        listOf(
+            PrefItem("lang", "Idiomas e legendas", "Áudio, legendas e aparência das legendas") { editProfile = true },
+            PrefItem("cog", "Configurações de reprodução", "Reprodução, downloads, notificações e atualizações") { vm.openPage("settings") },
+            PrefItem("puzzle", "Add-ons", "${(vm.addons.size - 1).coerceAtLeast(0)} instalado(s), além do acervo livre") { vm.openPage("addons") },
+            PrefItem("download", "Downloads", "Títulos baixados neste aparelho") { vm.openPage("downloads") },
+            PrefItem("clock", "Histórico", "Tudo o que você já assistiu") { vm.openPage("hist") },
+            PrefItem("user", "Conta", "Dados do perfil e do aplicativo") { vm.openPage("conta") },
+            PrefItem("help", "Ajuda", "Dúvidas frequentes") { vm.openPage("ajuda") },
+            PrefItem("swap", "Trocar de perfil", "${vm.profiles.size} perfil(is) neste aparelho") { vm.signOut() },
+        )
+    }
+    val first = remember { FocusRequester() }
+    if (BuildConfig.TV) {
+        LaunchedEffect(editProfile) {
+            if (!editProfile) {
+                delay(80)
+                runCatching { first.requestFocus() }
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.fillMaxSize()
+                .then(if (BuildConfig.TV) Modifier.focusProperties { canFocus = !editProfile } else Modifier)
+                .padding(horizontal = 120.dp, vertical = 22.dp),
+        ) {
+            Text("Preferências", color = TvSoft, fontSize = 18.sp, modifier = Modifier.padding(bottom = 8.dp))
+            LazyColumn(
+                Modifier.clip(RoundedCornerShape(14.dp)).background(TvCard),
+                contentPadding = PaddingValues(vertical = 4.dp),
+            ) {
+                items(items.size) { i ->
+                    val p = items[i]
+                    var f by remember { mutableStateOf(false) }
+                    Row(
+                        Modifier
+                            .then(if (i == 0) Modifier.focusRequester(first) else Modifier)
+                            .fillMaxWidth()
+                            .onFocusChanged { f = it.isFocused }
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (f) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+                            .border(if (f) 2.dp else 0.dp, if (f) Color.White else Color.Transparent, RoundedCornerShape(10.dp))
+                            .clickable(onClick = p.action)
+                            .padding(horizontal = 18.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.width(44.dp)) { LIcon(p.icon, Color.White, 24.dp, stroke = 1.8f) }
+                        Column(Modifier.weight(1f)) {
+                            Text(p.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(p.sub, color = TvSoft, fontSize = 11.5.sp, modifier = Modifier.padding(top = 1.dp))
+                        }
+                        LIcon("chev", TvSoft, 20.dp, stroke = 2f)
+                    }
+                    if (i < items.size - 1) Box(Modifier.fillMaxWidth().padding(horizontal = 26.dp).height(1.dp).background(Color.White.copy(alpha = 0.08f)))
+                }
+            }
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = editProfile,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(180)),
+        ) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                EditProfileScreen(vm, name, onBack = { editProfile = false })
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Detalhes
+
+@Composable
+fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
+    val m = d.meta ?: d.seed
+    val isSeries = m.type == "series"
+    val u = vm.user
+    val t = remember(m, u) { vm.target(m) }
+    val seasons = remember(m) { vm.seasonsOf(m) }
+    val season = if (d.season >= 0) d.season else (t.video?.season ?: seasons.firstOrNull() ?: 1)
+    val eps = remember(m, season) { vm.sortedVideos(m).filter { it.season == season } }
+    val inList = vm.inList(m.id)
+    val rating = vm.ratingOf(m.id)
+    val pool = remember(vm.homeRows) { vm.homeRows.flatMap { it.items }.distinctBy { it.id } }
+    val similar = remember(m.id, pool) { Recs.similar(m, pool, 12) }
+    var sound by remember(m.id) { mutableStateOf(false) }
+    var trailerPaused by remember(m.id) { mutableStateOf(false) }
+    val wakeRev = remember(m.id) { TrailerSound.rev }
+    LaunchedEffect(TrailerSound.rev) { if (TrailerSound.rev != wakeRev) sound = true }
+    val play = remember { FocusRequester() }
+
+    LaunchedEffect(m.id) {
+        // Lista completa em paralelo; o clipe do topo chega pelo caminho rápido.
+        vm.requestTrailers(m)
+        vm.loadTrailer(m)
+    }
+    if (BuildConfig.TV) {
+        val blocked = vm.playing != null
+        LaunchedEffect(m.id, blocked) {
+            if (!blocked) {
+                delay(80)
+                runCatching { play.requestFocus() }
+            }
+        }
+    }
+    val activeClip = vm.trailerClip(m)
+    LaunchedEffect(activeClip?.id) { trailerPaused = false }
+    val trailerOn = activeClip != null && vm.playing == null && ProfilePrefs.autoPreview(vm.user?.name)
+    LaunchedEffect(trailerOn, m.id) { if (trailerOn) vm.trailerSeen(m) }
+
+    fun playMain() {
+        if (isSeries && m.videos.isEmpty()) vm.quickPlay(m) else vm.playVideo(m, t.video)
+    }
+
+    Box(Modifier.fillMaxSize().background(Color(0xFF141414))) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 48.dp)) {
+            item {
+                Box(Modifier.fillMaxWidth().height(400.dp).background(Color.Black).clipToBounds()) {
+                    Cover(
+                        m.background ?: m.poster, m.name, Modifier.fillMaxSize(),
+                        fallbackUrl = Artwork.poster(m.poster), id = m.id, kind = "background",
+                        fit = Artwork.isChannel(m) || m.background.isNullOrBlank(),
+                        plainDark = Artwork.isChannel(m),
+                    )
+                    if (trailerOn && activeClip != null) {
+                        TrailerPlayer(
+                            clip = activeClip, sound = sound,
+                            modifier = Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f / 9f),
+                            playing = !trailerPaused,
+                            onFailed = { vm.trailerFailed(m, activeClip) },
+                        )
+                        // Toque no trailer pausa/continua só o trailer; não rouba o foco do controle.
+                        Box(
+                            Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f / 9f)
+                                .pointerInput(activeClip.id) {
+                                    detectTapGestures { trailerPaused = !trailerPaused }
+                                },
+                        )
+                        if (trailerPaused) {
+                            Box(
+                                Modifier.align(Alignment.Center).size(54.dp).clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.5f)),
+                                contentAlignment = Alignment.Center,
+                            ) { LIcon("play", Color.White, 30.dp) }
+                        }
+                    }
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color(0xFF141414))))
+                    Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.6f), 0.6f to Color.Transparent)))
+                    Column(
+                        Modifier.align(Alignment.BottomStart).padding(start = TV_SIDE.dp, bottom = 22.dp).fillMaxWidth(0.6f),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        var logoOk by remember(m.id) { mutableStateOf(!m.logo.isNullOrBlank()) }
+                        if (logoOk) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(LocalContext.current).data(Artwork.logo(m.logo)).crossfade(300).build(),
+                                contentDescription = m.name,
+                                contentScale = ContentScale.Fit,
+                                alignment = Alignment.CenterStart,
+                                onError = { logoOk = false },
+                                modifier = Modifier.width(320.dp).height(84.dp),
+                            )
+                        } else {
+                            Text(m.name, color = Color.White, fontSize = 36.sp, lineHeight = 40.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TvButton(if (t.resume) "Continuar" else "Assistir", "play", true, focusRequester = play) { playMain() }
+                            TvCircleButton(if (inList) "check" else "plus") { vm.toggleList(m) }
+                            TvCircleButton("thumb", active = rating > 0) { vm.rate(m, 1) }
+                            TvCircleButton("thumb", active = rating == -1, rotate = 180f) { vm.rate(m, -1) }
+                            TvCircleButton("download") { vm.download(m, t.video) }
+                            if (trailerOn) TvCircleButton(if (sound) "volume" else "mute") { sound = !sound }
+                        }
+                    }
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = TV_SIDE.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
+                    Column(Modifier.weight(1.6f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            (m.releaseInfo?.take(4))?.takeIf { it.isNotBlank() }?.let { Text(it, color = Color.White, fontSize = 14.sp) }
+                            m.ageRating?.takeIf { it.isNotBlank() }?.let {
+                                Text(
+                                    it, color = Color.White, fontSize = 12.sp,
+                                    modifier = Modifier.border(1.dp, Color(0xFF8A8A8F), RoundedCornerShape(3.dp)).padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                            if (isSeries && seasons.isNotEmpty()) {
+                                val numbered = seasons.filter { it > 0 }
+                                val n = numbered.maxOrNull()?.coerceAtLeast(numbered.size) ?: seasons.size
+                                Text(if (n == 1) "1 temporada" else "$n temporadas", color = Color.White, fontSize = 14.sp)
+                            }
+                            if (!isSeries) runtimeShort(m.runtime)?.let { Text(it, color = Color.White, fontSize = 14.sp) }
+                        }
+                        val synopsis = vm.pt(Synopsis.short(m.description, 320))?.takeIf { it.isNotBlank() } ?: Synopsis.fallbackTitle(m)
+                        Text(synopsis, color = Color.White, fontSize = 15.sp, lineHeight = 22.sp, maxLines = 5, overflow = TextOverflow.Ellipsis)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (m.cast.isNotEmpty()) TvLabeled("Elenco", m.cast.take(4).joinToString(", ") + if (m.cast.size > 4) ", mais" else "")
+                        m.director?.takeIf { it.isNotBlank() }?.let { TvLabeled(if (isSeries) "Criação" else "Direção", it) }
+                        if (m.genres.isNotEmpty()) TvLabeled("Gêneros", m.genres.joinToString(", ") { genrePt(it) })
+                    }
+                }
+            }
+            if (isSeries && eps.isNotEmpty()) {
+                item {
+                    Column(Modifier.padding(top = 22.dp)) {
+                        Text("Episódios", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = TV_SIDE.dp))
+                        if (seasons.size > 1) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = TV_SIDE.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(seasons, key = { it }) { s ->
+                                    TvSeasonChip(vm.seasonLabel(m, s), s == season) { d.season = s }
+                                }
+                            }
+                        }
+                    }
+                }
+                items(eps.size, key = { i -> "${i}_${eps[i].id}" }) { i -> TvEpisodeRow(vm, m, eps[i], i + 1) }
+            }
+            if (similar.isNotEmpty()) {
+                item {
+                    Column(Modifier.padding(top = 20.dp)) {
+                        TvRowTitle("Títulos semelhantes")
+                        TvPosterRow(similar, vm)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvLabeled(label: String, value: String) {
+    Text(
+        androidx.compose.ui.text.buildAnnotatedString {
+            withStyle(androidx.compose.ui.text.SpanStyle(color = Color(0xFF8A8A8F))) { append("$label: ") }
+            append(value)
+        },
+        color = Color.White, fontSize = 13.sp, lineHeight = 19.sp,
+    )
+}
+
+@Composable
+private fun TvSeasonChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    var f by remember { mutableStateOf(false) }
+    Text(
+        label,
+        color = if (f) Color.Black else Color.White,
+        fontSize = 14.sp,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        modifier = Modifier
+            .onFocusChanged { f = it.isFocused }
+            .clip(RoundedCornerShape(50))
+            .background(if (f) Color.White else if (selected) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    )
+}
+
+@Composable
+private fun TvEpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
+    val e = vm.entryFor(v.id)
+    val frac = when {
+        e == null -> 0f
+        e.done -> 1f
+        e.dur > 0 -> e.pos.toFloat() / e.dur
+        else -> 0f
+    }
+    var f by remember { mutableStateOf(false) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 28.dp)
+            .onFocusChanged { f = it.isFocused }
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (f) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+            .border(if (f) 2.dp else 0.dp, if (f) Color.White else Color.Transparent, RoundedCornerShape(10.dp))
+            .clickable { vm.playVideo(m, v) }
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "${if (v.episode > 0) v.episode else n}", color = Color.White, fontSize = 26.sp,
+                textAlign = TextAlign.Center, modifier = Modifier.width(48.dp),
+            )
+            Box(Modifier.width(190.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(5.dp))) {
+                Cover(v.thumbnail ?: m.background, v.title, Modifier.fillMaxSize(), fallbackUrl = Artwork.poster(m.poster), id = v.id, kind = "background")
+                if (f) Box(Modifier.align(Alignment.Center)) { PlayCircle(34.dp) }
+                if (frac > 0f) ProgressLine(frac, Modifier.align(Alignment.BottomCenter))
+            }
+            Column(Modifier.weight(1f).padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        vm.pt(v.title) ?: v.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    )
+                    runtimeShort(v.runtime)?.let { Text(it, color = Color.White, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp)) }
+                }
+                val overview = vm.pt(Synopsis.short(v.overview, 190))?.takeIf { it.isNotBlank() } ?: Synopsis.fallbackEpisode(m, v.season, v.episode)
+                Text(overview, color = TvSoft, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+    Box(Modifier.fillMaxWidth().padding(horizontal = 48.dp).height(1.dp).background(Color.White.copy(alpha = 0.08f)))
+}

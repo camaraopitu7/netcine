@@ -1,0 +1,591 @@
+package com.lumen.app
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+
+// Teto por add-on na busca de fontes. O player abre no primeiro que responder;
+// quem passar disso fica de fora para não segurar o "Assistir".
+const val STREAM_ADDON_TIMEOUT_MS = 3_800L
+
+const val CINEMETA = "https://v3-cinemeta.strem.io/manifest.json"
+const val OPENSUBTITLES = "https://opensubtitles-v3.strem.io/manifest.json"
+
+// Add-ons de link direto que funcionam sem configuração. Garantem que o
+// "Assistir" toque de verdade logo na primeira instalação.
+const val FENIXFLIX = "https://fenixflix.fenixhub.online/manifest.json"
+const val KINGCINE = "https://king-cine.onrender.com/manifest.json"
+const val BXSTREAMS = "https://bxteam.cloud/manifest.json"
+
+// Add-ons da lista "Top 10 Stremio Addons" (menos a USA TV, que é de canais
+// dos Estados Unidos). Todos os manifests abaixo respondem 200 e foram testados.
+const val TORRENTIO = "https://torrentio.strem.fun/manifest.json"
+const val COMET = "https://comet.elfhosted.com/manifest.json"
+const val MEDIAFUSION = "https://mediafusion.elfhosted.com/manifest.json"
+const val TRAKT_TV = "https://2ecbbd610840-trakt.baby-beamup.club/manifest.json"
+const val STREAMING_CATALOGS = "https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/manifest.json"
+const val BRAZUCA = "https://94c8cb9f702d-brazuca-torrents.baby-beamup.club/manifest.json"
+// A Cyberflix foi descontinuada (a instância pública saiu do ar). A AIOMetadata
+// é da mesma equipe e cobre os mesmos catálogos; o add-on do TMDB entra junto
+// porque já funciona sem configuração e traz catálogos de verdade.
+const val AIOMETADATA = "https://aiometadata.elfhosted.com/manifest.json"
+const val TMDB = "https://94c8cb9f702d-tmdb-addon.baby-beamup.club/manifest.json"
+
+private val DEFAULT_ADDONS = listOf(
+    CINEMETA,
+    OPENSUBTITLES,
+    FENIXFLIX,
+    KINGCINE,
+    BXSTREAMS,
+    TORRENTIO,
+    COMET,
+    MEDIAFUSION,
+    AIOMETADATA,
+    TMDB,
+    TRAKT_TV,
+    STREAMING_CATALOGS,
+    BRAZUCA,
+)
+
+data class CatalogRef(val addon: Addon, val catalog: CatalogDef)
+
+class Repository(private val context: Context) {
+    private val prefs = context.getSharedPreferences("lumen", Context.MODE_PRIVATE)
+
+    init {
+        // Quem já usava a versão anterior ganha os add-ons padrão uma vez, para
+        // o "Assistir" e os catálogos funcionarem sem instalação manual.
+        if (!prefs.getBoolean("stream_defaults_071", false)) {
+            val urls = installedUrls()
+            val missing = DEFAULT_ADDONS.filter { it !in urls }
+            if (missing.isNotEmpty()) save(urls + missing)
+            prefs.edit().putBoolean("stream_defaults_071", true).apply()
+        }
+    }
+
+    // Muitos add-ons ao mesmo tempo podem derrubar a rede do celular. Seis por vez
+    // é suficiente para responder rápido sem parecer que o app travou.
+    private val gate = Semaphore(8)
+
+    // As fontes têm fila própria: não ficam atrás dos catálogos da tela inicial.
+    private val streamGate = Semaphore(10)
+
+    // O tempo começa a contar depois da vez na fila: um add-on que esperou a vez
+    // ainda ganha os seus segundos, e o limite vale para a chamada de verdade.
+    private suspend fun <T> limited(ms: Long, block: suspend () -> T): T? =
+        gate.withPermit { withTimeoutOrNull(ms) { block() } }
+
+    private suspend fun <T> limitedStream(ms: Long, block: suspend () -> T): T? =
+        streamGate.withPermit { withTimeoutOrNull(ms) { block() } }
+
+    // ------------------------------------------------------------ add-ons instalados
+
+    private fun installedUrls(): List<String> {
+        val raw = prefs.getString("addons", null) ?: return DEFAULT_ADDONS
+        return try { JSONArray(raw).strList() } catch (e: Exception) { DEFAULT_ADDONS }
+    }
+
+    private fun save(urls: List<String>) {
+        prefs.edit().putString("addons", JSONArray(urls).toString()).apply()
+    }
+
+    // O manifest fica guardado no aparelho. Se a internet falhar na abertura do app,
+    // o add-on continua instalado com os recursos que já conhecemos.
+    private fun cacheKey(url: String) = "m::$url"
+
+    private fun cacheManifest(url: String, raw: String) {
+        prefs.edit().putString(cacheKey(url), raw).apply()
+    }
+
+    private fun cachedAddon(url: String): Addon? {
+        val raw = prefs.getString(cacheKey(url), null) ?: return null
+        return runCatching { AddonApi.parseManifest(url, raw) }.getOrNull()
+    }
+
+    /** Add-on que não respondeu e não tem cache: aparece na lista para poder tentar de novo. */
+    private fun offlineAddon(url: String): Addon {
+        val host = runCatching { java.net.URI(url).host }.getOrNull() ?: url
+        return Addon(
+            transportUrl = url,
+            baseUrl = AddonApi.baseUrlOf(url),
+            id = url,
+            name = host,
+            description = "Não consegui carregar este add-on agora. O servidor dele pode estar fora do ar — toque em “Tentar de novo”.",
+            version = "",
+            logo = null,
+            types = emptyList(),
+            catalogs = emptyList(),
+            resources = emptyList(),
+            idPrefixes = null,
+            loadError = "Sem resposta do add-on",
+        )
+    }
+
+    /** Add-ons já conhecidos no aparelho, sem esperar a internet: a tela abre preenchida na hora. */
+    fun cachedAddons(): List<Addon> =
+        (listOf(ArchiveSource.addon) + installedUrls().mapNotNull { cachedAddon(it) }).distinctBy { it.transportUrl }
+
+    /** Embutido + instalados. Add-on que não responde usa o último manifest guardado. */
+    suspend fun loadAddons(): List<Addon> = coroutineScope {
+        val remote = installedUrls()
+            .map { url ->
+                async {
+                    val fetched = runCatching {
+                        limited(8_000) { AddonApi.fetchManifestWithRaw(url) }
+                    }.getOrNull()
+                    if (fetched != null) {
+                        cacheManifest(fetched.first.transportUrl, fetched.second)
+                        fetched.first
+                    } else {
+                        cachedAddon(url) ?: offlineAddon(url)
+                    }
+                }
+            }
+            .awaitAll()
+        (listOf(ArchiveSource.addon) + remote).distinctBy { it.transportUrl }
+    }
+
+    suspend fun install(rawUrl: String): Addon {
+        val (addon, raw) = AddonApi.fetchManifestWithRaw(rawUrl)
+        val urls = installedUrls()
+        if (addon.transportUrl !in urls) save(urls + addon.transportUrl)
+        cacheManifest(addon.transportUrl, raw)
+        return addon
+    }
+
+    fun remove(transportUrl: String) {
+        save(installedUrls().filter { it != transportUrl })
+        prefs.edit().remove(cacheKey(transportUrl)).apply()
+    }
+
+    /**
+     * Catálogo completo: a lista oficial do Stremio mais a lista comunitária
+     * embutida no app. Nada é filtrado: todo add-on aparece e pode ser instalado.
+     */
+    suspend fun directory(): List<DirEntry> {
+        val official = runCatching {
+            limited(20_000) { AddonApi.directory() }
+        }.getOrNull().orEmpty()
+        return (official + bundledDirectory()).distinctBy { it.url }
+    }
+
+    /** Lê a lista comunitária que vem dentro do APK, para funcionar mesmo sem internet. */
+    private fun bundledDirectory(): List<DirEntry> = runCatching {
+        val raw = context.assets.open("addons_extra.json").bufferedReader().use { it.readText() }
+        val arr = JSONArray(raw)
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val url = o.str("url") ?: return@mapNotNull null
+            DirEntry(
+                name = o.str("name") ?: url,
+                description = o.str("description") ?: "",
+                logo = o.str("logo"),
+                url = url,
+                types = o.optJSONArray("types")?.strList() ?: emptyList(),
+                resources = o.optJSONArray("resources")?.strList() ?: emptyList(),
+                configurable = o.optBoolean("configurable", false),
+                configRequired = o.optBoolean("configRequired", false),
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    // ------------------------------------------------------------ progresso do player
+
+    fun progress(key: String): Long = prefs.getLong("p_$key", 0L)
+
+    /** Guarda onde o usuário parou. Início (menos de 15 s) e fim (95%) não contam. */
+    fun saveProgress(key: String, pos: Long, dur: Long) {
+        if (key.isBlank() || dur <= 0L) return
+        val e = prefs.edit()
+        if (pos < 15_000L || pos > dur * 0.95) e.remove("p_$key") else e.putLong("p_$key", pos)
+        e.apply()
+    }
+
+    /** Preferência: ligar a audiodescrição automaticamente quando a fonte tiver. */
+    var adPreferred: Boolean
+        get() = prefs.getBoolean("ad_preferred", false)
+        set(value) { prefs.edit().putBoolean("ad_preferred", value).apply() }
+
+    /**
+     * Add-ons que podem responder por este recurso. Primeiro os que declaram
+     * compatibilidade exata; depois os que têm o recurso para o tipo, mas cujos
+     * prefixos de id estão desatualizados (acontece em muitos add-ons da comunidade).
+     */
+    private fun pick(addons: List<Addon>, resource: String, type: String, id: String): List<Addon> {
+        val strict = addons.filter { it.supports(resource, type, id) }
+        val loose = addons.filter { !it.builtin && it.hasResource(resource) && it.supportsType(resource, type) }
+        return (strict + loose).distinctBy { it.transportUrl }
+    }
+
+    suspend fun subtitles(addons: List<Addon>, type: String, id: String): List<SubtitleItem> = coroutineScope {
+        val asked = pick(addons, "subtitles", type, id)
+        val lists = asked.map { a ->
+            async {
+                limited(15_000) {
+                    runCatching { AddonApi.subtitles(a, type, id) }.getOrDefault(emptyList())
+                } ?: emptyList()
+            }
+        }.awaitAll()
+        lists.flatten()
+            .distinctBy { it.url }
+            .sortedBy {
+                if (it.lang.startsWith("por", true) || it.lang.startsWith("pt", true) || it.lang.startsWith("pob", true)) 0 else 1
+            }
+            .take(20)
+    }
+
+    // ------------------------------------------------------------ catálogos
+
+    fun homeCatalogs(addons: List<Addon>): List<CatalogRef> =
+        addons.filter { !it.builtin }.flatMap { a ->
+            // Até três fileiras por add-on: mais títulos para explorar no Início
+            // sem que um único add-on ocupe todas as fileiras.
+            a.catalogs.filter { it.requiredExtras.isEmpty() }.take(3).map { CatalogRef(a, it) }
+        }.take(26)
+
+    suspend fun fetchCatalog(ref: CatalogRef, search: String? = null, skip: Int = 0): List<Meta> {
+        val items = limited(10_000) {
+            if (ref.addon.builtin) {
+                ArchiveSource.catalog(ref.catalog.id, search, skip)
+            } else {
+                AddonApi.catalog(ref.addon, ref.catalog, search, skip)
+            }
+        }
+        // Gravar o catálogo em arquivo (JSON de até 120 títulos) não pode rodar na tela principal.
+        if (!items.isNullOrEmpty() && search == null && skip == 0) {
+            withContext(Dispatchers.IO) { saveCatalog(ref, items) }
+        }
+        return items.orEmpty()
+    }
+
+    // ---- catálogos guardados no aparelho (abertura instantânea e capas já em cache)
+
+    private fun catalogFile(ref: CatalogRef): java.io.File {
+        val key = "${ref.addon.transportUrl}|${ref.catalog.type}|${ref.catalog.id}"
+        return java.io.File(context.filesDir, "cat_" + Integer.toHexString(key.hashCode()) + ".json")
+    }
+
+    private fun metaToJson(m: Meta): JSONObject = JSONObject().apply {
+        put("id", m.id)
+        put("type", m.type)
+        put("name", m.name)
+        put("poster", m.poster ?: JSONObject.NULL)
+        put("background", m.background ?: JSONObject.NULL)
+        put("logo", m.logo ?: JSONObject.NULL)
+        put("description", m.description ?: JSONObject.NULL)
+        put("releaseInfo", m.releaseInfo ?: JSONObject.NULL)
+        put("rating", m.rating ?: JSONObject.NULL)
+        put("runtime", m.runtime ?: JSONObject.NULL)
+        put("genres", JSONArray(m.genres))
+        put("cast", JSONArray(m.cast))
+        put("director", m.director ?: JSONObject.NULL)
+        put("ageRating", m.ageRating ?: JSONObject.NULL)
+        put("posterShape", m.posterShape ?: JSONObject.NULL)
+    }
+
+    /** Lê da memória do aparelho a última lista de um catálogo da tela inicial. */
+    private fun cachedCatalog(ref: CatalogRef): List<Meta> = runCatching {
+        val f = catalogFile(ref)
+        if (!f.exists() || f.length() > 5_000_000L) return emptyList()
+        val arr = JSONArray(f.readText())
+        val out = ArrayList<Meta>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            AddonApi.parseMeta(o, ref.catalog.type)?.let { out += it }
+        }
+        out
+    }.getOrDefault(emptyList())
+
+    private fun saveCatalog(ref: CatalogRef, list: List<Meta>) {
+        runCatching {
+            if (list.isEmpty()) return
+            val arr = JSONArray()
+            list.take(120).forEach { arr.put(metaToJson(it)) }
+            catalogFile(ref).writeText(arr.toString())
+        }
+    }
+
+    /** Linhas da tela inicial já guardadas, para aparecerem antes da internet responder. */
+    suspend fun cachedHomeRows(addons: List<Addon>): List<HomeRow> = withContext(Dispatchers.IO) {
+        homeCatalogs(addons).mapNotNull { ref ->
+            val items = cachedCatalog(ref)
+            if (items.isEmpty()) null else HomeRow(rowTitle(ref), items)
+        }
+    }
+
+    fun rowTitle(ref: CatalogRef): String =
+        if (ref.addon.builtin) ref.catalog.name else "${ref.catalog.name} · ${typeLabel(ref.catalog.type)}"
+
+    // A busca tem fila própria: não espera a tela inicial terminar de carregar os catálogos.
+    private val searchGate = Semaphore(16)
+
+    /**
+     * Catálogos que aceitam busca por texto. Filmes e séries vêm primeiro; dos
+     * canais de TV fica só o catálogo principal de cada add-on (os demais repetem
+     * os mesmos canais e só atrasavam a busca).
+     */
+    private fun searchRefs(addons: List<Addon>): List<CatalogRef> {
+        val all = addons.filter { !it.builtin }.flatMap { a ->
+            a.catalogs
+                .filter { it.searchable && it.requiredExtras.all { r -> r == "search" || r == "skip" } }
+                .map { CatalogRef(a, it) }
+        }
+        val (tv, main) = all.partition { it.catalog.type == "tv" }
+        val keptTv = tv.groupBy { it.addon.transportUrl }.flatMap { (_, list) ->
+            listOfNotNull(list.firstOrNull { it.catalog.id == "kingcine-tv" } ?: list.firstOrNull())
+        }
+        return main + keptTv
+    }
+
+    private suspend fun searchCatalog(ref: CatalogRef, text: String): List<Meta> =
+        withTimeoutOrNull(9_000) {
+            searchGate.withPermit {
+                if (ref.addon.builtin) ArchiveSource.catalog(ref.catalog.id, text, 0)
+                else AddonApi.catalog(ref.addon, ref.catalog, text, 0)
+            }
+        } ?: emptyList()
+
+    /** Resultados em etapas: cada add-on que responde já faz a lista crescer, sem esperar o mais lento. */
+    fun searchStream(addons: List<Addon>, query: String): Flow<List<Meta>> = channelFlow {
+        val refs = searchRefs(addons)
+        val acc = ArrayList<Meta>()
+        val lock = Mutex()
+        refs.map { ref ->
+            launch {
+                val got = runCatching { searchCatalog(ref, query) }.getOrDefault(emptyList())
+                if (got.isNotEmpty()) lock.withLock {
+                    acc += got
+                    send(acc.distinctBy { it.id })
+                }
+            }
+        }.joinAll()
+    }
+
+    suspend fun search(addons: List<Addon>, query: String): List<Meta> = coroutineScope {
+        val refs = searchRefs(addons)
+        val lists = refs
+            .map { ref -> async { runCatching { fetchCatalog(ref, query) }.getOrDefault(emptyList()) } }
+            .awaitAll()
+        dedupe(lists.flatten())
+    }
+
+    /** Remove repetidos (mesmo id vindo de add-ons diferentes) usando o núcleo em Rust. */
+    private fun dedupe(list: List<Meta>): List<Meta> {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("id", it.id)) }
+        val kept = JSONArray(NativeCore.dedupeMetas(arr.toString()))
+        val firstById = list.asReversed().associateBy { it.id } // o último do inverso é o primeiro original
+        return (0 until kept.length()).mapNotNull { i -> firstById[kept.optJSONObject(i)?.optString("id")] }
+    }
+
+    // ------------------------------------------------------------ detalhes e fontes
+
+    /** Add-ons de metadados em português (TMDB) têm prioridade sobre os que só trazem inglês. */
+    private fun metaOrder(a: Addon): Int =
+        if ((a.id + a.name).contains("tmdb", ignoreCase = true) || (a.id + a.name).contains("movie database", ignoreCase = true)) 0 else 1
+
+    suspend fun meta(addons: List<Addon>, type: String, id: String): Meta? = coroutineScope {
+        val candidates = pick(addons, "meta", type, id).sortedBy { metaOrder(it) }
+        // Consulta todos ao mesmo tempo: o detalhe abre no ritmo do mais rápido, não
+        // na soma dos tempos de cada add-on.
+        val results = candidates
+            .map { a ->
+                async {
+                    a to limited(4_000) {
+                        runCatching {
+                            if (a.builtin) ArchiveSource.meta(id) else AddonApi.meta(a, type, id)
+                        }.getOrNull()
+                    }
+                }
+            }
+            .awaitAll()
+        val found = results.mapNotNull { it.second }
+        if (found.isEmpty()) return@coroutineScope null
+        // Em séries, um add-on pode ter a capa mas não os episódios. O primeiro com
+        // vídeos (ou com metadados de filme) é a base; os outros completam o que faltar.
+        val base = found.firstOrNull { it.videos.isNotEmpty() || type != "series" } ?: found.first()
+        val other = found.filter { it !== base }
+        var merged = base.copy(
+            poster = base.poster ?: other.firstNotNullOfOrNull { it.poster },
+            background = base.background ?: other.firstNotNullOfOrNull { it.background },
+            logo = base.logo ?: other.firstNotNullOfOrNull { it.logo },
+            description = bestDescription(listOf(base.description) + other.map { it.description }),
+            releaseInfo = base.releaseInfo ?: other.firstNotNullOfOrNull { it.releaseInfo },
+            rating = base.rating ?: other.firstNotNullOfOrNull { it.rating },
+            runtime = base.runtime ?: other.firstNotNullOfOrNull { it.runtime },
+            genres = base.genres.ifEmpty { other.firstNotNullOfOrNull { it.genres.takeIf { g -> g.isNotEmpty() } } ?: emptyList() },
+            cast = base.cast.ifEmpty { other.firstNotNullOfOrNull { it.cast.takeIf { c -> c.isNotEmpty() } } ?: emptyList() },
+            director = base.director ?: other.firstNotNullOfOrNull { it.director },
+            ageRating = base.ageRating ?: other.firstNotNullOfOrNull { it.ageRating },
+            posterShape = base.posterShape ?: other.firstNotNullOfOrNull { it.posterShape },
+        )
+        if (other.any { it.videos.isNotEmpty() }) {
+            // Une os episódios de todas as fontes: completa sinopse e miniatura sem
+            // perder temporadas que só uma delas mandou.
+            merged = merged.copy(videos = mergeVideoLists(merged.videos, other.flatMap { it.videos }))
+        }
+        merged
+    }
+
+    /**
+     * Completa metadados de um título abrindo outra fonte pelo nome. Serve quando o
+     * add-on escolhido devolve o título sem sinopse ou com episódios sem resumo.
+     */
+    suspend fun fallbackMeta(addons: List<Addon>, type: String, id: String, name: String): Meta? {
+        val n = SearchRank.norm(name)
+        if (n.isEmpty()) return null
+        val found = runCatching { search(addons, name) }.getOrDefault(emptyList())
+        val cands = found
+            .filter { it.id != id && it.type == type && !ContentFilter.isGame(it.id, it.name) }
+            .filter {
+                val m = SearchRank.norm(it.name)
+                m == n || m.startsWith(n) || n.startsWith(m)
+            }
+            .sortedByDescending { SearchRank.score(it, name) }
+            .distinctBy { it.id }
+            .take(2)
+        var best: Meta? = null
+        for (c in cands) {
+            val full = runCatching { meta(addons, type, c.id) }.getOrNull() ?: continue
+            best = if (best == null) full else mergeSameTitle(best, full)
+        }
+        return best
+    }
+
+    private fun mergeSameTitle(a: Meta, b: Meta): Meta {
+        val rich = if (metaWeight(a) >= metaWeight(b)) a else b
+        val poor = if (rich === a) b else a
+        return rich.copy(
+            poster = rich.poster ?: poor.poster,
+            background = rich.background ?: poor.background,
+            logo = rich.logo ?: poor.logo,
+            description = bestDescription(listOf(a.description, b.description)) ?: rich.description ?: poor.description,
+            releaseInfo = rich.releaseInfo ?: poor.releaseInfo,
+            rating = rich.rating ?: poor.rating,
+            runtime = rich.runtime ?: poor.runtime,
+            genres = (rich.genres + poor.genres).distinct(),
+            videos = mergeVideoLists(rich.videos, poor.videos),
+            cast = (rich.cast + poor.cast).distinct(),
+            director = rich.director ?: poor.director,
+            ageRating = rich.ageRating ?: poor.ageRating,
+            posterShape = rich.posterShape ?: poor.posterShape,
+        )
+    }
+
+    private fun metaWeight(m: Meta): Int =
+        (if (!m.description.isNullOrBlank()) 30 else 0) +
+            (if (m.videos.isNotEmpty()) 20 else 0) +
+            m.videos.count { !it.overview.isNullOrBlank() } * 2 +
+            m.genres.size * 3 +
+            (if (m.poster != null) 4 else 0) +
+            (if (m.background != null) 4 else 0)
+
+    /** Fontes encontradas e um resumo do que aconteceu, para explicar a falta de vídeo com clareza. */
+    class StreamsResult(
+        val items: List<StreamItem>,
+        val askedAddons: Int,
+        val torrents: Int,
+        val failedAddons: Int,
+        val others: Int = 0,
+        val final: Boolean = false,
+    )
+
+    /** Converte o que os add-ons mandaram na lista ordenada pelo núcleo. */
+    private fun rankStreams(raw: List<JSONObject>): List<StreamItem> {
+        val ranked = runCatching {
+            JSONArray(NativeCore.rankStreams(JSONArray(raw).toString()))
+        }.getOrDefault(JSONArray())
+        return (0 until ranked.length()).mapNotNull { i ->
+            val o = ranked.optJSONObject(i) ?: return@mapNotNull null
+            val headers = HashMap<String, String>()
+            o.optJSONObject("headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
+            StreamItem(
+                source = o.optString("addon"),
+                name = o.optString("name").trim(),
+                title = listOf(o.optString("title"), o.optString("description"))
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n"),
+                url = o.optString("url"),
+                quality = o.optString("quality"),
+                dubbed = o.optBoolean("dubbed"),
+                audioDescription = o.optBoolean("audioDescription"),
+                headers = headers,
+            )
+        }
+    }
+
+    /**
+     * Emite as fontes a cada add-on que responde, da mais rápida para a mais lenta,
+     * para o player começar no primeiro resultado bom sem esperar quem está lento.
+     * O último lote vem com final = true.
+     */
+    fun streamsFlow(addons: List<Addon>, type: String, id: String): Flow<StreamsResult> = channelFlow {
+        val asked = pick(addons, "stream", type, id)
+        if (asked.isEmpty()) {
+            send(StreamsResult(emptyList(), 0, 0, 0, final = true))
+            return@channelFlow
+        }
+        val lock = Any()
+        val raw = ArrayList<JSONObject>()
+        var torrents = 0
+        var others = 0
+        var failed = 0
+        var done = 0
+        coroutineScope {
+            asked.forEach { a ->
+                launch {
+                    val r = try {
+                        if (a.builtin) {
+                            runCatching {
+                                AddonApi.RawStreams(ArchiveSource.streams(id), 0, 0)
+                            }.getOrNull()
+                        } else {
+                            // Teto de 5 segundos por add-on: quem não respondeu até
+                            // aqui não pode segurar o "Assistir".
+                            limitedStream(STREAM_ADDON_TIMEOUT_MS) { AddonApi.streams(a, type, id) }
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Um add-on fora do ar não pode derrubar o app nem os outros add-ons.
+                        null
+                    }
+                    val snap = synchronized(lock) {
+                        if (r == null) {
+                            failed++
+                        } else {
+                            raw += r.items
+                            torrents += r.torrents
+                            others += r.others
+                        }
+                        done++
+                        StreamsResult(rankStreams(raw), asked.size, torrents, failed, others, done == asked.size)
+                    }
+                    send(snap)
+                }
+            }
+        }
+    }
+
+    /** Reúne todos os lotes (usado pelo download e pela lista de fontes). */
+    suspend fun streams(addons: List<Addon>, type: String, id: String): StreamsResult {
+        var last: StreamsResult? = null
+        streamsFlow(addons, type, id).collect { last = it }
+        return last ?: StreamsResult(emptyList(), 0, 0, 0, final = true)
+    }
+}

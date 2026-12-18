@@ -1,0 +1,703 @@
+package com.lumen.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.border
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.lumen.app.AppViewModel
+import com.lumen.app.Artwork
+import com.lumen.app.BuildConfig
+import com.lumen.app.DetailState
+import com.lumen.app.Meta
+import com.lumen.app.ProfilePrefs
+import com.lumen.app.Recs
+import com.lumen.app.Synopsis
+import com.lumen.app.TrailerClip
+import com.lumen.app.TrailerSound
+import com.lumen.app.Video
+import com.lumen.app.genrePt
+import com.lumen.app.runtimeShort
+
+private fun remaining(posMs: Long, durMs: Long): String {
+    val m = ((durMs - posMs) / 60000L).coerceAtLeast(1L)
+    return if (m >= 60) "${m / 60} h ${m % 60} min" else "$m min"
+}
+
+@Composable
+fun DetailScreen(vm: AppViewModel, d: DetailState) {
+    val m = d.meta ?: d.seed
+    val isSeries = m.type == "series"
+    // Estes cálculos varrem histórico e episódios: ficam guardados enquanto nada muda.
+    val uNow = vm.user
+    val t = remember(m, uNow) { vm.target(m) }
+    val seasons = remember(m) { vm.seasonsOf(m) }
+    val season = if (d.season >= 0) d.season else (t.video?.season ?: seasons.firstOrNull() ?: 1)
+    val pool = remember(vm.homeRows) { vm.homeRows.flatMap { it.items }.distinctBy { it.id } }
+    val similar = remember(m.id, pool) { Recs.similar(m, pool, 9) }
+    var coll by remember(m.id) { mutableStateOf<List<Meta>?>(null) }
+    LaunchedEffect(m.id) { if (coll == null) coll = vm.collectionOf(m) }
+    val hasCollection = coll?.isNotEmpty() == true
+    val tab = when {
+        !isSeries && d.tab == 0 -> 1
+        d.tab == 3 && !hasCollection -> 2
+        else -> d.tab
+    }
+    var rowTop by remember { mutableStateOf(0f) }
+    val inList = vm.inList(m.id)
+    var seasonOpen by remember { mutableStateOf(false) }
+    var rateOpen by remember { mutableStateOf(false) }
+    val rating = vm.ratingOf(m.id)
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var sound by remember(m.id) { mutableStateOf(false) }
+    var trailerPaused by remember(m.id) { mutableStateOf(false) }
+    val wakeRev = remember(m.id) { TrailerSound.rev }
+    LaunchedEffect(TrailerSound.rev) { if (TrailerSound.rev != wakeRev) sound = true }
+    var picked by remember(m.id) { mutableStateOf<String?>(null) }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(m.id) {
+        // Evita o teclado da busca continuar aberto por cima dos detalhes.
+        focus.clearFocus()
+        keyboard?.hide()
+        // O primeiro trailer chega pelo caminho rápido; a lista completa vem em paralelo.
+        launch { vm.loadTrailer(m) }
+        vm.requestTrailers(m)
+    }
+    val trailers = vm.trailersFor(m)
+    val activeClip = trailers.firstOrNull { it.id == picked } ?: trailers.firstOrNull()
+    LaunchedEffect(activeClip?.id) { trailerPaused = false }
+    val trailerOn = activeClip != null && vm.playing == null && ProfilePrefs.autoPreview(vm.user?.name)
+    LaunchedEffect(trailerOn, m.id) { if (trailerOn) vm.trailerSeen(m) }
+    // O trailer toca sozinho no topo; ao rolar para baixo ele fica fora da tela
+    // e pausa sozinho, e volta a tocar ao retornar ao topo — sem recarregar.
+    var headerPx by remember { mutableStateOf(1) }
+    // derivedStateOf: só recompõe quando o trailer realmente entra ou sai da tela,
+    // e não a cada pixel rolado (era isso que deixava a rolagem dos detalhes pesada).
+    val trailerVisible by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex == 0 &&
+                listState.firstVisibleItemScrollOffset < (headerPx * 0.7f).toInt()
+        }
+    }
+    val trailerPlaying = trailerOn && trailerVisible
+    val eps = remember(m, season) { vm.sortedVideos(m).filter { it.season == season } }
+    val seasonYear = eps.mapNotNull { it.released?.take(4)?.toIntOrNull() }.minOrNull()?.toString()
+        ?: m.releaseInfo?.take(4)
+
+    fun playMain() {
+        if (isSeries && m.videos.isEmpty()) vm.quickPlay(m) else vm.playVideo(m, t.video)
+    }
+
+    // Com a avaliação ou as temporadas abertas, a página de trás não pode rolar:
+    // era isso que fazia a tela "tremer" e piscar branco ao arrastar.
+    val overlayOpen = rateOpen || seasonOpen
+
+    Box(Modifier.fillMaxSize().background(Color.Black).clickable(enabled = false) {}) {
+        LazyColumn(
+            Modifier.fillMaxSize(), state = listState, userScrollEnabled = !overlayOpen,
+            contentPadding = PaddingValues(bottom = 40.dp),
+        ) {
+            item {
+                Box(
+                    Modifier.fillMaxWidth()
+                        .then(if (BuildConfig.TV) Modifier.height(430.dp) else Modifier.aspectRatio(16f / 10f))
+                        .background(Color.Black)
+                        .onGloballyPositioned { headerPx = it.size.height },
+                ) {
+                    Cover(
+                        m.background ?: m.poster, m.name, Modifier.fillMaxSize(),
+                        fallbackUrl = if (Artwork.isChannel(m)) Artwork.background(m.background) else Artwork.poster(m.poster),
+                        id = m.id, kind = "background",
+                        fit = Artwork.isChannel(m) || m.background.isNullOrBlank(),
+                        plainDark = Artwork.isChannel(m),
+                    )
+                    if (trailerOn && activeClip != null) {
+                        TrailerPlayer(
+                            clip = activeClip, sound = sound,
+                            modifier = if (BuildConfig.TV) Modifier.align(Alignment.Center).height(430.dp).aspectRatio(16f / 9f)
+                            else Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f / 9f),
+                            playing = trailerPlaying && !trailerPaused,
+                            onFailed = { vm.trailerFailed(m, activeClip) },
+                        )
+                    }
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.6f to Color.Transparent, 1f to Color.Black)))
+                    if (trailerOn) {
+                        // Tocar no trailer pausa/continua só o trailer — nunca abre o filme/episódio.
+                        Box(
+                            Modifier.align(Alignment.Center)
+                                .then(if (BuildConfig.TV) Modifier.height(430.dp).aspectRatio(16f / 9f)
+                                else Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                                .clickable { trailerPaused = !trailerPaused },
+                        )
+                        if (trailerPaused) {
+                            Box(
+                                Modifier.align(Alignment.Center).size(64.dp).clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.5f)),
+                                contentAlignment = Alignment.Center,
+                            ) { LIcon("play", Color.White, 34.dp) }
+                        }
+                        Box(
+                            Modifier.align(Alignment.BottomEnd).padding(12.dp).size(34.dp).clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f)).clickable { sound = !sound },
+                            contentAlignment = Alignment.Center,
+                        ) { LIcon(if (sound) "volume" else "mute", Color.White, 18.dp, stroke = 1.8f) }
+                    }
+                }
+            }
+            item {
+                Column(
+                    Modifier.padding(horizontal = if (BuildConfig.TV) 48.dp else 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        m.name,
+                        fontSize = if (BuildConfig.TV) 36.sp else 26.sp,
+                        lineHeight = if (BuildConfig.TV) 40.sp else 30.sp,
+                        fontWeight = FontWeight.Black,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        seasonYear?.let { Text(it, color = Muted, fontSize = 13.sp) }
+                        m.ageRating?.let {
+                            Text(
+                                it, color = Color(0xFFD4D4D8), fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.border(1.dp, Color(0xFF6E6E73), RoundedCornerShape(3.dp)).padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                        if (isSeries && seasons.isNotEmpty()) {
+                            // Conta temporadas de verdade: se o add-on mandou só algumas, usa a maior.
+                            val numbered = seasons.filter { it > 0 }
+                            val seasonCount = numbered.maxOrNull()?.coerceAtLeast(numbered.size) ?: seasons.size
+                            Text(if (seasonCount == 1) "1 temporada" else "$seasonCount temporadas", color = Muted, fontSize = 13.sp)
+                        }
+                        if (!isSeries) m.runtime?.let { Text(it, color = Muted, fontSize = 13.sp) }
+                    }
+                    BigButton(if (t.resume) "Continuar" else "Assistir", "play", true, Modifier.fillMaxWidth()) { playMain() }
+                    val dlLabel = if (isSeries && t.video != null) "Baixar T${t.video.season}:E${t.video.episode}" else "Baixar"
+                    BigButton(dlLabel, "download", false, Modifier.fillMaxWidth()) { vm.download(m, t.video) }
+
+                    if (isSeries && t.video != null && t.resume) {
+                        val e = t.entry
+                        val frac = if (e != null && e.dur > 0) e.pos.toFloat() / e.dur else 0f
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("T${t.video.season}:E${t.video.episode} \"${vm.pt(t.video.title)}\"", fontWeight = FontWeight.Bold)
+                            ProgressLine(if (t.isNext) 0f else frac)
+                            Text(
+                                if (t.isNext) "Próximo episódio" else if (e != null) "Tempo restante: ${remaining(e.pos, e.dur)}" else "",
+                                color = Muted, fontSize = 12.5.sp,
+                            )
+                        }
+                    } else if (!isSeries && t.resume && t.entry != null) {
+                        val e = t.entry!!
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProgressLine(if (e.dur > 0) e.pos.toFloat() / e.dur else 0f)
+                            Text("Tempo restante: ${remaining(e.pos, e.dur)}", color = Muted, fontSize = 12.5.sp)
+                        }
+                    }
+
+                    val synopsis = vm.pt(Synopsis.short(m.description, 210))
+                        ?.takeIf { it.isNotBlank() } ?: Synopsis.fallbackTitle(m)
+                    Text(
+                        synopsis, color = Color(0xFFD4D4D8), fontSize = 13.5.sp, lineHeight = 19.sp,
+                        maxLines = 4, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (m.cast.isNotEmpty()) {
+                        Text("Elenco: " + m.cast.take(6).joinToString(", "), color = Muted, fontSize = 12.5.sp, lineHeight = 18.sp)
+                    }
+                    m.director?.takeIf { it.isNotBlank() }?.let {
+                        Text((if (isSeries) "Criação: " else "Direção: ") + it, color = Muted, fontSize = 12.5.sp)
+                    }
+                    if (m.genres.isNotEmpty()) Text("Gêneros: " + m.genres.joinToString(", ") { genrePt(it) }, color = Muted, fontSize = 12.5.sp)
+
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp).onGloballyPositioned { rowTop = it.positionInRoot().y }, verticalAlignment = Alignment.Top) {
+                        ActionButton(if (inList) "check" else "plus", "Minha lista", inList, Modifier.weight(1f)) { vm.toggleList(m) }
+                        ActionButton("thumb", "Avaliar", rating != 0, Modifier.weight(1f), solid = rating != 0, rotate = if (rating == -1) 180f else 0f) { rateOpen = true }
+                        ActionButton("share", "Compartilhe", false, Modifier.weight(1f)) { vm.share(m) }
+                        // Filme não tem temporada: o único botão de baixar fica abaixo de "Assistir".
+                        // Série mantém ao lado de Compartilhe o botão que baixa a temporada inteira.
+                        if (isSeries && seasons.isNotEmpty()) {
+                            ActionButton("download", "Baixar\n${vm.seasonLabel(m, season)}", false, Modifier.weight(1f)) { vm.downloadSeason(m, season) }
+                        }
+                    }
+                }
+            }
+            item {
+                // A linha cinza fica exatamente na mesma altura do indicador, para o
+                // traço vermelho "substituir" a linha em cima da aba escolhida.
+                Box(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    Box(Modifier.fillMaxWidth().height(3.dp).background(Color(0xFF3A3A3A)))
+                    // As abas rolam para o lado: nenhum nome é cortado nem quebra em duas linhas.
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 4.dp)) {
+                        if (isSeries) TabLabel("Episódios", tab == 0) { d.tab = 0 }
+                        // Coleção só aparece quando existe outra obra do mesmo universo/coleção.
+                        if (coll?.isNotEmpty() == true) TabLabel("Coleção", tab == 3) { d.tab = 3 }
+                        TabLabel("Trailers e mais", tab == 2) { d.tab = 2 }
+                        TabLabel("Títulos semelhantes", tab == 1) { d.tab = 1 }
+                    }
+                }
+            }
+            if (tab == 0) {
+                item { SeasonButton(vm.seasonLabel(m, season), seasons.size > 1 && !d.loading) { seasonOpen = true } }
+                if (d.loading && eps.isEmpty()) {
+                    item { EpisodesSkeleton() }
+                } else if (eps.isEmpty() && isSeries) {
+                    item {
+                        Text("Nenhum episódio encontrado para esta temporada.", color = Muted, modifier = Modifier.padding(16.dp))
+                    }
+                }
+                items(eps.size) { i -> EpisodeRow(vm, m, eps[i], i + 1) }
+            } else if (tab == 2) {
+                if (trailers.isEmpty()) item {
+                    Text(
+                        if (vm.trailerPending(m)) "Procurando trailers…" else "Nenhum trailer disponível para este título.",
+                        color = Muted, modifier = Modifier.padding(16.dp),
+                    )
+                }
+                items(trailers.size, key = { "trailer_" + trailers[it].id }) { i ->
+                    val clip = trailers[i]
+                    TrailerRow(clip, clip.id == activeClip?.id, m.background ?: m.poster) {
+                        picked = clip.id
+                        scope.launch { listState.animateScrollToItem(0) }
+                    }
+                }
+            } else if (tab == 3) {
+                val c = coll
+                if (c == null) item {
+                    Box(Modifier.fillMaxWidth().padding(30.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Gold) }
+                } else if (c.isEmpty()) item {
+                    Text("Nenhuma outra obra desta coleção foi encontrada.", color = Muted, modifier = Modifier.padding(16.dp))
+                }
+                val cols = if (BuildConfig.TV) 5 else 3
+                val rows = (coll ?: emptyList()).chunked(cols)
+                items(rows.size) { i ->
+                    val land = rows[i].count { Artwork.isChannel(it) } > rows[i].size / 2
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .padding(horizontal = if (BuildConfig.TV) 48.dp else 16.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 16.dp else 10.dp),
+                    ) {
+                        rows[i].forEach { s -> PosterCard(s, Modifier.weight(1f), fixedLandscape = land) { vm.openDetail(s) } }
+                        repeat(cols - rows[i].size) { Box(Modifier.weight(1f)) }
+                    }
+                }
+            } else {
+                if (similar.isEmpty()) item { Text("Sem sugestões por enquanto.", color = Muted, modifier = Modifier.padding(16.dp)) }
+                val cols = if (BuildConfig.TV) 5 else 3
+                val rows = similar.chunked(cols)
+                items(rows.size) { i ->
+                    val land = rows[i].count { Artwork.isChannel(it) } > rows[i].size / 2
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .padding(horizontal = if (BuildConfig.TV) 48.dp else 16.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 16.dp else 10.dp),
+                    ) {
+                        rows[i].forEach { s -> PosterCard(s, Modifier.weight(1f), fixedLandscape = land) { vm.openDetail(s) } }
+                        repeat(cols - rows[i].size) { Box(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+        Box(
+            Modifier.statusBarsPadding().padding(12.dp).size(40.dp).clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.5f))
+                .clickable { if (vm.preparing) vm.cancelPreparing() else vm.closeDetail() },
+            contentAlignment = Alignment.Center,
+        ) { LIcon("back", Color.White, 22.dp) }
+
+        AnimatedVisibility(
+            visible = rateOpen,
+            enter = fadeIn(androidx.compose.animation.core.tween(220)),
+            exit = fadeOut(androidx.compose.animation.core.tween(180)),
+        ) {
+            RateOverlay(rating, rowTop, onPick = { vm.rate(m, it); rateOpen = false }, onClose = { rateOpen = false })
+        }
+
+        AnimatedVisibility(
+            visible = seasonOpen,
+            enter = fadeIn(androidx.compose.animation.core.tween(220)) +
+                scaleIn(
+                    androidx.compose.animation.core.tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                    initialScale = 0.94f,
+                ),
+            exit = fadeOut(androidx.compose.animation.core.tween(180)),
+        ) {
+            SeasonOverlay(
+                labels = seasons.map { it to vm.seasonLabel(m, it) },
+                current = season,
+                loading = d.loading && seasons.size <= 1,
+                onPick = { d.season = it; seasonOpen = false },
+                onClose = { seasonOpen = false },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActionButton(
+    icon: String, label: String, on: Boolean, modifier: Modifier = Modifier,
+    solid: Boolean = false, rotate: Float = 0f, onClick: () -> Unit,
+) {
+    Column(
+        modifier.pressCircle(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // O ícone troca com um pequeno "pop" (+ vira ✓, curtir enche, etc.).
+        AnimatedContent(
+            targetState = Triple(icon, solid, rotate),
+            transitionSpec = {
+                (fadeIn(androidx.compose.animation.core.tween(200)) +
+                    scaleIn(
+                        androidx.compose.animation.core.tween(
+                            240,
+                            easing = androidx.compose.animation.core.LinearOutSlowInEasing,
+                        ),
+                        initialScale = 0.55f,
+                    ))
+                    .togetherWith(fadeOut(androidx.compose.animation.core.tween(90)))
+            },
+            label = "actionIcon",
+        ) { (ic, so, ro) ->
+            LIcon(ic, Color.White, 26.dp, stroke = if (ic == "thumb") 1.6f else 2f, rotate = ro, solid = so)
+        }
+        Text(
+            label, color = Muted, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Avaliação em três níveis, como na Netflix: não curti, curti, amei. */
+/** Janelinha de avaliação: fundo escurecido, balão com três opções e o X no lugar do botão Avaliar. */
+@Composable
+private fun RateOverlay(current: Int, rowTop: Float, onPick: (Int) -> Unit, onClose: () -> Unit) {
+    val dens = LocalDensity.current
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f))
+            // Sem ripple no fundo inteiro: ele acendia a tela toda como um clarão.
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClose,
+            )
+            // Arrastar para cima ou para baixo fecha a avaliação.
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragEnd = { onClose() },
+                    onVerticalDrag = { change, _ -> change.consume() },
+                )
+            },
+    ) {
+        // Balão acima da linha de botões, saindo da borda esquerda.
+        Box(
+            Modifier.layout { m, c ->
+                val w = (c.maxWidth * 0.74f).toInt()
+                val p = m.measure(androidx.compose.ui.unit.Constraints(minWidth = w, maxWidth = w))
+                layout(c.maxWidth, c.maxHeight) {
+                    p.place(-with(dens) { 24.dp.roundToPx() }, (rowTop - p.height - with(dens) { 8.dp.toPx() }).toInt().coerceAtLeast(0))
+                }
+            },
+        ) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(48.dp)).background(Color(0xFF262626))
+                    .padding(start = 24.dp, end = 12.dp, top = 14.dp, bottom = 12.dp),
+            ) {
+                RateOption(-1, "Não é para mim", current, Modifier.weight(1f), onPick)
+                RateOption(1, "Gostei", current, Modifier.weight(1f), onPick)
+                RateOption(2, "Amei!", current, Modifier.weight(1f), onPick)
+            }
+        }
+        // X redondo, no lugar do botão Avaliar (segunda coluna da linha de botões).
+        Box(
+            Modifier.layout { m, c ->
+                val p = m.measure(androidx.compose.ui.unit.Constraints())
+                val colW = (c.maxWidth - with(dens) { 32.dp.roundToPx() }) / 4f
+                val cx = with(dens) { 16.dp.toPx() } + colW * 1.5f
+                layout(c.maxWidth, c.maxHeight) { p.place((cx - p.width / 2f).toInt(), (rowTop + with(dens) { 2.dp.toPx() }).toInt()) }
+            },
+        ) {
+            Box(
+                Modifier.size(34.dp).clip(CircleShape).background(Color(0xFF3C3C3C)).clickable(onClick = onClose),
+                contentAlignment = Alignment.Center,
+            ) { LIcon("close", Color.White, 17.dp, stroke = 2.2f) }
+        }
+    }
+}
+
+@Composable
+private fun RateOption(value: Int, label: String, current: Int, modifier: Modifier, onPick: (Int) -> Unit) {
+    val on = current == value
+    Column(
+        modifier.bounceClick { onPick(value) },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(Modifier.height(30.dp), contentAlignment = Alignment.Center) {
+            when (value) {
+                -1 -> LIcon("thumb", Color.White, 26.dp, stroke = 1.5f, rotate = 180f, solid = on)
+                1 -> LIcon("thumb", Color.White, 26.dp, stroke = 1.5f, solid = on)
+                else -> Box(Modifier.size(32.dp)) {
+                    Box(Modifier.align(Alignment.BottomStart)) { LIcon("thumb", Color.White, 21.dp, stroke = 1.4f, solid = on) }
+                    Box(Modifier.align(Alignment.TopEnd)) { LIcon("thumb", Color.White, 21.dp, stroke = 1.4f, solid = on) }
+                }
+            }
+        }
+        Text(
+            label, fontSize = 12.5.sp, lineHeight = 16.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = Color.White,
+        )
+    }
+}
+
+@Composable
+private fun TabLabel(text: String, on: Boolean, onClick: () -> Unit) {
+    // A linha vermelha precisa acompanhar exatamente a largura da aba (inclusive
+    // dentro da fileira que rola para o lado); sem IntrinsicSize.Max ela zera.
+    // Na televisão a aba em foco acende em vermelho, para o controle remoto ser visível.
+    var focused by remember { mutableStateOf(false) }
+    Column(
+        Modifier.width(IntrinsicSize.Max)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick),
+    ) {
+        Box(Modifier.fillMaxWidth().height(3.dp).background(if (on || focused) Gold else Color.Transparent))
+        Text(
+            text, fontWeight = FontWeight.Bold,
+            fontSize = if (BuildConfig.TV) 21.sp else 17.sp,
+            maxLines = 1, softWrap = false,
+            color = if (focused && !on) Gold else Color.White,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+        )
+    }
+}
+
+@Composable
+private fun SeasonButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.clip(RoundedCornerShape(6.dp)).background(Panel2)
+                .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            if (enabled) { Box(Modifier.padding(start = 8.dp)) { LIcon("chev", Color.White, 14.dp) } }
+        }
+        Box(Modifier.weight(1f))
+        LIcon("info", Color(0xFF9A9AA0), 22.dp, stroke = 1.6f)
+    }
+}
+
+/** Um trailer na lista "Trailers e mais", com a miniatura entregue pela própria fonte. */
+@Composable
+private fun TrailerRow(clip: TrailerClip, active: Boolean, fallback: String?, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().bounceClick(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(if (BuildConfig.TV) 220.dp else 142.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp))) {
+            Cover(clip.poster, clip.title, Modifier.fillMaxSize(), fallbackUrl = fallback)
+            Box(Modifier.align(Alignment.Center)) { PlayCircle(32.dp) }
+        }
+        Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                clip.title, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 19.sp,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            val info = ArrayList<String>()
+            clip.duration?.takeIf { it.isNotBlank() }?.let { info += it }
+            clip.source?.takeIf { it.isNotBlank() }?.let { info += it }
+            clip.season?.let { s ->
+                if (!clip.title.contains("Temporada", ignoreCase = true)) info += "Temporada $s"
+            }
+            clip.sourceTitle?.takeIf { it.isNotBlank() && !it.equals(clip.title, true) }?.let { info += it }
+            if (info.isNotEmpty()) {
+                Text(
+                    info.joinToString(" • "), color = Muted, fontSize = 12.sp, lineHeight = 16.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (active) Text("Tocando no topo", color = Muted, fontSize = 12.sp)
+        }
+    }
+}
+
+/** Esqueleto claro das linhas de episódio enquanto os dados da série não chegam. */
+@Composable
+private fun EpisodesSkeleton() {
+    // Esqueleto estático: não gasta quadros com animação enquanto os dados chegam.
+    val bar = Color.White.copy(alpha = 0.11f)
+    val barSoft = Color.White.copy(alpha = 0.07f)
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp)) {
+        repeat(5) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.width(if (BuildConfig.TV) 220.dp else 142.dp).aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(4.dp)).background(barSoft),
+                )
+                Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Box(Modifier.fillMaxWidth(0.72f).height(14.dp).clip(RoundedCornerShape(4.dp)).background(bar))
+                    Box(Modifier.fillMaxWidth(0.28f).height(11.dp).clip(RoundedCornerShape(4.dp)).background(barSoft))
+                    Box(Modifier.fillMaxWidth(0.94f).height(10.dp).clip(RoundedCornerShape(4.dp)).background(barSoft))
+                    Box(Modifier.fillMaxWidth(0.68f).height(10.dp).clip(RoundedCornerShape(4.dp)).background(barSoft))
+                }
+            }
+        }
+    }
+}
+
+/** Lista de temporadas em tela cheia, com fundo escurecido e botão de fechar. */
+@Composable
+private fun SeasonOverlay(
+    labels: List<Pair<Int, String>>, current: Int, loading: Boolean,
+    onPick: (Int) -> Unit, onClose: () -> Unit,
+) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.9f))
+            // A tela de trás não recebe mais o toque: só o X (ou escolher uma
+            // temporada) fecha a lista, como deve ser.
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
+            // Arrastar não fecha nem deixa a página de trás rolar: o gesto é
+            // consumido aqui. A lista de temporadas continua rolando se precisar.
+            .pointerInput(Unit) { detectDragGestures { change, _ -> change.consume() } },
+    ) {
+        Column(
+            Modifier.align(Alignment.Center).fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()).padding(vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (loading) {
+                Text("Carregando temporadas…", color = Color(0xFFB5B5BC), fontSize = 17.sp, modifier = Modifier.padding(vertical = 18.dp))
+            } else {
+                labels.forEach { (s, name) ->
+                    Text(
+                        name,
+                        fontSize = if (s == current) 26.sp else 21.sp,
+                        fontWeight = if (s == current) FontWeight.ExtraBold else FontWeight.Medium,
+                        color = if (s == current) Color.White else Color(0xFFB5B5BC),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().clickable { onPick(s) }.padding(vertical = 12.dp, horizontal = 24.dp),
+                    )
+                }
+            }
+        }
+        Box(
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 28.dp).size(60.dp).clip(CircleShape)
+                .background(Color.White).clickable(onClick = onClose),
+            contentAlignment = Alignment.Center,
+        ) { LIcon("close", Color.Black, 26.dp) }
+    }
+}
+
+@Composable
+private fun EpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
+    val e = vm.entryFor(v.id)
+    val frac = when {
+        e == null -> 0f
+        e.done -> 1f
+        e.dur > 0 -> e.pos.toFloat() / e.dur
+        else -> 0f
+    }
+    Column(Modifier.fillMaxWidth().pressRipple { vm.playVideo(m, v) }) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.width(if (BuildConfig.TV) 220.dp else 142.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(4.dp))) {
+                Cover(
+                    v.thumbnail ?: m.background, v.title, Modifier.fillMaxSize(),
+                    fallbackUrl = Artwork.poster(m.poster), id = v.id, kind = "background",
+                )
+                Box(Modifier.align(Alignment.Center)) { PlayCircle(30.dp) }
+                if (frac > 0f) ProgressLine(frac, Modifier.align(Alignment.BottomCenter))
+            }
+            Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("${if (v.episode > 0) v.episode else n}. ${vm.pt(v.title)}", fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                // Só a duração real do episódio (nunca a duração média da série).
+                runtimeShort(v.runtime)?.let { Text(it, color = Muted, fontSize = 13.sp) }
+            }
+            Box(Modifier.bounceClick { vm.download(m, v) }.padding(12.dp)) { LIcon("download", Color.White, 24.dp, stroke = 1.8f) }
+        }
+        val overview = vm.pt(Synopsis.short(v.overview, 156))
+            ?.takeIf { it.isNotBlank() } ?: Synopsis.fallbackEpisode(m, v.season, v.episode)
+        Text(
+            overview, color = Color(0xFFB5B5BC), fontSize = 12.5.sp, lineHeight = 18.sp,
+            maxLines = 4, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 16.dp, end = 64.dp, top = 6.dp, bottom = 10.dp),
+        )
+    }
+}

@@ -1,0 +1,574 @@
+package com.lumen.app
+
+import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+object Http {
+    // Muitos add-ons (e servidores atrás de Cloudflare) bloqueiam clientes que não
+    // parecem um navegador. Um User-Agent de navegador evita esse bloqueio.
+    private const val BROWSER_UA =
+        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+    /** UA de navegador para o player e os downloads. Vários servidores devolvem 406 sem ele. */
+    const val PLAYER_UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+    // Alguns add-ons guardam sessão em cookie. Sem isso, a segunda chamada falha.
+    private val cookies = ConcurrentHashMap<String, List<Cookie>>()
+    private val cookieJar = object : CookieJar {
+        override fun saveFromResponse(url: HttpUrl, cookieList: List<Cookie>) {
+            if (cookieList.isNotEmpty()) cookies[url.host] = cookieList
+        }
+
+        override fun loadForRequest(url: HttpUrl): List<Cookie> = cookies[url.host].orEmpty()
+    }
+
+    val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .callTimeout(65, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
+        .cookieJar(cookieJar)
+        .build()
+
+    /**
+     * Cliente do player: sem `callTimeout`, que encerraria a conexão no meio do
+     * filme (o callTimeout vale para a chamada inteira, não para cada leitura).
+     */
+    val mediaClient: OkHttpClient = client.newBuilder()
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+
+    private class HttpStatusException(val code: Int) : IOException("HTTP $code")
+
+    private fun schemeFallback(url: String): String? = when {
+        url.startsWith("https://", true) -> "http://" + url.substring(8)
+        url.startsWith("http://", true) -> "https://" + url.substring(7)
+        else -> null
+    }
+
+    /**
+     * Chamada assíncrona de verdade: se o tempo limite da busca estourar, a
+     * requisição é cancelada na hora, em vez de segurar a coroutine até o
+     * readTimeout. É o que garante o teto de segundos no "Assistir".
+     */
+    private suspend fun callOnce(req: Request): String = suspendCancellableCoroutine { cont ->
+        val call = client.newCall(req)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { resp ->
+                    try {
+                        if (!resp.isSuccessful) {
+                            cont.resumeWithException(HttpStatusException(resp.code))
+                        } else {
+                            val body = resp.body?.string() ?: throw IOException("Resposta vazia")
+                            cont.resume(body.trimStart('\uFEFF', '\u200B'))
+                        }
+                    } catch (e: Exception) {
+                        cont.resumeWithException(e)
+                    }
+                }
+            }
+        })
+    }
+
+    /**
+     * GET com novas tentativas em falha de rede e uma última tentativa no outro
+     * esquema (https -> http). Erros HTTP (4xx/5xx) não são repetidos: se o add-on
+     * respondeu 404, insistir não resolve. `retries = 1` é usado quando o tempo
+     * importa mais que a insistência (fontes e detalhes).
+     */
+    suspend fun get(url: String, retries: Int = 3): String {
+        val targets = listOfNotNull(url, schemeFallback(url))
+        var lastError: IOException? = null
+
+        for (target in targets) {
+            val req = Request.Builder()
+                .url(target)
+                .header("User-Agent", BROWSER_UA)
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
+                .header("Cache-Control", "no-cache")
+                .build()
+
+            for (attempt in 0 until retries) {
+                try {
+                    return callOnce(req)
+                } catch (e: HttpStatusException) {
+                    throw e
+                } catch (e: IOException) {
+                    lastError = e
+                    if (attempt < retries - 1) delay(450L * (attempt + 1))
+                }
+            }
+        }
+        throw lastError ?: IOException("Falha de conexão")
+    }
+
+    /** POST de JSON curto (usado só pela busca de duração dos episódios no IMDb). */
+    suspend fun postJson(url: String, body: String, headers: Map<String, String> = emptyMap()): String {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_UA)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .apply { headers.forEach { (k, v) -> header(k, v) } }
+            .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        return callOnce(req)
+    }
+}
+
+/** Lê um texto do JSON tratando ausente, null e vazio como null. */
+fun JSONObject.str(key: String): String? =
+    if (!has(key) || isNull(key)) null else optString(key).trim().ifEmpty { null }
+
+fun JSONArray.strList(): List<String> =
+    (0 until length()).mapNotNull { i -> if (isNull(i)) null else optString(i).ifEmpty { null } }
+
+/** Cliente do protocolo de add-ons do Stremio (manifest, catalog, meta, stream). */
+object AddonApi {
+
+    fun normalizeUrl(input: String): String {
+        var u = input.trim().trim('"', '\'', '<', '>', ' ')
+        if (u.startsWith("stremio:", true)) {
+            u = u.substring("stremio:".length)
+            if (u.startsWith("//")) u = u.substring(2)
+            if (u.contains("%3A%2F%2F", true)) runCatching { u = Uri.decode(u) }
+        }
+        if (u.startsWith("//")) u = "https:$u"
+        if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) u = "https://$u"
+        u = u.substringBefore('#')
+        val qi = u.indexOf('?')
+        val path = (if (qi >= 0) u.substring(0, qi) else u).trimEnd('/')
+        val query = if (qi >= 0) u.substring(qi) else ""
+        return if (path.endsWith("manifest.json", true)) path + query else "$path/manifest.json$query"
+    }
+
+    /** URL base do add-on, sem o manifest e sem perder a configuração que vem depois de "?". */
+    fun baseUrlOf(transportUrl: String): String {
+        val noQuery = transportUrl.substringBefore('?')
+        return if (noQuery.endsWith("/manifest.json", true)) {
+            noQuery.dropLast("/manifest.json".length)
+        } else {
+            noQuery.trimEnd('/')
+        }
+    }
+
+    /** Endereço do add-on sem forçar /manifest.json (útil quando o usuário colou a página do site). */
+    private fun toPageUrl(input: String): String {
+        var u = input.trim().trim('"', '\'', '<', '>', ' ')
+        if (u.startsWith("stremio:", true)) {
+            u = u.substring("stremio:".length)
+            if (u.startsWith("//")) u = u.substring(2)
+            if (u.contains("%3A%2F%2F", true)) runCatching { u = Uri.decode(u) }
+        }
+        if (u.startsWith("//")) u = "https:$u"
+        if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) u = "https://$u"
+        return u.substringBefore('#')
+    }
+
+    private fun looksLikeManifest(raw: String): Boolean = runCatching {
+        val o = JSONObject(raw)
+        o.optJSONArray("resources") != null || o.optJSONArray("catalogs") != null ||
+            (o.str("id") != null && o.str("name") != null)
+    }.getOrDefault(false)
+
+    private val URL_RE = Regex("""(?:stremio:(?://)?|https?://)[^\s"'<>\\]+""", RegexOption.IGNORE_CASE)
+
+    /** Links de manifest encontrados em uma página HTML (ou em um arquivo salvo do site). */
+    private fun manifestCandidates(text: String): List<String> {
+        val clean = text
+            .replace("\\/", "/")
+            .replace("&amp;", "&")
+            .replace("&#x2F;", "/")
+            .replace("&#47;", "/")
+        val out = LinkedHashSet<String>()
+        URL_RE.findAll(clean).forEach { m ->
+            val u = m.value.trimEnd('.', ',', ';', ')', ']', '}', '\\')
+            if (u.startsWith("stremio:", true) || u.contains("manifest.json", true)) out += u
+        }
+        return out.toList()
+    }
+
+    /** Resolve links relativos devolvidos por alguns add-ons. */
+    fun absoluteUrl(base: String, ref: String): String {
+        val r = ref.trim()
+        if (r.startsWith("http://", true) || r.startsWith("https://", true)) return r
+        if (r.startsWith("//")) return "https:$r"
+        return runCatching {
+            val b = if (base.endsWith("/")) base else "$base/"
+            java.net.URI(b).resolve(r).toString()
+        }.getOrDefault(r)
+    }
+
+    /**
+     * Aceita qualquer link de add-on: manifest direto, link stremio:// ou a página
+     * do add-on no navegador. Nesse último caso procura o manifest real no HTML.
+     */
+    suspend fun fetchManifestWithRaw(rawInput: String): Pair<Addon, String> {
+        val directUrl = normalizeUrl(rawInput)
+        val direct = runCatching { Http.get(directUrl) }.getOrNull()
+        if (direct != null && looksLikeManifest(direct)) return parseManifest(directUrl, direct) to direct
+
+        val pageUrl = toPageUrl(rawInput)
+        val page = runCatching { Http.get(pageUrl) }.getOrNull()
+        if (page != null) {
+            if (looksLikeManifest(page)) return parseManifest(pageUrl, page) to page
+            for (candidate in manifestCandidates(page)) {
+                val url = runCatching { normalizeUrl(candidate) }.getOrNull() ?: continue
+                val raw = runCatching { Http.get(url) }.getOrNull() ?: continue
+                if (looksLikeManifest(raw)) return parseManifest(url, raw) to raw
+            }
+        }
+        throw IOException("Não encontrei um add-on válido nesse link. Use o endereço do manifest.json, a página do add-on ou importe o arquivo baixado do site.")
+    }
+
+    suspend fun fetchManifest(rawUrl: String): Addon = fetchManifestWithRaw(rawUrl).first
+
+    /** Transforma o JSON do manifest em um Addon. Usado ao vivo e ao ler o cache. */
+    fun parseManifest(url: String, raw: String): Addon {
+        val o = JSONObject(raw)
+
+        val resources = ArrayList<ResourceDef>()
+        val ra = o.optJSONArray("resources")
+        if (ra != null) {
+            for (i in 0 until ra.length()) {
+                when (val r = ra.opt(i)) {
+                    is String -> if (r.isNotBlank()) resources += ResourceDef(r, null, null)
+                    is JSONObject -> r.str("name")?.let { n ->
+                        resources += ResourceDef(
+                            n,
+                            r.optJSONArray("types")?.strList(),
+                            r.optJSONArray("idPrefixes")?.strList(),
+                        )
+                    }
+                }
+            }
+        }
+
+        val catalogs = ArrayList<CatalogDef>()
+        val ca = o.optJSONArray("catalogs")
+        if (ca != null) {
+            for (i in 0 until ca.length()) {
+                val c = ca.optJSONObject(i) ?: continue
+                val supported = HashSet<String>()
+                val required = HashSet<String>()
+                var genres: List<String> = emptyList()
+                val extras = c.optJSONArray("extra")
+                if (extras != null) {
+                    for (j in 0 until extras.length()) {
+                        val e = extras.optJSONObject(j) ?: continue
+                        val n = e.optString("name")
+                        if (n.isEmpty()) continue
+                        supported += n
+                        if (e.optBoolean("isRequired")) required += n
+                        if (n == "genre") genres = e.optJSONArray("options")?.strList() ?: emptyList()
+                    }
+                }
+                c.optJSONArray("extraSupported")?.strList()?.let { supported += it }
+                c.optJSONArray("extraRequired")?.strList()?.let { required += it }
+                val cid = c.str("id") ?: continue
+                catalogs += CatalogDef(
+                    type = c.str("type") ?: "movie",
+                    id = cid,
+                    name = c.str("name") ?: cid,
+                    searchable = "search" in supported,
+                    requiredExtras = required,
+                    genres = genres,
+                )
+            }
+        }
+
+        val id = o.str("id") ?: o.str("name") ?: url
+        val name = o.str("name") ?: id
+        val declaredTypes = o.optJSONArray("types")?.strList() ?: emptyList()
+        val types = if (declaredTypes.isNotEmpty()) declaredTypes else
+            (resources.flatMap { it.types ?: emptyList() } + catalogs.map { it.type }).distinct()
+        val hints = o.optJSONObject("behaviorHints")
+
+        return Addon(
+            transportUrl = url,
+            baseUrl = baseUrlOf(url),
+            id = id,
+            name = name,
+            description = o.str("description") ?: "",
+            version = o.str("version") ?: "",
+            logo = o.str("logo"),
+            types = types,
+            catalogs = catalogs,
+            resources = resources,
+            idPrefixes = o.optJSONArray("idPrefixes")?.strList(),
+            configurable = hints?.optBoolean("configurable") == true,
+            configRequired = hints?.optBoolean("configurationRequired") == true,
+        )
+    }
+
+    fun parseMeta(o: JSONObject, defaultType: String): Meta? {
+        val id = o.str("id") ?: return null
+        val name = o.str("name") ?: return null
+        // Jogos disfarçados de filme/série não entram em busca, catálogos nem recomendações.
+        if (ContentFilter.isGame(id, name)) return null
+
+        val videos = ArrayList<Video>()
+        val va = o.optJSONArray("videos")
+        if (va != null) {
+            for (i in 0 until va.length()) {
+                val v = va.optJSONObject(i) ?: continue
+                val season = v.optInt("season", 0)
+                val episode = v.optInt("episode", v.optInt("number", 0))
+                // Alguns add-ons não mandam o id do episódio; o padrão do Stremio é id:temporada:episódio.
+                val vid = v.str("id") ?: if (season > 0 || episode > 0) "$id:$season:$episode" else continue
+                videos += Video(
+                    id = vid,
+                    title = v.str("title") ?: v.str("name") ?: "Episódio",
+                    season = season,
+                    episode = episode,
+                    released = v.str("released")?.take(10),
+                    thumbnail = v.str("thumbnail"),
+                    overview = v.str("overview") ?: v.str("description"),
+                    seasonName = v.str("seasonName") ?: v.str("season_name"),
+                    runtime = v.str("runtime")?.let { runtimeShort(it) },
+                )
+            }
+        }
+        videos.sortWith(compareBy<Video>({ it.season }, { it.episode }))
+
+        return Meta(
+            id = id,
+            type = o.str("type") ?: defaultType,
+            name = name,
+            poster = o.str("poster"),
+            background = o.str("background"),
+            logo = o.str("logo"),
+            description = o.str("description"),
+            releaseInfo = o.str("releaseInfo") ?: o.str("year"),
+            rating = o.str("imdbRating"),
+            runtime = o.str("runtime"),
+            genres = run {
+                val arr = o.optJSONArray("genres") ?: o.optJSONArray("genre")
+                if (arr != null) arr.strList()
+                else o.str("genres")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+            },
+            videos = videos,
+            cast = o.optJSONArray("cast")?.strList() ?: emptyList(),
+            director = o.optJSONArray("director")?.strList()?.joinToString(", ") ?: o.str("director"),
+            ageRating = (o.str("certification") ?: o.str("contentRating") ?: o.str("classification") ?: o.str("rated"))
+                ?.takeIf { it.isNotBlank() && !it.equals("N/A", true) && !it.equals("Not Rated", true) },
+            posterShape = o.str("posterShape")?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    /** "53 min" / "53" / "1h 5min" -> "53m" / "1h 5m". */
+    private fun runtimeShort(r: String): String {
+        val n = Regex("(\\d+)").findAll(r).map { it.value.toInt() }.toList()
+        if (n.isEmpty()) return r
+        return if (r.contains('h') && n.size >= 2) "${n[0]}h ${n[1]}m" else if (r.contains('h')) "${n[0]}h" else "${n[0]}m"
+    }
+
+    /**
+     * Ids de episódio do protocolo têm dois-pontos (tt123:2:5). Alguns add-ons
+     * não decodificam %3A, então mantemos os dois-pontos e codificamos o resto.
+     */
+    private fun pathId(id: String): String = Uri.encode(id).replace("%3A", ":")
+
+    /** Metadados completos do Cinemeta pelo id IMDb: caminho rápido para os episódios de uma série. */
+    suspend fun cinemetaMeta(type: String, id: String): Meta? =
+        withContext(Dispatchers.Default) {
+            runCatching {
+                val body = Http.get("https://v3-cinemeta.strem.io/meta/$type/${pathId(id)}.json", retries = 1)
+                val o = JSONObject(body).optJSONObject("meta") ?: return@runCatching null
+                parseMeta(o, type)?.let { m ->
+                    m.copy(
+                        poster = m.poster?.let { Artwork.poster(it) },
+                        background = m.background?.let { Artwork.background(it) },
+                        logo = m.logo?.let { Artwork.logo(it) },
+                    )
+                }
+            }.getOrNull()
+        }
+
+    /** Monta a URL de um recurso mantendo a configuração que vem depois de "?" no manifest. */
+    private fun endpoint(a: Addon, path: String): String {
+        val query = a.transportUrl.substringAfter('?', "")
+        val suffix = if (query.isEmpty()) "" else "?$query"
+        return "${a.baseUrl}/$path.json$suffix"
+    }
+
+    suspend fun catalog(a: Addon, c: CatalogDef, search: String? = null, skip: Int = 0): List<Meta> =
+        withContext(Dispatchers.Default) {
+            val extra = ArrayList<String>()
+            if (!search.isNullOrBlank()) extra += "search=${Uri.encode(search)}"
+            if (skip > 0) extra += "skip=$skip"
+            val path = if (extra.isEmpty()) {
+                "catalog/${c.type}/${pathId(c.id)}"
+            } else {
+                "catalog/${c.type}/${pathId(c.id)}/${extra.joinToString("&")}"
+            }
+            val arr = JSONObject(Http.get(endpoint(a, path), retries = 1)).optJSONArray("metas")
+                ?: return@withContext emptyList()
+            val out = ArrayList<Meta>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                parseMeta(o, c.type)?.let { m ->
+                    // Alguns add-ons devolvem pôster/capa relativos ou em tamanho pequeno.
+                    out += m.copy(
+                        poster = m.poster?.takeIf { it.isNotBlank() }?.let { Artwork.poster(absoluteUrl(a.baseUrl, it)) },
+                        background = m.background?.takeIf { it.isNotBlank() }?.let { Artwork.background(absoluteUrl(a.baseUrl, it)) },
+                        logo = m.logo?.takeIf { it.isNotBlank() }?.let { Artwork.logo(absoluteUrl(a.baseUrl, it)) },
+                    )
+                }
+            }
+            out
+        }
+
+    suspend fun meta(a: Addon, type: String, id: String): Meta? = withContext(Dispatchers.Default) {
+        val o = JSONObject(Http.get(endpoint(a, "meta/$type/${pathId(id)}"), retries = 1)).optJSONObject("meta")
+            ?: return@withContext null
+        parseMeta(o, type)?.let { m ->
+            // Alguns add-ons devolvem pôster/capa relativos.
+            m.copy(
+                poster = m.poster?.takeIf { it.isNotBlank() }?.let { Artwork.poster(absoluteUrl(a.baseUrl, it)) },
+                background = m.background?.takeIf { it.isNotBlank() }?.let { Artwork.background(absoluteUrl(a.baseUrl, it)) },
+                logo = m.logo?.takeIf { it.isNotBlank() }?.let { Artwork.logo(absoluteUrl(a.baseUrl, it)) },
+            )
+        }
+    }
+
+    const val DIRECTORY_URL = "https://api.strem.io/addonscollection.json"
+
+    /** Catálogo público de add-ons do Stremio, sem filtro: tudo o que está listado pode ser instalado. */
+    suspend fun directory(): List<DirEntry> = withContext(Dispatchers.Default) {
+        val arr = JSONArray(Http.get(DIRECTORY_URL))
+        val out = ArrayList<DirEntry>()
+        for (i in 0 until arr.length()) {
+            val e = arr.optJSONObject(i) ?: continue
+            val url = e.str("transportUrl") ?: continue
+            val m = e.optJSONObject("manifest") ?: continue
+            val name = m.str("name") ?: m.str("id") ?: continue
+            val res = ArrayList<String>()
+            val ra = m.optJSONArray("resources")
+            if (ra != null) {
+                for (j in 0 until ra.length()) {
+                    when (val r = ra.opt(j)) {
+                        is String -> if (r.isNotBlank()) res += r
+                        is JSONObject -> r.str("name")?.let { res += it }
+                    }
+                }
+            }
+            val hints = m.optJSONObject("behaviorHints")
+            out += DirEntry(
+                name = name,
+                description = m.str("description") ?: "",
+                logo = m.str("logo"),
+                url = url,
+                types = m.optJSONArray("types")?.strList() ?: emptyList(),
+                resources = res,
+                configurable = hints?.optBoolean("configurable") == true,
+                configRequired = hints?.optBoolean("configurationRequired") == true,
+            )
+        }
+        out.distinctBy { it.url }
+    }
+
+    suspend fun subtitles(a: Addon, type: String, id: String): List<SubtitleItem> = withContext(Dispatchers.Default) {
+        val arr = JSONObject(Http.get(endpoint(a, "subtitles/$type/${pathId(id)}")))
+            .optJSONArray("subtitles") ?: return@withContext emptyList()
+        val out = ArrayList<SubtitleItem>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optJSONObject(i) ?: continue
+            val url = s.str("url") ?: continue
+            out += SubtitleItem(
+                s.str("lang") ?: s.str("language") ?: "und",
+                absoluteUrl(a.baseUrl, url),
+            )
+        }
+        out
+    }
+
+    /** Resultado de uma consulta de fontes: links diretos e quantos itens não tocáveis vieram. */
+    class RawStreams(val items: List<JSONObject>, val torrents: Int, val others: Int)
+
+    private val VIDEO_EXT = Regex("""\.(mp4|m3u8|webm|mkv|mov|m4v|ts)(\?|#|$)""", RegexOption.IGNORE_CASE)
+
+    private fun isDirectVideo(url: String): Boolean = VIDEO_EXT.containsMatchIn(url)
+
+    /** Devolve só streams com link direto, já no formato que o núcleo em Rust espera. */
+    suspend fun streams(a: Addon, type: String, id: String): RawStreams = withContext(Dispatchers.Default) {
+        val o = JSONObject(Http.get(endpoint(a, "stream/$type/${pathId(id)}"), retries = 1))
+        val arr = o.optJSONArray("streams") ?: run {
+            // Alguns add-ons respondem 200 com {"err": "..."} ou {"error": "..."}.
+            val err = o.str("err") ?: o.str("error") ?: o.str("detail")
+            if (!err.isNullOrBlank()) throw IOException("O add-on respondeu: $err")
+            return@withContext RawStreams(emptyList(), 0, 0)
+        }
+        val out = ArrayList<JSONObject>()
+        var torrents = 0
+        var others = 0
+        for (i in 0 until arr.length()) {
+            val s = arr.optJSONObject(i) ?: continue
+            var url = s.str("url")?.let { absoluteUrl(a.baseUrl, it) }?.takeIf { it.startsWith("http", true) }
+            if (url == null) {
+                // Alguns add-ons entregam o vídeo em externalUrl (ex.: MP4 direto).
+                val ext = s.str("externalUrl")?.let { absoluteUrl(a.baseUrl, it) }
+                if (ext != null && ext.startsWith("http", true) && isDirectVideo(ext)) url = ext
+            }
+            if (url == null) {
+                if (s.str("infoHash") != null) torrents++ else others++
+                continue
+            }
+            val hints = s.optJSONObject("behaviorHints")
+            val headers = JSONObject()
+            fun addHeaders(h: JSONObject?) {
+                h?.keys()?.forEach { k ->
+                    val v = h.optString(k)
+                    // Cabeçalho inválido (vazio ou com quebra de linha) derrubaria o player.
+                    if (k.isNotBlank() && v.isNotBlank() &&
+                        !k.contains('\n') && !k.contains('\r') && !v.contains('\n') && !v.contains('\r')
+                    ) headers.put(k, v)
+                }
+            }
+            addHeaders(s.optJSONObject("headers"))
+            addHeaders(hints?.optJSONObject("headers"))
+            addHeaders(hints?.optJSONObject("proxyHeaders")?.optJSONObject("request"))
+
+            out += JSONObject()
+                .put("addon", a.name)
+                .put("name", s.str("name") ?: "")
+                .put("title", s.str("title") ?: "")
+                .put("description", s.str("description") ?: s.str("filename") ?: "")
+                .put("url", url)
+                .put("headers", headers)
+                .put("notWebReady", hints?.optBoolean("notWebReady", false) ?: false)
+        }
+        RawStreams(out, torrents, others)
+    }
+}

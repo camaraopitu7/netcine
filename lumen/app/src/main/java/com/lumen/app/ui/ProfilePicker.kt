@@ -1,0 +1,928 @@
+package com.lumen.app.ui
+
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import coil.imageLoader
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.lumen.app.ProfilePrefs
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import com.lumen.app.AppViewModel
+import com.lumen.app.Artwork
+import com.lumen.app.BuildConfig
+import com.lumen.app.HomeRow
+import com.lumen.app.Meta
+import com.lumen.app.SearchRank
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.roundToInt
+import kotlin.random.Random
+
+private sealed class Tile {
+    data class Person(val name: String) : Tile()
+    object Add : Tile()
+    object Edit : Tile()
+}
+
+private sealed class PickerDialog {
+    object Add : PickerDialog()
+    data class Pin(val name: String) : PickerDialog()
+}
+
+private val AVATAR = 78.dp
+
+/** A abertura espera a primeira capa aparecer (no máximo uns 2 s) para a tela de perfis não abrir preta. */
+object StartupGate {
+    var bannerReady by mutableStateOf(false)
+}
+
+private val Soft = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+private val EaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+private val EaseMove = CubicBezierEasing(0.37f, 0f, 0.16f, 1f)
+
+/** Fundo de arte limpa e nítida: só hosts de key art de verdade (sem miniaturas/pôsteres tortos). */
+private val ART_HOSTS = listOf(
+    "live.metahub.space/background/",
+    "images.metahub.space/background/",
+    "image.tmdb.org/t/p/",
+    "images.justwatch.com/backdrop/",
+)
+
+/** O fundo é a mesma imagem do pôster (add-on errado mandou pôster no lugar da arte larga)? */
+private val TMDB_FILE = Regex("image\\.tmdb\\.org/t/p/[^/]+/(.+)$")
+private fun backgroundIsPoster(m: Meta, bg: String): Boolean {
+    if (bg.contains("/poster/", true)) return true
+    val p = Artwork.poster(m.poster) ?: return false
+    val b = TMDB_FILE.find(bg.substringBefore('?'))?.groupValues?.get(1) ?: return false
+    val f = TMDB_FILE.find(p.substringBefore('?'))?.groupValues?.get(1) ?: return false
+    return b == f
+}
+
+/** Só entra no carrossel capa de catálogo de verdade: filme/série com arte larga oficial e limpa. */
+private fun goodBanner(m: Meta): Boolean {
+    if (m.type != "movie" && m.type != "series") return false
+    if (Artwork.isChannel(m)) return false
+    val bg = Artwork.background(m.background) ?: return false
+    if (!bg.startsWith("http", true)) return false
+    if (ART_HOSTS.none { bg.contains(it, true) }) return false
+    if (backgroundIsPoster(m, bg)) return false
+    val id = m.id.lowercase()
+    if (id.startsWith("ia:") || id.startsWith("kc-") || id.startsWith("tv:")) return false
+    val name = m.name.trim()
+    if (name.length !in 2..70) return false
+    val lower = name.lowercase()
+    val junk = listOf("tv aberta", "band ", "globo", "record", "sbt", "canal ", "sex madness", "star odyssey")
+    if (junk.any { lower.contains(it) }) return false
+    return true
+}
+
+/** Nota de qualidade da capa: arte oficial + logotipo do título, com variação estável ao longo do dia. */
+private fun bannerQuality(m: Meta): Int {
+    val bg = Artwork.background(m.background).orEmpty()
+    val logo = Artwork.logo(m.logo).orEmpty()
+    var s = when {
+        bg.contains("metahub.space/background/", true) -> 46
+        bg.contains("image.tmdb.org/t/p/", true) -> 40
+        bg.contains("justwatch.com/backdrop/", true) -> 30
+        else -> 0
+    }
+    if (logo.isNotBlank() && (logo.contains("metahub.space/logo/", true) || logo.contains("image.tmdb.org/t/p/", true) ||
+            logo.contains("justwatch.com/", true))) s += 30
+    if (!m.description.isNullOrBlank()) s += 6
+    if (!m.releaseInfo.isNullOrBlank()) s += 4
+    if (m.genres.isNotEmpty()) s += 4
+    return s
+}
+
+private fun pickBanners(rows: List<HomeRow>, day: Long): List<Meta> {
+    fun key(m: Meta) = SearchRank.norm(m.name).ifEmpty { m.id }
+    fun daily(m: Meta): Long = ((m.id.hashCode().toLong() * 31 + day) * 2654435761L) and 0xffffL
+    fun choose(pool: List<Meta>): List<Meta> {
+        // Se o mesmo título aparece em vários catálogos, fica a fonte com a arte melhor.
+        val best = LinkedHashMap<String, Pair<Meta, Long>>()
+        pool.forEach { m ->
+            val k = key(m)
+            val score = bannerQuality(m) + (daily(m) % 36L)
+            val cur = best[k]
+            if (cur == null || score > cur.second) best[k] = m to score
+        }
+        return best.values
+            .sortedWith(compareByDescending<Pair<Meta, Long>> { it.second }.thenBy { it.first.id })
+            .map { it.first }
+            .take(12)
+    }
+    val strict = rows.flatMap { it.items }.filter(::goodBanner)
+    val picked = choose(strict)
+    if (picked.isNotEmpty()) return picked
+    // Reserva: se nenhum catálogo moderno respondeu, aceita arte larga de outros hosts,
+    // ainda descartando pôster no lugar de fundo e canais.
+    val loose = rows.flatMap { it.items }.filter { m ->
+        if (m.type != "movie" && m.type != "series") return@filter false
+        if (Artwork.isChannel(m)) return@filter false
+        val bg = Artwork.background(m.background) ?: return@filter false
+        if (!bg.startsWith("http", true) || bg.contains("metahub.space/logo", true)) return@filter false
+        if (backgroundIsPoster(m, bg)) return@filter false
+        val id = m.id.lowercase()
+        if (id.startsWith("ia:") || id.startsWith("kc-") || id.startsWith("tv:")) return@filter false
+        val name = m.name.trim()
+        name.length in 2..70 && !(name.lowercase().let { l ->
+            listOf("tv aberta", "band ", "globo", "record", "sbt", "canal ", "sex madness", "star odyssey").any { l.contains(it) }
+        })
+    }
+    return choose(loose)
+}
+
+/**
+ * Guarda as capas da última vez em que o catálogo carregou, para a tela de escolha de perfil
+ * já abrir com imagens de verdade assim que o app inicia, antes da internet responder.
+ */
+private object BannerStore {
+    private const val PREFS = "lumen_picker"
+    private const val KEY = "banners_v2"
+
+    fun load(ctx: Context): List<Meta> {
+        return try {
+            val raw = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+                ?: return emptyList()
+            val arr = JSONArray(raw)
+            val out = ArrayList<Meta>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val genres = o.optJSONArray("genres")?.let { g ->
+                    (0 until g.length()).map { g.optString(it) }.filter { it.isNotBlank() }
+                } ?: emptyList()
+                val m = Meta(
+                    id = o.optString("id"),
+                    type = o.optString("type"),
+                    name = o.optString("name"),
+                    poster = Artwork.poster(o.optString("poster").ifBlank { null }),
+                    background = Artwork.background(o.optString("background").ifBlank { null }),
+                    logo = Artwork.logo(o.optString("logo").ifBlank { null }),
+                    releaseInfo = o.optString("releaseInfo").ifBlank { null },
+                    genres = genres,
+                )
+                if (m.id.isNotBlank() && m.name.isNotBlank() && !com.lumen.app.ContentFilter.isGame(m.id, m.name) && goodBanner(m)) out.add(m)
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun save(ctx: Context, list: List<Meta>) {
+        try {
+            val arr = JSONArray()
+            list.take(12).forEach { m ->
+                arr.put(
+                    JSONObject()
+                        .put("id", m.id)
+                        .put("type", m.type)
+                        .put("name", m.name)
+                        .put("poster", m.poster ?: "")
+                        .put("background", m.background ?: "")
+                        .put("logo", m.logo ?: "")
+                        .put("releaseInfo", m.releaseInfo ?: "")
+                        .put("genres", JSONArray(m.genres)),
+                )
+            }
+            ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY, arr.toString()).apply()
+        } catch (_: Throwable) {
+        }
+    }
+}
+
+/**
+ * Tela "Escolha o seu perfil": o topo mostra capas que se alternam com fade e zoom lento; embaixo,
+ * os perfis (até 5), o botão + quando ainda cabe mais um e o botão Editar. Ao escolher, os outros
+ * somem, o avatar vai para o centro e depois voa até a aba do perfil enquanto o app aparece.
+ */
+@Composable
+fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
+    var chosen by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<PickerDialog?>(null) }
+    var input by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf(false) }
+    var editTarget by remember { mutableStateOf<String?>(null) }
+    var shownEdit by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(editTarget) { if (editTarget != null) shownEdit = editTarget }
+    var createNew by remember { mutableStateOf(false) }
+    // Criação de perfil: a pessoa escolhe o bonequinho ou uma foto da galeria
+    // já na criação (bonequinho sorteado a cada abertura, para não ser sempre
+    // o mesmo).
+    var newPreset by remember { mutableIntStateOf(Random.nextInt(AVATAR_PRESETS.size)) }
+    var newPhoto by remember { mutableStateOf<Uri?>(null) }
+    var choosing by remember { mutableStateOf(false) }
+    val createScope = rememberCoroutineScope()
+    val galleryPick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) { newPhoto = uri; choosing = false }
+    }
+    val intro = remember { Animatable(0f) }
+    val bannerIn = remember { Animatable(0f) }
+    val uiAlpha = remember { Animatable(1f) }
+    val sel = remember { Animatable(0f) }
+    val fly = remember { Animatable(0f) }
+    val bgAlpha = remember { Animatable(1f) }
+    val rects = remember { mutableStateMapOf<String, Rect>() }
+    val firstTileFocus = remember { FocusRequester() }
+    val doneFocus = remember { FocusRequester() }
+    val pinFocus = remember { FocusRequester() }
+    val addFocus = remember { FocusRequester() }
+
+    // TV: o primeiro bloco (o primeiro perfil ou o botão Adicionar) já abre em foco,
+    // com o contorno branco. Ao fechar um diálogo ou uma tela interna, o foco volta para ele.
+    if (BuildConfig.TV) {
+        LaunchedEffect(start, vm.profiles.size, dialog, createNew, editTarget, chosen, editing) {
+            if (start && chosen == null && dialog == null && !createNew && editTarget == null) {
+                delay(60)
+                runCatching {
+                    if (editing) doneFocus.requestFocus() else firstTileFocus.requestFocus()
+                }
+            }
+        }
+    }
+
+    // Capas: usa na hora as que ficaram guardadas da última vez e troca a ordem a cada
+    // abertura, para não abrir sempre com o mesmo título; quando o catálogo novo chega,
+    // atualiza o que fica guardado para a próxima.
+    val ctx = LocalContext.current
+    val seed = remember { Random(System.nanoTime()) }
+    var idx by remember { mutableStateOf(0) }
+    // Na televisão a tela de perfis é fundo preto liso: nada de capas atrás dos perfis.
+    var banners by remember {
+        mutableStateOf(if (BuildConfig.TV) emptyList() else BannerStore.load(ctx).shuffled(seed))
+    }
+    val live = remember(vm.homeRows) { pickBanners(vm.homeRows, System.currentTimeMillis() / 86_400_000L) }
+    LaunchedEffect(banners.isEmpty()) {
+        if (banners.isEmpty()) StartupGate.bannerReady = true
+    }
+    LaunchedEffect(live) {
+        if (!BuildConfig.TV && live.isNotEmpty()) {
+            BannerStore.save(ctx, live)
+            if (banners.isEmpty() && chosen == null) {
+                banners = live.shuffled(seed)
+                idx = 0
+            }
+        }
+    }
+
+    LaunchedEffect(start) {
+        if (!start) return@LaunchedEffect
+        intro.animateTo(1.8f, tween(1650, easing = LinearEasing))
+    }
+    // A capa já aparece enquanto a abertura ainda está saindo: nada de tela preta.
+    LaunchedEffect(banners.isNotEmpty()) {
+        if (banners.isNotEmpty()) bannerIn.animateTo(1f, tween(700, easing = EaseOut))
+    }
+    val textIn = remember { Animatable(0f) }
+    LaunchedEffect(banners.isNotEmpty(), start) {
+        if (banners.isNotEmpty()) {
+            if (!start) delay(250)
+            textIn.animateTo(1f, tween(650, easing = EaseOut))
+        }
+    }
+    // Cada capa troca um pouco mais rápido que antes, mantendo a passagem suave.
+    LaunchedEffect(banners.size, chosen, start) {
+        if (!start || banners.size < 2 || chosen != null) return@LaunchedEffect
+        delay(2800)
+        while (true) {
+            delay(4700)
+            idx = (idx + 1) % banners.size
+        }
+    }
+
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = bgAlpha.value))
+            .then(if (BuildConfig.TV) Modifier.focusProperties { canFocus = false } else Modifier)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { /* bloqueia o que está por baixo */ },
+    ) {
+        val density = LocalDensity.current
+        val wPx = with(density) { maxWidth.toPx() }
+        val hPx = with(density) { maxHeight.toPx() }
+        val navInset = WindowInsets.navigationBars.getBottom(density)
+        val panelH = 250.dp + with(density) { navInset.toDp() }
+        val panelFrac = if (maxHeight > 0.dp) ((maxHeight - panelH) / maxHeight).coerceIn(0.25f, 0.85f) else 0.68f
+
+        // ---- capa do topo
+        if (banners.isNotEmpty()) {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = bannerIn.value * uiAlpha.value }) {
+                Crossfade(
+                    targetState = banners[idx.coerceIn(0, banners.size - 1)],
+                    animationSpec = tween(900, easing = FastOutSlowInEasing),
+                    label = "capa",
+                ) { m ->
+                    val zoom = remember { Animatable(1f) }
+                    LaunchedEffect(Unit) { zoom.animateTo(1.085f, tween(5600, easing = LinearEasing)) }
+                    Box(Modifier.fillMaxWidth().fillMaxHeight(0.8f).clipToBounds()) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(LocalContext.current)
+                                .data(m.background ?: m.poster)
+                                .allowHardware(false)
+                                .crossfade(450)
+                                .build(),
+                            contentDescription = m.name,
+                            contentScale = ContentScale.Crop,
+                            onSuccess = { StartupGate.bannerReady = true },
+                            modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.value; scaleY = zoom.value },
+                        )
+                    }
+                }
+                // A arte some num degradê quase preto antes do painel de perfis, como na referência.
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = 0.5f),
+                            panelFrac * 0.32f to Color.Transparent,
+                            panelFrac * 0.58f to Color.Transparent,
+                            panelFrac * 0.84f to Color(0xFF0A0702).copy(alpha = 0.72f),
+                            panelFrac to Color(0xFF0A0702).copy(alpha = 0.96f),
+                            1f to Color(0xFF0A0702),
+                        ),
+                    ),
+                )
+            }
+        }
+
+        // ---- título da capa + chamada + "Escolha o seu perfil" + perfis
+        val profiles = vm.profiles
+        val topRow = if (profiles.isEmpty()) listOf(Tile.Add) else profiles.take(3).map { Tile.Person(it) }
+        val bottomRow = buildList<Tile> {
+            profiles.drop(3).forEach { add(Tile.Person(it)) }
+            if (profiles.isNotEmpty() && profiles.size < 5) add(Tile.Add)
+            add(Tile.Edit)
+        }
+        // TV: uma única fileira — perfis, "+" e, logo ao lado dele, o lápis de gerenciar.
+        val tvRow = buildList<Tile> {
+            profiles.forEach { add(Tile.Person(it)) }
+            if (profiles.size < 5) add(Tile.Add)
+            if (profiles.isNotEmpty() && !editing) add(Tile.Edit)
+        }
+        val totalTiles = if (BuildConfig.TV) tvRow.size else topRow.size + bottomRow.size
+        if (!BuildConfig.TV) {
+            // Painel curvo do fundo dos perfis: domo raso (sobe ~14dp no centro) e gradiente
+            // quente quase preto (#26201c -> #382c24), sempre visível, igual à referência.
+            Canvas(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .height(panelH)
+                    .graphicsLayer { alpha = uiAlpha.value },
+            ) {
+                val w = size.width
+                val rise = 14.dp.toPx()
+                val path = Path().apply {
+                    moveTo(0f, rise)
+                    quadraticBezierTo(w / 2f, -rise, w, rise)
+                    lineTo(w, size.height)
+                    lineTo(0f, size.height)
+                    close()
+                }
+                drawPath(
+                    path,
+                    Brush.verticalGradient(
+                        0f to Color(0xFF26201C),
+                        0.28f to Color(0xFF2B241E),
+                        0.60f to Color(0xFF302720),
+                        1f to Color(0xFF382C24),
+                        startY = 0f,
+                        endY = size.height,
+                    ),
+                )
+            }
+        }
+        Column(
+            Modifier
+                .fillMaxSize()
+                .then(if (BuildConfig.TV) Modifier.focusProperties { canFocus = editTarget == null && !createNew } else Modifier)
+                .padding(bottom = with(density) { navInset.toDp() } + if (BuildConfig.TV) 18.dp else 8.dp),
+            // Televisão: perfis no centro da tela, sobre o fundo preto.
+            verticalArrangement = if (BuildConfig.TV) Arrangement.Center else Arrangement.Bottom,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (banners.isNotEmpty()) {
+                Crossfade(
+                    targetState = banners[idx.coerceIn(0, banners.size - 1)],
+                    animationSpec = tween(700, easing = FastOutSlowInEasing),
+                    modifier = Modifier.graphicsLayer { alpha = textIn.value * uiAlpha.value },
+                    label = "titulo",
+                ) { m ->
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        var logoOk by remember(m.id) { mutableStateOf(!m.logo.isNullOrBlank()) }
+                        if (logoOk) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(LocalContext.current).data(Artwork.logo(m.logo)).crossfade(400).build(),
+                                contentDescription = m.name,
+                                contentScale = ContentScale.Fit,
+                                onError = { logoOk = false },
+                                modifier = Modifier.fillMaxWidth(0.55f).height(64.dp),
+                            )
+                        } else {
+                            Text(
+                                m.name, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
+                                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        val caption = when {
+                            m.genres.isNotEmpty() -> m.genres.take(3).joinToString(" • ")
+                            !m.releaseInfo.isNullOrBlank() -> m.releaseInfo
+                            else -> ""
+                        }
+                        if (caption.isNotEmpty()) {
+                            Text(
+                                caption, color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(22.dp))
+            }
+            Crossfade(
+                targetState = editing,
+                animationSpec = tween(320, easing = FastOutSlowInEasing),
+                modifier = Modifier.graphicsLayer {
+                    alpha = ((intro.value - 0.2f) / 0.5f).coerceIn(0f, 1f) * uiAlpha.value
+                },
+                label = "subtitulo",
+            ) { ed ->
+                Text(
+                    if (BuildConfig.TV) (if (ed) "Gerenciar perfis:" else "Quem está assistindo?")
+                    else if (ed) "Editar perfis" else "Escolha o seu perfil",
+                    color = if (BuildConfig.TV) Color.White else Color(0xFFB3B3B3),
+                    fontSize = if (BuildConfig.TV) 36.sp else 16.sp,
+                    fontWeight = if (BuildConfig.TV) FontWeight.Medium else FontWeight.Normal,
+                )
+            }
+            Spacer(Modifier.height(if (BuildConfig.TV) 16.dp else 26.dp))
+
+            // Sempre duas fileiras, centralizadas: os perfis ocupam a de cima
+            // (até 3, um ao lado do outro) e só descem quando passa disso — o
+            // quarto fica exatamente abaixo do primeiro. Com um ou dois perfis a
+            // fileira continua no centro da tela (nada jogado para o canto), e
+            // Adicionar/Editar forma um grupo centralizado na fileira de baixo.
+            var order = 0
+            (if (BuildConfig.TV) listOf(tvRow) else listOf(topRow, bottomRow)).forEach { row ->
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = if (BuildConfig.TV) 18.dp else 4.dp),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    row.forEachIndexed { idx, t ->
+                        if (idx > 0) Spacer(Modifier.width(if (BuildConfig.TV) 34.dp else 14.dp))
+                        val myOrder = order++
+                        // os de baixo/direita entram primeiro, subindo e ganhando opacidade
+                        val d = (totalTiles - 1 - myOrder) * 0.07f
+                        val p = EaseOut.transform(((intro.value - d) / 0.7f).coerceIn(0f, 1f))
+                        Box(
+                            Modifier.width(if (BuildConfig.TV) 136.dp else 106.dp).graphicsLayer {
+                                val fade = if (t is Tile.Person && t.name == chosen) 1f else uiAlpha.value
+                                alpha = p * fade
+                                translationY = (1f - p) * 34.dp.toPx()
+                            },
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            TileView(
+                                tile = t,
+                                editing = editing,
+                                hidden = t is Tile.Person && t.name == chosen,
+                                modifier = if (BuildConfig.TV && myOrder == 0) Modifier.focusRequester(firstTileFocus) else Modifier,
+                                onBounds = { n, r -> rects[n] = r },
+                            ) {
+                                if (chosen != null) return@TileView
+                                when (t) {
+                                    is Tile.Person -> when {
+                                        editing -> editTarget = t.name
+                                        ProfilePrefs.hasPin(t.name) -> { input = ""; pinError = false; dialog = PickerDialog.Pin(t.name) }
+                                        else -> chosen = t.name
+                                    }
+                                    Tile.Add -> {
+                                        createNew = true
+                                    }
+                                    Tile.Edit -> editing = !editing
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (BuildConfig.TV && editing) {
+                var doneFocused by remember { mutableStateOf(false) }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    "Concluído",
+                    color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .then(if (BuildConfig.TV) Modifier.focusRequester(doneFocus) else Modifier)
+                        .onFocusChanged { doneFocused = it.isFocused }
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Gold)
+                        .then(if (doneFocused) Modifier.border(3.dp, Color.White, RoundedCornerShape(4.dp)) else Modifier)
+                        .clickable { editing = false }
+                        .padding(horizontal = 40.dp, vertical = 12.dp),
+                )
+            }
+        }
+
+        // ---- tela "Editar perfil", por cima de tudo
+        AnimatedVisibility(
+            visible = editTarget != null,
+            enter = slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(260)),
+            exit = slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } + fadeOut(tween(220)),
+        ) {
+            shownEdit?.let { n -> EditProfileScreen(vm, n) { editTarget = null; editing = false } }
+        }
+        // ---- criar perfil novo (tela cheia, igual editar perfil)
+        AnimatedVisibility(
+            visible = createNew,
+            enter = slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(260)),
+            exit = slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } + fadeOut(tween(220)),
+        ) {
+            if (createNew) {
+                EditProfileScreen(vm, profileName = "", onBack = { createNew = false }, create = true, onCreated = { })
+            }
+        }
+
+        // ---- avatar escolhido: vai ao centro e depois voa até a aba do perfil
+        val who = chosen
+        if (who != null) {
+            val r = rects[who]
+            if (r != null) {
+                val startC = r.center
+                val midC = androidx.compose.ui.geometry.Offset(wPx / 2f, hPx * 0.46f)
+                val itemW = (wPx - with(density) { 32.dp.toPx() }) / 4f
+                // Celular: voa até a aba Minha Netcine embaixo. Televisão: voa
+                // até o item do perfil na faixa lateral (46dp da esquerda).
+                val navC = if (BuildConfig.TV) {
+                    androidx.compose.ui.geometry.Offset(
+                        with(density) { 79.dp.toPx() },
+                        with(density) { 39.dp.toPx() },
+                    )
+                } else {
+                    androidx.compose.ui.geometry.Offset(
+                        wPx - with(density) { 16.dp.toPx() } - itemW / 2f,
+                        hPx - navInset - with(density) { 32.dp.toPx() },
+                    )
+                }
+                val sMid = 176f / 78f
+                val sNav = 26f / 78f
+                val cx = if (fly.value > 0f) lerp(midC.x, navC.x, fly.value) else lerp(startC.x, midC.x, sel.value)
+                val cy = if (fly.value > 0f) lerp(midC.y, navC.y, fly.value) else lerp(startC.y, midC.y, sel.value)
+                val sc = if (fly.value > 0f) lerp(sMid, sNav, fly.value) else lerp(1f, sMid, sel.value)
+                val sizePx = with(density) { AVATAR.toPx() }
+                val a = if (fly.value > 0.88f) 1f - (fly.value - 0.88f) / 0.12f else 1f
+                Box(
+                    Modifier
+                        .offset { IntOffset((cx - sizePx / 2f).roundToInt(), (cy - sizePx / 2f).roundToInt()) }
+                        .size(AVATAR)
+                        .graphicsLayer { scaleX = sc; scaleY = sc; alpha = a },
+                ) { ProfileAvatar(who, AVATAR) }
+            }
+        }
+    }
+
+    // ---- sequência da escolha
+    LaunchedEffect(chosen) {
+        val name = chosen ?: return@LaunchedEffect
+        coroutineScope {
+            val f = async { uiAlpha.animateTo(0f, tween(420, easing = FastOutSlowInEasing)) }
+            val s = async { sel.animateTo(1f, tween(720, easing = CubicBezierEasing(0.32f, 0f, 0.2f, 1f))) }
+            f.await(); s.await()
+        }
+        delay(950)
+        if (!vm.user?.name.equals(name, true)) {
+            vm.enterProfile(name)
+        } else {
+            vm.showProfileSheet = false
+            vm.goHome()
+        }
+        coroutineScope {
+            val f = async { fly.animateTo(1f, tween(950, easing = EaseMove)) }
+            val b = async { delay(160); bgAlpha.animateTo(0f, tween(820, easing = FastOutSlowInEasing)) }
+            f.await(); b.await()
+        }
+        onFinished()
+    }
+
+    // ---- criar perfil / PIN
+    val dlg = dialog
+    if (dlg is PickerDialog.Add) {
+        if (BuildConfig.TV) {
+            LaunchedEffect(choosing) {
+                delay(80)
+                runCatching { addFocus.requestFocus() }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { dialog = null },
+            containerColor = Color(0xFF2B2B2B),
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            title = { Text(if (choosing) "Escolha um ícone" else "Adicionar perfil", fontWeight = FontWeight.Bold) },
+            text = {
+                if (choosing) {
+                    // Segundo passo: todos os bonequinhos e a foto da galeria.
+                    // Tocar em um volta para a tela do nome já com ele escolhido.
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.focusRequester(addFocus).clickable { choosing = false }.padding(bottom = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            LIcon("back", Color.White, 20.dp)
+                            Text(
+                                "Voltar", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
+                        }
+                        Column(
+                            Modifier.fillMaxWidth().height(300.dp).verticalScroll(rememberScrollState()),
+                        ) {
+                            val cells: List<Int> = listOf(-1) + AVATAR_PRESETS.indices.toList()
+                            cells.chunked(4).forEach { rowCells ->
+                                Row(
+                                    Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    rowCells.forEach { i ->
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            if (i == -1) {
+                                                Box(
+                                                    Modifier.size(64.dp).clip(RoundedCornerShape(14.dp))
+                                                        .background(Color(0xFF3A3A3A))
+                                                        .then(
+                                                            if (newPhoto != null) Modifier.border(3.dp, Color.White, RoundedCornerShape(14.dp))
+                                                            else Modifier,
+                                                        )
+                                                        .clickable { galleryPick.launch("image/*") },
+                                                    contentAlignment = Alignment.Center,
+                                                ) { LIcon("plus", Color.White, 26.dp) }
+                                                Text(
+                                                    "Galeria", color = Muted, fontSize = 11.sp,
+                                                    modifier = Modifier.padding(top = 5.dp),
+                                                )
+                                            } else {
+                                                val pr = AVATAR_PRESETS[i]
+                                                val sel = newPhoto == null && newPreset == i
+                                                Box(
+                                                    Modifier
+                                                        .then(if (sel) Modifier.border(3.dp, Color.White, RoundedCornerShape(14.dp)) else Modifier)
+                                                        .clickable { newPreset = i; newPhoto = null; choosing = false },
+                                                ) { AvatarArt(pr.top, pr.bottom, pr.face, 64.dp, corner = 0.24f) }
+                                                Spacer(Modifier.height(19.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Primeiro passo: nome + o avatar sorteado da vez (lápis no
+                    // canto inferior direito). Tocar em qualquer parte do avatar
+                    // abre a escolha. Janela baixa: o nome nunca fica fora da tela.
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.clickable { choosing = true }) {
+                            val uri = newPhoto
+                            if (uri != null) {
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = "Foto do perfil",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(96.dp).clip(RoundedCornerShape(22.dp)),
+                                )
+                            } else {
+                                val pr = AVATAR_PRESETS[newPreset]
+                                AvatarArt(pr.top, pr.bottom, pr.face, 96.dp, corner = 0.24f)
+                            }
+                            Box(
+                                Modifier.align(Alignment.BottomEnd).offset(x = 5.dp, y = 5.dp)
+                                    .size(29.dp).clip(RoundedCornerShape(7.dp)).background(Color.White),
+                                contentAlignment = Alignment.Center,
+                            ) { LIcon("edit", Color.Black, 18.dp) }
+                        }
+                        Spacer(Modifier.height(9.dp))
+                        Text("Toque no avatar para trocar", color = Muted, fontSize = 12.5.sp)
+                        Spacer(Modifier.height(16.dp))
+                        OutlinedTextField(
+                            value = input,
+                            onValueChange = { input = it.take(20) },
+                            singleLine = true,
+                            label = { Text("Nome do perfil") },
+                            modifier = Modifier.fillMaxWidth().focusRequester(addFocus),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = if (BuildConfig.TV) Color.White else Gold, unfocusedBorderColor = Muted,
+                                focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Gold,
+                            ),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = {
+                    val created = input.trim().replace(Regex("\\s+"), " ")
+                    if (created.isNotEmpty() && vm.createProfile(created)) {
+                        val uri = newPhoto
+                        if (uri != null) {
+                            createScope.launch {
+                                withContext(Dispatchers.IO) { ProfilePrefs.savePhoto(ctx, created, uri) }
+                            }
+                        } else {
+                            ProfilePrefs.setAvatar(created, "p$newPreset")
+                        }
+                        dialog = null
+                    }
+                }) {
+                    Text("Salvar", color = Gold, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = { TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = { dialog = null }) { Text("Cancelar", color = Color.White) } },
+        )
+    }
+    if (dlg is PickerDialog.Pin) {
+        if (BuildConfig.TV) {
+            LaunchedEffect(dlg) {
+                delay(80)
+                runCatching { pinFocus.requestFocus() }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { dialog = null },
+            containerColor = Color(0xFF2B2B2B),
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            title = { Text("Perfil bloqueado", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it.filter(Char::isDigit).take(4); pinError = false },
+                        singleLine = true,
+                        isError = pinError,
+                        label = { Text("PIN de 4 dígitos") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        modifier = if (BuildConfig.TV) Modifier.focusRequester(pinFocus) else Modifier,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = if (BuildConfig.TV) Color.White else Gold, unfocusedBorderColor = Muted,
+                            focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Gold,
+                        ),
+                    )
+                    if (pinError) Text("PIN incorreto.", color = Color(0xFFFF6B6B), fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                }
+            },
+            confirmButton = {
+                TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = {
+                    if (ProfilePrefs.checkPin(dlg.name, input)) { dialog = null; chosen = dlg.name } else pinError = true
+                }) { Text("Entrar", color = Gold, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = { dialog = null }) { Text("Cancelar", color = Color.White) } },
+        )
+    }
+}
+
+@Composable
+private fun TileView(
+    tile: Tile,
+    editing: Boolean,
+    hidden: Boolean,
+    modifier: Modifier = Modifier,
+    onBounds: (String, Rect) -> Unit,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val tileShape = RoundedCornerShape(14.dp)
+    Column(
+        modifier.graphicsLayer { alpha = if (hidden) 0f else 1f }
+            .onFocusChanged { focused = it.isFocused }
+            .then(if (BuildConfig.TV && focused) Modifier.border(3.dp, Color.White, tileShape) else Modifier)
+            .clip(tileShape).clickable(onClick = onClick).padding(horizontal = 4.dp, vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.size(AVATAR),
+            contentAlignment = Alignment.Center,
+        ) {
+            when (tile) {
+                is Tile.Person -> {
+                    Box(Modifier.onGloballyPositioned { onBounds(tile.name, it.boundsInRoot()) }) {
+                        ProfileAvatar(tile.name, AVATAR)
+                    }
+                    if (editing) {
+                        val shape = RoundedCornerShape(AVATAR * 0.24f)
+                        Box(
+                            Modifier.size(AVATAR).clip(shape).background(Color.Black.copy(alpha = 0.66f))
+                                .border(1.5.dp, Color.White.copy(alpha = 0.38f), shape),
+                            contentAlignment = Alignment.Center,
+                        ) { LIcon("edit", Color.White, 30.dp, stroke = 2.2f) }
+                    }
+                }
+                Tile.Add -> Box(
+                    Modifier.size(AVATAR).clip(RoundedCornerShape(AVATAR * 0.24f)).background(Color.White.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) { LIcon("plus", Color.White, 34.dp) }
+                Tile.Edit -> Box(
+                    Modifier.size(AVATAR).clip(RoundedCornerShape(AVATAR * 0.24f))
+                        .background(if (editing) Color(0xFF505050) else Color.White.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) { if (editing) LIcon("close", Color.White, 30.dp, stroke = 2.4f) else LIcon("edit", Color.White, 30.dp) }
+            }
+        }
+        Text(
+            when (tile) {
+                is Tile.Person -> tile.name
+                Tile.Add -> "Adicionar"
+                Tile.Edit -> if (editing) "Pronto" else if (BuildConfig.TV) "Gerenciar" else "Editar"
+            },
+            color = Color.White.copy(alpha = 0.92f),
+            fontSize = if (BuildConfig.TV) 19.sp else 16.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 7.dp).graphicsLayer { alpha = 1f },
+        )
+    }
+}
