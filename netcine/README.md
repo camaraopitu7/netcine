@@ -21,6 +21,9 @@ Desenvolvido por [@camaraopitu7](https://github.com/camaraopitu7) — assinatura
 
 ## Novidades dos detalhes
 
+- No player, um toque na tela mostra ou esconde os controles (pausa, avançar, idioma, velocidade e episódios) logo após tocar, inclusive trocando de episódio ou de fonte.
+- Ao sair do aplicativo e voltar, o episódio continua do mesmo ponto na hora: o player mantém o vídeo carregado e retoma a reprodução sem recarregar a fonte.
+- As fontes e legendas do título e do próximo episódio são pré-carregadas em segundo plano, e a última fonte que tocou fica lembrada no aparelho para o vídeo abrir mais rápido.
 - Ao tocar no trailer, os controles aparecem sobre o vídeo levemente escurecido: pausar/continuar, som, barra de progresso arrastável e o tempo atual no canto direito (ex.: `00:30`). Tocar na área livre do vídeo esconde os controles; tocar de novo mostra.
 - O trailer sempre começa do início, sem retomar de onde parou.
 - O som escolhido vale para os trailers dos próximos títulos: ligado continua ligado, desligado continua desligado.

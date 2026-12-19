@@ -391,7 +391,7 @@ private fun MainContent(vm: AppViewModel) {
         }
 
         AnimatedVisibility(visible = vm.preparing, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(enabled = false) {}, contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = Gold)
             }
         }

@@ -235,9 +235,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var searchJob: Job? = null
     private var homeJob: Job? = null
     private var playJob: Job? = null
-    private var streamsJob: Job? = null
     // Lidas e escritas por corrotinas diferentes (detalhe, player, catálogos).
     private val streamCache = ConcurrentHashMap<String, List<StreamItem>>()
+    // Um único carregamento por título/episódio: detalhe, player e próximo episódio
+    // aproveitam a mesma busca em vez de repetir as requisições aos add-ons.
+    private val streamWaiters = ConcurrentHashMap<String, CompletableDeferred<List<StreamItem>>>()
+    private val streamJobs = ConcurrentHashMap<String, Job>()
+    private val subCache = ConcurrentHashMap<String, List<SubtitleItem>>()
+    private val subJobs = ConcurrentHashMap<String, Deferred<List<SubtitleItem>>>()
 
     // para o player
     private var curMeta: Meta? = null
@@ -1066,7 +1071,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         detailStack.clear()
         playing = null
         playInfos.clear()
-        streamCache.clear()
+        clearStreamCaches()
         streamInfo.clear()
         recsJob?.cancel()
         recs = emptyList()
@@ -1150,7 +1155,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         tabStack.clear()
         pageStack.clear()
         detailStack.clear()
-        streamCache.clear()
+        clearStreamCaches()
         streamInfo.clear()
         recsJob?.cancel()
         recs = emptyList()
@@ -1619,7 +1624,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val a = repo.install(url)
             addons = addons.filter { it.transportUrl != a.transportUrl } + a
             installMessage = "“${a.name}” instalado."
-            streamCache.clear()
+            clearStreamCaches()
             reloadHomeOnly()
             a
         } catch (e: Exception) {
@@ -1687,7 +1692,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (firstError.isEmpty()) firstError = friendlyError(e)
             }
         }
-        streamCache.clear()
+        clearStreamCaches()
         addons = repo.loadAddons()
         reloadHomeOnly()
         installBusy = false
@@ -1746,7 +1751,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         repo.remove(a.transportUrl)
         addons = addons.filter { it.transportUrl != a.transportUrl }
         installMessage = "“${a.name}” removido."
-        streamCache.clear()
+        clearStreamCaches()
         reloadHomeOnly()
     }
 
@@ -1844,6 +1849,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         detail = d
         com.lumen.app.ui.Preload.warmBackdrop(getApplication<Application>().applicationContext, m)
         warmTranslations(m)
+        // Já começa a preparar as fontes do título (e legendas) antes mesmo de o
+        // restante da tela carregar, para o "Assistir" abrir sem espera.
+        if (Artwork.isLive(m.id, m.type) || m.type == "movie") {
+            warmPlayback(m.type, m.id)
+        } else if (m.videos.isNotEmpty()) {
+            target(m).video?.let { warmPlayback(m.type, it.id) }
+        } else {
+            latestFor(m.id)?.takeIf { !it.done }?.key?.let { warmPlayback(m.type, it) }
+        }
         // O trailer começa a ser procurado já na abertura, para tocar sozinho
         // assim que a tela de detalhes aparece, sem tela preta esperando; o
         // endereço do vídeo já é resolvido junto para o primeiro quadro sair rápido.
@@ -1865,9 +1879,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch {
-            // Aquece as fontes já ao abrir: canal ao vivo e filme usam o próprio id.
-            val quickWarm = if (Artwork.isLive(m.id, m.type) || m.type == "movie") m.id else null
-            if (quickWarm != null) launch { runCatching { cachedStreams(m.type, quickWarm) } }
+            // Aquece as fontes já ao abrir: canal ao vivo e filme usam o próprio id;
+            // séries que já vieram com episódios aquecem o que vai continuar.
+            val seeded = if (Artwork.isLive(m.id, m.type) || m.type == "movie") m.id else null
+            if (seeded == null && m.videos.isNotEmpty()) {
+                target(m).video?.let { warmPlayback(m.type, it.id) }
+            }
             val full = repo.meta(addons, m.type, m.id)
             val shown = if (full != null) {
                 full.copy(
@@ -1909,9 +1926,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 mergedShown.type == "movie" -> mergedShown.id
                 else -> target(mergedShown).video?.id
             }
-            if (warmId != null && warmId != quickWarm) {
-                launch { runCatching { cachedStreams(mergedShown.type, warmId) } }
-            }
+            if (warmId != null) warmPlayback(mergedShown.type, warmId)
         }
     }
 
@@ -1931,8 +1946,91 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun streamsKey(type: String, id: String) = "$type|$id"
+
+    private fun hasSubtitleAddons(): Boolean =
+        addons.any { a -> a.resources.any { it.name.equals("subtitles", ignoreCase = true) } }
+
+    /**
+     * Inicia (ou reaproveita) a busca das fontes em segundo plano. O primeiro lote
+     * já libera o player; os add-ons mais lentos continuam chegando e ampliando a
+     * lista para uma troca automática, sem repetir requisições já feitas.
+     */
+    private fun warmStreams(type: String, id: String): CompletableDeferred<List<StreamItem>> {
+        val key = streamsKey(type, id)
+        streamCache[key]?.let { return CompletableDeferred(it) }
+        streamWaiters[key]?.let { if (!it.isCompleted) return it }
+        val deferred = CompletableDeferred<List<StreamItem>>()
+        streamWaiters[key] = deferred
+        val job = viewModelScope.launch {
+            try {
+                withTimeoutOrNull(15_000) {
+                    repo.streamsFlow(addons, type, id).collect { r ->
+                        streamInfo[key] = r
+                        if (r.items.isNotEmpty()) {
+                            streamCache[key] = r.items
+                            if (!deferred.isCompleted) deferred.complete(r.items)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Um add-on com problema não impede os outros de responder.
+            } finally {
+                if (!deferred.isCompleted) {
+                    deferred.complete(streamCache[key] ?: emptyList())
+                }
+            }
+        }
+        streamJobs[key] = job
+        job.invokeOnCompletion {
+            streamWaiters.remove(key, deferred)
+            streamJobs.remove(key, job)
+        }
+        return deferred
+    }
+
+    /** Legendas também ficam em cache: evita esperar de novo na troca ou reabertura. */
+    private fun warmSubs(type: String, id: String): Deferred<List<SubtitleItem>>? {
+        if (!hasSubtitleAddons()) return null
+        val key = streamsKey(type, id)
+        subCache[key]?.let { return CompletableDeferred(it) }
+        subJobs[key]?.let { if (it.isActive) return it }
+        val job = viewModelScope.async {
+            val list = try {
+                withTimeoutOrNull(8_000) { repo.subtitles(addons, type, id) } ?: emptyList()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (list.isNotEmpty()) subCache[key] = list
+            list
+        }
+        subJobs[key] = job
+        job.invokeOnCompletion { subJobs.remove(key, job) }
+        return job
+    }
+
+    /** Aquece fontes e legendas de algo que está prestes a tocar. */
+    private fun warmPlayback(type: String, id: String) {
+        warmStreams(type, id)
+        warmSubs(type, id)
+    }
+
+    private fun clearStreamCaches() {
+        streamCache.clear()
+        subCache.clear()
+        streamWaiters.clear()
+        subJobs.values.forEach { it.cancel() }
+        subJobs.clear()
+        streamJobs.values.forEach { it.cancel() }
+        streamJobs.clear()
+    }
+
     private suspend fun cachedStreams(type: String, id: String): List<StreamItem> {
-        val key = "$type|$id"
+        val key = streamsKey(type, id)
         streamCache[key]?.let { return it }
         val r = repo.streams(addons, type, id)
         streamInfo[key] = r
@@ -1988,28 +2086,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * demais chegando em segundo plano. É o que faz o "Assistir" abrir rápido.
      */
     private suspend fun firstStreams(m: Meta, id: String): List<StreamItem> {
-        val key = "${m.type}|$id"
+        val key = streamsKey(m.type, id)
         streamCache[key]?.let { return it }
-        val first = CompletableDeferred<List<StreamItem>>()
-        streamsJob?.cancel()
-        streamsJob = viewModelScope.launch {
-            try {
-                repo.streamsFlow(addons, m.type, id).collect { r ->
-                    streamInfo[key] = r
-                    if (r.items.isNotEmpty()) {
-                        streamCache[key] = r.items
-                        if (!first.isCompleted) first.complete(r.items)
-                    }
-                }
-                if (!first.isCompleted) first.complete(emptyList())
-            } catch (e: CancellationException) {
-                if (!first.isCompleted) first.complete(emptyList())
-                throw e
-            }
-        }
+        val pending = warmStreams(m.type, id)
         // Teto curto: o player abre com o primeiro add-on que responder e os
         // demais continuam chegando em segundo plano.
-        return withTimeoutOrNull(4_800) { first.await() } ?: emptyList()
+        return withTimeoutOrNull(4_800) { pending.await() } ?: streamCache[key] ?: emptyList()
     }
 
     /** Explica com clareza por que não há vídeo, em vez de uma mensagem genérica. */
@@ -2152,6 +2234,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playJob = viewModelScope.launch {
             preparing = true
             try {
+                // Antes mesmo de buscar episódios, já aquece a fonte que vai tocar.
+                if (Artwork.isLive(m.id, m.type) || m.type == "movie") {
+                    warmPlayback(m.type, m.id)
+                } else if (m.videos.isNotEmpty()) {
+                    target(m).video?.let { warmPlayback(m.type, it.id) }
+                } else {
+                    latestFor(m.id)?.takeIf { !it.done }?.key?.let { warmPlayback(m.type, it) }
+                }
                 var full = if (m.type == "series" && m.videos.isEmpty()) repo.meta(addons, m.type, m.id) ?: m else m
                 if (m.type == "series" && full.videos.isEmpty()) {
                     full = runCatching { repo.fallbackMeta(addons, m.type, full.id, full.name) }.getOrNull() ?: full
@@ -2221,25 +2311,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun prefetchNext() {
         val m = curMeta ?: return
         val n = nextVideo() ?: return
-        if (streamCache["${m.type}|${n.id}"] != null || downloads.localUri(n.id) != null) return
-        if (prefetching == n.id) return
-        prefetching = n.id
-        viewModelScope.launch {
-            try {
-                runCatching {
-                    withTimeoutOrNull(8_000) {
-                        repo.streamsFlow(addons, m.type, n.id).collect { r ->
-                            if (r.items.isNotEmpty()) streamCache["${m.type}|${n.id}"] = r.items
-                        }
-                    }
-                }
-            } finally {
-                if (prefetching == n.id) prefetching = null
-            }
-        }
+        if (downloads.localUri(n.id) != null) return
+        // Busca fontes e legendas do próximo episódio em segundo plano; o cache
+        // evita repetir a busca quando ele começar de fato.
+        warmPlayback(m.type, n.id)
     }
-
-    private var prefetching: String? = null
 
     fun playNext() {
         val m = curMeta ?: return
@@ -2318,12 +2394,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val live = Artwork.isLive(m.id, m.type) || (video != null && Artwork.isLive(video.id, m.type))
             // A legenda é buscada junto com as fontes: assim ela não soma
             // segundos ao início do vídeo. Canal ao vivo não tem legenda.
+            val subsKey = streamsKey(m.type, key)
             val subsJob: Deferred<List<SubtitleItem>>? =
-                if (!live && addons.any { a -> a.resources.any { it.name == "subtitles" } }) {
-                    viewModelScope.async<List<SubtitleItem>> {
-                        withTimeoutOrNull(1_200) { repo.subtitles(addons, m.type, key) } ?: emptyList()
-                    }
-                } else null
+                if (!live && subCache[subsKey] == null) warmSubs(m.type, key) else null
             if (!reuse && wifiOnlyPlay && downloads.localUri(key) == null && !isOnWifi(getApplication())) {
                 preparing = false
                 toast("A reprodução só no Wi-Fi está ligada. Conecte-se a um Wi-Fi ou mude isso em Configurações do aplicativo.")
@@ -2339,10 +2412,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     val remembered = if (adPreferred || live) null else lastSource(key)
                     if (remembered != null) {
-                        // Fonte que já tocou neste aparelho: o vídeo abre na hora.
+                        // Fonte que já tocou neste aparelho: o vídeo abre na hora,
+                        // enquanto as demais fontes continuam sendo buscadas em segundo plano.
                         cand = listOf(remembered)
                         candPending = true
-                        viewModelScope.launch { runCatching { firstStreams(m, key) } }
+                        warmStreams(m.type, key)
                     } else {
                         candPending = false
                         val list = firstStreams(m, key)
@@ -2365,7 +2439,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 toast("Esta fonte não tem um link de vídeo válido. Tente outro add-on.")
                 return
             }
-            val subs: List<SubtitleItem> = subsJob?.await() ?: emptyList()
+            val subs: List<SubtitleItem> = subCache[subsKey]
+                ?: (subsJob?.let { withTimeoutOrNull(900) { it.await() } } ?: emptyList())
+                .also { if (it.isNotEmpty()) subCache[subsKey] = it }
 
             val allEps = if (video != null) sortedVideos(m) else emptyList()
             val entry = entryFor(key)

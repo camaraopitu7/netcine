@@ -393,6 +393,9 @@ fun PlayerOverlay(
     var started by remember(req) { mutableStateOf(false) }
     var lastSeekTarget by remember(req) { mutableLongStateOf(-1L) }
     var lastSeekAt by remember(req) { mutableLongStateOf(0L) }
+    // Voltou do segundo plano de onde estava tocando? Retoma sozinho, sem
+    // recriar o player nem perder o que já estava carregado.
+    var resumeOnReturn by remember(req) { mutableStateOf(false) }
 
     val exo = remember(req) {
         // O UA precisa ir também na mídia, não só no add-on.
@@ -403,8 +406,8 @@ fun PlayerOverlay(
             .setBufferDurationsMs(
                 if (req.live) 800 else 20_000,
                 if (req.live) 12_000 else 90_000,
-                if (req.live) 300 else 1_000,
-                if (req.live) 800 else 1_500,
+                if (req.live) 250 else 600,
+                if (req.live) 600 else 1_200,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -595,7 +598,21 @@ fun PlayerOverlay(
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         reportProgress()
-        exo.pause()
+        if (exo.playWhenReady) {
+            resumeOnReturn = true
+            exo.pause()
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        // Ao voltar, o player continua com o mesmo buffer: só retoma a reprodução,
+        // sem recriar o ExoPlayer nem buscar a fonte de novo.
+        if (resumeOnReturn) {
+            resumeOnReturn = false
+            if (error == null && !Cast.connected && exo.playbackState != Player.STATE_ENDED) {
+                exo.play()
+                touch++
+            }
+        }
     }
 
     // Com uma TV conectada, o vídeo vai para ela e o player local fica parado.
@@ -609,17 +626,18 @@ fun PlayerOverlay(
         onDispose { if (Cast.connected) Cast.stop() }
     }
 
-    // Perto do fim, já busca as fontes do próximo episódio: ao passar, ele abre na hora.
-    LaunchedEffect(req, canNext) {
-        if (!canNext) return@LaunchedEffect
+    // Perto do fim (ou logo depois de começar), já busca fontes e legendas do
+    // próximo episódio: ao passar, ele abre na hora.
+    LaunchedEffect(req, canNext, started) {
+        if (!canNext || !started) return@LaunchedEffect
         var asked = false
         while (!asked) {
             val d = if (dur > 0) dur else req.durMs
-            if (d > 0L && started && d - pos <= 150_000L) {
+            if (d > 0L && (pos >= 5_000L || d - pos <= 150_000L)) {
                 asked = true
                 onPrefetchNext()
             }
-            delay(2_000)
+            delay(1_500)
         }
     }
 
@@ -832,6 +850,38 @@ fun PlayerOverlay(
 
     ImeBackHandler(enabled = panel != null) { panel = null }
 
+    // Os gestos ficam em corrotinas de longa duração: leem sempre a ação mais
+    // recente (sem prender estados antigos ao trocar de episódio ou de fonte).
+    val tapOn = rememberUpdatedState<() -> Unit>({
+        touch++
+        when {
+            panel != null -> panel = null
+            locked -> Unit
+            creditsVisible -> creditsDismissed = true
+            else -> visible = !visible
+        }
+    })
+    val tapDouble = rememberUpdatedState<(Offset, Int) -> Unit>({ off, width ->
+        if (!locked && panel == null && !req.live) {
+            val right = off.x > width / 2
+            seekBy(if (right) 10_000L else -10_000L)
+            ripple = if (right) 1 else -1
+            touch++
+            visible = true
+        }
+    })
+    val dragBrightness = rememberUpdatedState<(Float) -> Unit>({ v ->
+        applyBrightness(v)
+        touch++
+    })
+    val bumpTouch = rememberUpdatedState<() -> Unit>({ touch++ })
+    fun Modifier.playerTapLayer(): Modifier = this.fillMaxSize().pointerInput(Unit) {
+        detectTapGestures(
+            onTap = { tapOn.value() },
+            onDoubleTap = { off -> tapDouble.value(off, size.width) },
+        )
+    }
+
     Box(
         Modifier.fillMaxSize().background(Color.Black)
             .focusRequester(rootFocus)
@@ -872,6 +922,9 @@ fun PlayerOverlay(
                 // TextureView: acompanha as animações do Compose sem ficar preta (SurfaceView ficava).
                 (LayoutInflater.from(ctx).inflate(R.layout.player_texture, null, false) as PlayerView).apply {
                     useController = false
+                    isClickable = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                 }
@@ -883,30 +936,7 @@ fun PlayerOverlay(
         )
 
         // Toques: um toque mostra ou esconde, dois toques pulam 10 s.
-        Box(
-            Modifier.fillMaxSize().pointerInput(locked) {
-                detectTapGestures(
-                    onTap = {
-                        touch++
-                        when {
-                            panel != null -> panel = null
-                            locked -> Unit
-                            creditsVisible -> creditsDismissed = true
-                            else -> visible = !visible
-                        }
-                    },
-                    onDoubleTap = { off ->
-                        if (!locked && panel == null && !req.live) {
-                            val right = off.x > size.width / 2
-                            seekBy(if (right) 10_000L else -10_000L)
-                            ripple = if (right) 1 else -1
-                            touch++
-                            visible = true
-                        }
-                    },
-                )
-            },
-        )
+        Box(Modifier.playerTapLayer())
 
         ripple?.let { side ->
             Box(
@@ -972,9 +1002,8 @@ fun PlayerOverlay(
                     Text("${(brightness * 100).toInt()}%", fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f), modifier = Modifier.padding(top = 3.dp))
                     Box(
                         Modifier.padding(top = 8.dp).width(46.dp).height(150.dp).pointerInput(Unit) {
-                            detectVerticalDragGestures(onDragStart = { touch++ }) { change, _ ->
-                                applyBrightness((1f - change.position.y / size.height).coerceIn(0.05f, 1f))
-                                touch++
+                            detectVerticalDragGestures(onDragStart = { bumpTouch.value() }) { change, _ ->
+                                dragBrightness.value((1f - change.position.y / size.height).coerceIn(0.05f, 1f))
                                 change.consume()
                             }
                         },
