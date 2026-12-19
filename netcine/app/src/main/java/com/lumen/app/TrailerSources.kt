@@ -108,11 +108,20 @@ object TrailerSources {
     suspend fun titles(name: String, imdbId: String?, year: String? = null): List<String> {
         val clean = name.trim()
         if (clean.isEmpty()) return emptyList()
-        cachedTitles(clean, imdbId)?.let { return it }
+        // Nomes curados (pt ↔ en) entram antes de qualquer serviço: "Duna" ↔ "Dune",
+        // "Round 6" ↔ "Squid Game", "Avatar: A Lenda de Aang" ↔ "Avatar: The Last Airbender".
+        val known = Titles.titleSearchNames(clean)
+        fun withKnown(list: List<String>): List<String> {
+            val merged = LinkedHashSet<String>()
+            known.forEach { merged += it }
+            list.forEach { v -> v.trim().takeIf { it.isNotEmpty() }?.let { merged += it } }
+            return merged.toList()
+        }
+        cachedTitles(clean, imdbId)?.let { return withKnown(it) }
         val key = titleKey(clean, imdbId)
         val now = System.currentTimeMillis()
         val tried = prefs?.getLong("ta_$key", 0L) ?: 0L
-        if (tried > 0 && now - tried < 12 * 60 * 60_000L) return listOf(clean)
+        if (tried > 0 && now - tried < 12 * 60 * 60_000L) return withKnown(emptyList())
 
         val multiWord = SearchRank.tokens(clean).size >= 2
         val triple = coroutineScope {
@@ -141,13 +150,14 @@ object TrailerSources {
         val translatorAlias = triple.third
             ?.takeIf { it.isNotBlank() && it.length <= 80 && SearchRank.norm(it) != normClean }
         val out = LinkedHashSet<String>()
+        known.forEach { out += it }
         out += clean
         jwVariants.take(4).forEach { out += it }
         wikiAliases.take(3).forEach { out += it }
         if (jwVariants.isEmpty() && wikiAliases.isEmpty()) translatorAlias?.let { out += it }
 
-        val list = out.toList()
-        val found = out.size > 1
+        val list = withKnown(out.toList())
+        val found = list.size > 1
         if (found) titleCache[key] = list
         val ed = prefs?.edit() ?: return list
         if (found) ed.putString("tt_$key", list.joinToString("\n"))

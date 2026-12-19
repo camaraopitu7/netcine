@@ -455,17 +455,25 @@ class Repository(private val context: Context) {
      * Completa metadados de um título abrindo outra fonte pelo nome. Serve quando o
      * add-on escolhido devolve o título sem sinopse ou com episódios sem resumo.
      */
-    suspend fun fallbackMeta(addons: List<Addon>, type: String, id: String, name: String): Meta? {
-        val n = SearchRank.norm(name)
-        if (n.isEmpty()) return null
-        val found = runCatching { search(addons, name) }.getOrDefault(emptyList())
+    suspend fun fallbackMeta(addons: List<Addon>, type: String, id: String, name: String, base: Meta? = null): Meta? {
+        val clean = name.trim()
+        val keys = Titles.titleSearchNames(clean).map { SearchRank.norm(it) }.filter { it.isNotEmpty() }.toSet()
+        if (keys.isEmpty()) return null
+        val baseYear = base?.let { titleYear(it) }
+        val found = runCatching { search(addons, clean) }.getOrDefault(emptyList())
         val cands = found
             .filter { it.id != id && it.type == type && !ContentFilter.isGame(it.id, it.name) }
             .filter {
                 val m = SearchRank.norm(it.name)
-                m == n || m.startsWith(n) || n.startsWith(m)
+                keys.any { k -> m == k || m.startsWith(k) || k.startsWith(m) }
             }
-            .sortedByDescending { SearchRank.score(it, name) }
+            // Mesmo nome localizado em outra fonte, mas ano diferente: é outra obra
+            // (ex.: Avatar animação 2005 x Avatar live action 2024).
+            .filter {
+                val y = titleYear(it)
+                baseYear == null || y == null || y == baseYear
+            }
+            .sortedByDescending { SearchRank.score(it, clean) }
             .distinctBy { it.id }
             .take(2)
         var best: Meta? = null

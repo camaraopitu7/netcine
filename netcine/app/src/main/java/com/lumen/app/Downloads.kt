@@ -52,10 +52,10 @@ data class DlItem(
     val label: String get() = if (isEpisode) "$name T$season:E$episode" else name
 }
 
-fun DlItem.toMeta() = Meta(
+fun DlItem.toMeta() = Titles.localizeMeta(Meta(
     id = id, type = type, name = name, poster = poster,
     background = background, genres = genres,
-)
+))
 
 /**
  * Baixa o vídeo para o armazenamento interno e privado do aplicativo

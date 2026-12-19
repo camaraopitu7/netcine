@@ -7,14 +7,14 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sqrt
 
-fun SavedTitle.toMeta() = Meta(
+fun SavedTitle.toMeta() = Titles.localizeMeta(Meta(
     id = id, type = type, name = name, poster = Artwork.poster(poster),
     background = Artwork.background(background), genres = genres,
-)
-fun WatchEntry.toMeta() = Meta(
+))
+fun WatchEntry.toMeta() = Titles.localizeMeta(Meta(
     id = id, type = type, name = name, poster = Artwork.poster(poster),
     background = Artwork.background(background), genres = genres,
-)
+))
 
 /**
  * Recomendações no estilo dos serviços de streaming. Sinais do gosto da pessoa:

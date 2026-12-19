@@ -362,7 +362,7 @@ object AddonApi {
         }
         videos.sortWith(compareBy<Video>({ it.season }, { it.episode }))
 
-        return Meta(
+        val parsed = Meta(
             id = id,
             type = o.str("type") ?: defaultType,
             name = name,
@@ -385,6 +385,7 @@ object AddonApi {
                 ?.takeIf { it.isNotBlank() && !it.equals("N/A", true) && !it.equals("Not Rated", true) },
             posterShape = o.str("posterShape")?.takeIf { it.isNotBlank() },
         )
+        return Titles.localizeMeta(parsed)
     }
 
     /** "53 min" / "53" / "1h 5min" -> "53m" / "1h 5m". */
