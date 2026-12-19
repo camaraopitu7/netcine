@@ -22,6 +22,7 @@ Desenvolvido por [@camaraopitu7](https://github.com/camaraopitu7) — assinatura
 ## Novidades dos detalhes
 
 - No player, um toque na tela mostra ou esconde os controles (pausa, avançar, idioma, velocidade e episódios) logo após tocar, inclusive trocando de episódio ou de fonte.
+- Na tela bloqueada, o vídeo continua aparecendo e tocando; toques fora da bolinha do cadeado não fazem nada, e é preciso tocar nela duas vezes (expandir e depois desbloquear) para voltar aos controles.
 - Ao sair do aplicativo e voltar, o episódio continua do mesmo ponto na hora: o player mantém o vídeo carregado e retoma a reprodução sem recarregar a fonte.
 - As fontes e legendas do título e do próximo episódio são pré-carregadas em segundo plano, e a última fonte que tocou fica lembrada no aparelho para o vídeo abrir mais rápido.
 - Ao tocar no trailer, os controles aparecem sobre o vídeo levemente escurecido: pausar/continuar, som, barra de progresso arrastável e o tempo atual no canto direito (ex.: `00:30`). Tocar na área livre do vídeo esconde os controles; tocar de novo mostra.

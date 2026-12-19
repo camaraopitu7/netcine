@@ -1387,9 +1387,11 @@ private fun BoxScope.CreditsButtons(
 }
 
 /**
- * Tela bloqueada como na referência: fundo preto (o vídeo segue tocando por trás), selo de
- * classificação no canto e, embaixo, um círculo branco que no primeiro toque se expande
- * numa pílula "Desbloquear controles?". O segundo toque desbloqueia.
+ * Tela bloqueada: o vídeo continua visível e tocando por trás, com apenas um
+ * leve degradê na parte de baixo para leitura dos textos. O selo de classificação
+ * fica no canto e a bolinha branca do cadeado embaixo: só ela responde ao toque.
+ * O primeiro toque na bolinha a expande em "Desbloquear controles?"; o segundo
+ * desbloqueia. Toques no resto da tela são absorvidos sem fazer nada.
  */
 @Composable
 private fun LockScreen(rating: String?, expanded: Boolean, onTap: () -> Unit) {
@@ -1405,11 +1407,20 @@ private fun LockScreen(rating: String?, expanded: Boolean, onTap: () -> Unit) {
         label = "pillText",
     )
     Box(
-        Modifier.fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.97f))
-            .pointerInput(Unit) { detectTapGestures(onTap = { tapState.value() }) }
-            .windowInsetsPadding(WindowInsets.displayCutout),
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout),
     ) {
+        // Fora da bolinha: só absorve o toque (não expande, não desbloqueia e não
+        // deixa o gesto chegar aos controles escondidos por baixo).
+        Box(
+            Modifier.matchParentSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.55f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = 0.45f),
+                    ),
+                )
+                .pointerInput(Unit) { detectTapGestures(onTap = {}) },
+        )
         if (!rating.isNullOrBlank()) {
             RatingCard(rating, Modifier.align(Alignment.TopStart).padding(start = 28.dp, top = 24.dp))
         }
@@ -1418,7 +1429,8 @@ private fun LockScreen(rating: String?, expanded: Boolean, onTap: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
-                Modifier.height(60.dp).width(pillWidth).clip(RoundedCornerShape(50)).background(Color.White),
+                Modifier.height(60.dp).width(pillWidth).clip(RoundedCornerShape(50)).background(Color.White)
+                    .pointerInput(Unit) { detectTapGestures(onTap = { tapState.value() }) },
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
@@ -1444,8 +1456,8 @@ private fun LockScreen(rating: String?, expanded: Boolean, onTap: () -> Unit) {
                 modifier = Modifier.padding(top = 16.dp),
             )
             Text(
-                "Toque para desbloquear",
-                color = Color.White.copy(alpha = 0.7f),
+                "Toque no cadeado para desbloquear",
+                color = Color.White.copy(alpha = 0.8f),
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 4.dp),
             )
