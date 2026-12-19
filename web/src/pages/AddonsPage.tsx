@@ -82,7 +82,7 @@ export function AddonsPage() {
   const install = async (raw: string) => {
     const target = raw.trim()
     if (!target) {
-      setError('Cole o link do add-on (manifest.json, stremio:// ou a página do add-on).')
+      setError('Cole o link do add-on (manifest.json ou a página do add-on).')
       return
     }
     setBusy(true)
@@ -120,7 +120,7 @@ export function AddonsPage() {
         <div>
           <span className="kicker">Extensões</span>
           <h1>Add-ons</h1>
-          <p>Os mesmos add-ons do Stremio trazem catálogos, detalhes, fontes e legendas. No navegador, só links diretos de vídeo tocam.</p>
+          <p>Os add-ons trazem catálogos, detalhes, fontes e legendas. No navegador, só links diretos de vídeo tocam.</p>
         </div>
         <div className="page-head-stats">
           <div><strong>{addons.length}</strong><span>instalados</span></div>
@@ -142,7 +142,7 @@ export function AddonsPage() {
               className="input"
               value={url}
               onChange={(e) => { setUrl(e.target.value); setError('') }}
-              placeholder="Cole aqui o link do add-on (manifest.json ou stremio://)"
+              placeholder="Cole aqui o link do add-on (manifest.json ou página do add-on)"
               aria-label="Link do add-on"
               autoComplete="off"
               spellCheck={false}
@@ -155,7 +155,7 @@ export function AddonsPage() {
         </form>
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="install-hint">
-          <span><Icon name="info" size={15} /> Aceita manifest.json, stremio:// e a página do add-on.</span>
+          <span><Icon name="info" size={15} /> Aceita o link do manifest.json ou a página do add-on.</span>
           <button className="link-btn" onClick={() => void openDirectory()}>
             <Icon name="grid" size={15} /> Explorar diretório de add-ons
           </button>

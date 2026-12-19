@@ -227,8 +227,8 @@ export function SettingsPage() {
             </div>
           </div>
           <p>
-            Interface inspirada na versão de TV, adaptada para teclado, mouse e toque. Os catálogos vêm dos add-ons do Stremio;
-            o Netcine não hospeda vídeos. Reprodução depende dos links enviados por cada add-on e das regras do servidor.
+            Interface inspirada na versão de TV, adaptada para teclado, mouse e toque. O Netcine reúne filmes e séries de várias fontes;
+            não hospeda vídeos. A reprodução depende dos links enviados por cada add-on e das regras do servidor.
           </p>
           <p className="small muted">
             Dica para TV: conecte um teclado/controle e use as setas para navegar, Enter para abrir e Esc/Voltar para retornar.

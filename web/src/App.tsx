@@ -18,7 +18,7 @@ import { EmptyState } from './components/Misc'
 import { Icon } from './components/Icon'
 
 const TITLES: Record<string, string> = {
-  '/': 'Netcine — filmes, séries e clipes',
+  '/': 'Netcine — filmes e séries',
   '/filmes': 'Filmes · Netcine',
   '/series': 'Séries · Netcine',
   '/clipes': 'Clipes e trailers · Netcine',
@@ -162,7 +162,7 @@ export default function App() {
       {!isPlayer && (
         <footer className="site-foot">
           <span className="foot-brand"><img src={`${(import.meta as any).env?.BASE_URL || './'}icons/mark.png`} alt="" /> NETCINE</span>
-          <span>Feito para TV, celular e computador · catálogos via add-ons do Stremio</span>
+          <span>Feito para TV, celular e computador · filmes e séries de várias fontes</span>
           <button className="link-btn" onClick={() => navigate('/ajustes')}><Icon name="settings" size={14} /> Ajustes</button>
         </footer>
       )}
