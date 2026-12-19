@@ -14,7 +14,6 @@ import { Tr } from '../components/Tr'
 import { Row } from '../components/Row'
 import { ClipCard, ClipModal } from '../components/ClipModal'
 import { SectionTitle, toast } from '../components/Misc'
-import { useTranslated } from '../lib/translate'
 
 function mergeVideos(a: Video[], b: Video[]): Video[] {
   const map = new Map<string, Video>()
@@ -112,7 +111,7 @@ export function DetailsPage({ route }: { route: Route }) {
       setLoading(false)
       const needsMore = !m.description?.trim() || (m.type === 'series' && m.videos.length === 0)
       if (needsMore) {
-        const fb = await fallbackMeta(addons, type, id, m.name).catch(() => null)
+        const fb = await fallbackMeta(addons, type, id, m.name, m).catch(() => null)
         if (!cancelled && fb) setMeta((prev) => (prev ? completeMeta(prev, fb) : prev))
       }
     }
@@ -170,7 +169,7 @@ export function DetailsPage({ route }: { route: Route }) {
   // Episódios / temporadas
   const seasons = useMemo(() => {
     if (!meta) return [] as number[]
-    return [...new Set(meta.videos.filter((v) => v.season > 0).map((v) => v.season))].sort((a, b) => a - b)
+    return [...new Set(meta.videos.filter((v) => v.season > 0 && v.episode > 0).map((v) => v.season))].sort((a, b) => a - b)
   }, [meta])
 
   const resume = useMemo(() => {
@@ -182,7 +181,7 @@ export function DetailsPage({ route }: { route: Route }) {
   const selectedSeason = season ?? resume?.season ?? seasons[0] ?? 1
   const episodes = useMemo(() => {
     if (!meta) return [] as Video[]
-    const list = meta.videos.filter((v) => v.season === selectedSeason)
+    const list = meta.videos.filter((v) => v.season === selectedSeason && v.season > 0 && v.episode > 0)
     return list.sort((a, b) => a.episode - b.episode)
   }, [meta, selectedSeason])
 
@@ -425,7 +424,7 @@ export function DetailsPage({ route }: { route: Route }) {
         {similar.length > 0 && (
           <Row
             title="Parecidos com este"
-            subtitle={`Pelo gênero e pelo estilo de ${meta.name}`}
+            subtitle={<>Pelo gênero e pelo estilo de <Tr text={meta.name} /></>}
             items={similar}
             onOpen={(m) => navigate(detailsUrl(m.type, m.id))}
           />

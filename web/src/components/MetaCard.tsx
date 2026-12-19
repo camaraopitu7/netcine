@@ -1,7 +1,9 @@
 import type { KeyboardEvent } from 'react'
 import type { Meta } from '../lib/types'
 import { Poster } from './Poster'
-import { runtimeShort } from '../lib/util'
+import { runtimeShort, genrePt } from '../lib/util'
+import { useTranslated } from '../lib/translate'
+import { localizeMetaName } from '../lib/titles'
 
 interface MetaCardProps {
   meta: Meta
@@ -14,8 +16,10 @@ interface MetaCardProps {
 }
 
 export function MetaCard({ meta, onOpen, progress, wide, eager, badge, onKeyNav }: MetaCardProps) {
+  const { text: name, ready } = useTranslated(localizeMetaName(meta.name, meta))
   const runtime = runtimeShort(meta.runtime)
   const pct = progress && progress > 0 ? Math.min(100, Math.round(progress * 100)) : 0
+  const title = ready && name ? name : ''
   return (
     <button
       className={`meta-card ${wide ? 'wide' : ''}`}
@@ -32,7 +36,8 @@ export function MetaCard({ meta, onOpen, progress, wide, eager, badge, onKeyNav 
           onKeyNav?.(e, -1)
         }
       }}
-      title={meta.name}
+      title={title || undefined}
+      aria-label={title || undefined}
     >
       <div className="meta-card-art">
         <Poster meta={meta} eager={eager} />
@@ -47,12 +52,12 @@ export function MetaCard({ meta, onOpen, progress, wide, eager, badge, onKeyNav 
         <span className="meta-card-hover">
           <span className="meta-card-play">▶</span>
           <span className="meta-card-info">
-            <strong>{meta.name}</strong>
-            <em>{[meta.releaseInfo?.slice(0, 4), runtime, meta.genres[0]].filter(Boolean).join(' · ')}</em>
+            <strong>{title || <span className="shimmer-line" aria-hidden="true" />}</strong>
+            <em>{[meta.releaseInfo?.slice(0, 4), runtime, meta.genres[0] ? genrePt(meta.genres[0]) : null].filter(Boolean).join(' · ')}</em>
           </span>
         </span>
       </div>
-      <span className="meta-card-title">{meta.name}</span>
+      <span className="meta-card-title">{title || <span className="shimmer-line" aria-hidden="true" />}</span>
     </button>
   )
 }

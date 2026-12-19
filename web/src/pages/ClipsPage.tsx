@@ -3,7 +3,10 @@ import type { ClipFeedItem, Meta, TrailerClip } from '../lib/types'
 import type { Route } from '../lib/router'
 import { detailsUrl, navigate } from '../lib/router'
 import { useApp, useUser } from '../state/store'
-import { buildClipFeed, type ClipFeedProgress } from '../lib/clips'
+import { buildClipFeed, clipSignature, clipTitleKey, readClipFeedCache, type ClipFeedProgress } from '../lib/clips'
+import { Tr } from '../components/Tr'
+import { ptText } from '../lib/translate'
+import { norm } from '../lib/util'
 import { BackdropImage } from '../components/Poster'
 import { ClipCard, ClipModal } from '../components/ClipModal'
 import { Icon, Spinner } from '../components/Icon'
@@ -22,12 +25,14 @@ export function ClipsPage({ route }: { route: Route }) {
   const loadAddonsNow = useApp((s) => s.loadAddonsNow)
   const user = useUser()
 
-  const [items, setItems] = useState<ClipFeedItem[]>([])
-  const [done, setDone] = useState(false)
-  const [active, setActive] = useState<ClipFeedItem | null>(null)
+  const initialCache = useMemo(() => (typeof window === 'undefined' ? null : readClipFeedCache()), [])
+  const [items, setItems] = useState<ClipFeedItem[]>(initialCache?.items ?? [])
+  const [done, setDone] = useState(!!initialCache?.items.length)
+  const [activeId, setActiveId] = useState<string | null>(null)
   const [filter, setFilter] = useState<'todos' | 'dublados'>('todos')
   const [runId, setRunId] = useState(0)
   const started = useRef(false)
+  const skipFreshCache = useRef(!!initialCache?.fresh)
   const ctrlRef = useRef<AbortController | null>(null)
   const poolRef = useRef<Meta[]>([])
 
@@ -53,16 +58,22 @@ export function ClipsPage({ route }: { route: Route }) {
   if (pool.length > poolRef.current.length) poolRef.current = pool
 
   useEffect(() => {
-    if (!homeReady && poolRef.current.length === 0) return
+    if (!homeReady && poolRef.current.length === 0 && runId === 0) return
     if (started.current && runId === 0) return
+    if (skipFreshCache.current && runId === 0) {
+      // Cache recente: a aba abre instantânea; o botão Atualizar força uma nova busca.
+      started.current = true
+      setDone(true)
+      return
+    }
     started.current = true
     ctrlRef.current?.abort()
     const ctrl = new AbortController()
     ctrlRef.current = ctrl
-    setItems([])
+    if (runId > 0) setItems([])
     setDone(false)
     void buildClipFeed(
-      poolRef.current,
+      () => poolRef.current,
       user ?? { name: '', ts: 0, list: [], history: {}, searches: [], ad: false, ratings: {}, trailers: [], ratedTitles: [] },
       (p: ClipFeedProgress) => {
         if (ctrl.signal.aborted) return
@@ -79,21 +90,41 @@ export function ClipsPage({ route }: { route: Route }) {
 
   const shown = useMemo(() => {
     const list = filter === 'dublados' ? items.filter((x) => x.dubbed) : items
-    return list.filter((x, i, arr) => arr.findIndex((y) => y.clip.id === x.clip.id) === i)
+    const seen = new Set<string>()
+    const titles = new Set<string>()
+    return list.filter((x) => {
+      const sig = clipSignature(x.clip)
+      // O mesmo trailer não se repete; obras diferentes com o mesmo nome em inglês (os dois Avatar) continuam valendo.
+      const titleKey = norm(x.meta.name) + '|' + clipTitleKey(x.clip)
+      if (seen.has(x.clip.id) || seen.has(sig) || titles.has(titleKey)) return false
+      seen.add(x.clip.id)
+      seen.add(sig)
+      titles.add(titleKey)
+      return true
+    })
   }, [items, filter])
 
   const spotlight = shown[0] ?? null
   const rest = shown.slice(1)
   const dubbedCount = items.filter((x) => x.dubbed).length
+  const activeIndex = activeId ? shown.findIndex((x) => x.clip.id === activeId) : -1
+  const active = activeIndex >= 0 ? shown[activeIndex] : null
 
   const openClip = (it: ClipFeedItem) => {
-    setActive(it)
+    setActiveId(it.clip.id)
     const { addTrailerSeen } = useApp.getState()
     addTrailerSeen(it.meta)
   }
 
+  const stepClip = (dir: -1 | 1) => {
+    if (shown.length < 2 || activeIndex < 0) return
+    const next = shown[(activeIndex + dir + shown.length) % shown.length]
+    openClip(next)
+  }
+
   const refresh = () => {
     ctrlRef.current?.abort()
+    skipFreshCache.current = false
     started.current = false
     setRunId((n) => n + 1)
   }
@@ -157,7 +188,7 @@ export function ClipsPage({ route }: { route: Route }) {
       ) : (
         <>
           {spotlight ? (
-            <section className="clip-hero" aria-label={`Destaque: ${spotlight.clip.sourceTitle ?? spotlight.clip.title}`}>
+            <section className="clip-hero" aria-label={`Destaque: ${ptText(spotlight.meta.name)}`}>
               <div className="clip-hero-art">
                 <BackdropImage meta={spotlight.meta} className="clip-hero-bg" />
                 <div className="clip-hero-shade" />
@@ -167,8 +198,8 @@ export function ClipsPage({ route }: { route: Route }) {
                   {spotlight.dubbed ? 'Trailer dublado em pt-BR' : 'Trailer em destaque'}
                   {spotlight.clip.duration ? ` · ${spotlight.clip.duration}` : ''}
                 </span>
-                <h2>{spotlight.meta.name}</h2>
-                <p className="clip-hero-source">{spotlight.clip.sourceTitle ?? spotlight.clip.title}</p>
+                <h2><Tr text={spotlight.meta.name} /></h2>
+                <p className="clip-hero-source"><Tr text={spotlight.clip.sourceTitle ?? spotlight.clip.title} /></p>
                 <div className="clip-hero-meta">
                   {spotlight.clip.verified && <span><Icon name="check" size={14} /> canal verificado</span>}
                   {spotlight.clip.owner && <span>{spotlight.clip.owner}</span>}
@@ -228,7 +259,17 @@ export function ClipsPage({ route }: { route: Route }) {
         </>
       )}
 
-      {active ? <ClipModal clip={active.clip} heading={active.meta.name} onClose={() => setActive(null)} /> : null}
+      {active ? (
+        <ClipModal
+          key={active.clip.id}
+          clip={active.clip}
+          heading={active.meta.name}
+          onClose={() => setActiveId(null)}
+          onPrev={shown.length > 1 ? () => stepClip(-1) : undefined}
+          onNext={shown.length > 1 ? () => stepClip(1) : undefined}
+          position={shown.length > 1 ? `${activeIndex + 1} de ${shown.length}` : undefined}
+        />
+      ) : null}
     </div>
   )
 }

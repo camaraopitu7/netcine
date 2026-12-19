@@ -367,7 +367,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val texts = ArrayList<String>()
         m.name.takeIf { it.isNotBlank() }?.let { texts += it }
         Synopsis.short(m.description, 210)?.let { texts += it }
-        m.videos.sortedWith(compareBy({ it.season }, { it.episode })).take(12).forEach { v ->
+        sortedVideos(m).take(12).forEach { v ->
             v.title.takeIf { it.isNotBlank() && it != "Episódio" }?.let { texts += it }
             Synopsis.short(v.overview, 156)?.let { texts += it }
         }
@@ -1382,14 +1382,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         update { u -> u.copy(history = u.history.filterValues { it.id != id }) }
     }
 
-    fun sortedVideos(m: Meta): List<Video> =
-        m.videos.filter { it.season > 0 || it.episode > 0 }.sortedWith(compareBy<Video>({ if (it.season == 0) Int.MAX_VALUE else it.season }, { it.episode }))
-            .ifEmpty { m.videos }
+    /** Episódios de temporadas de verdade. Extras/especiais (temporada 0) ficam de fora. */
+    fun sortedVideos(m: Meta): List<Video> {
+        val good = m.videos.filter { it.season > 0 && it.episode > 0 }
+        val base = good.ifEmpty { m.videos.filter { it.season > 0 } }
+        return base.sortedWith(compareBy<Video>({ it.season }, { it.episode }))
+    }
 
     /** Nome da temporada: o que o add-on informar (ex.: "Parte 1"), ou "Temporada N". */
     fun seasonLabel(m: Meta, season: Int): String {
-        if (season == 0) return "Extras"
-        val named = m.videos.firstOrNull { it.season == season && !it.seasonName.isNullOrBlank() }?.seasonName
+        if (season <= 0) return ""
+        val named = sortedVideos(m).firstOrNull { it.season == season && !it.seasonName.isNullOrBlank() }?.seasonName
         return named ?: "Temporada $season"
     }
 
@@ -2329,7 +2332,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Baixa todos os episódios da temporada, um depois do outro, e avisa o resultado no fim. */
     fun downloadSeason(m: Meta, season: Int) {
-        val eps = sortedVideos(m).filter { it.season == season }
+        val eps = if (season <= 0) emptyList() else sortedVideos(m).filter { it.season == season }
         if (eps.isEmpty()) { toast("Não achei episódios desta temporada."); return }
         viewModelScope.launch {
             if (!canDownloadNow()) return@launch
@@ -2448,7 +2451,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Nome legível da temporada a partir dos episódios que vieram no pedido. */
     fun seasonNameOf(episodes: List<Video>, season: Int): String {
-        if (season <= 0) return "Extras"
+        if (season <= 0) return ""
         val named = episodes.firstOrNull { it.season == season && !it.seasonName.isNullOrBlank() }?.seasonName
         return named ?: "Temporada $season"
     }

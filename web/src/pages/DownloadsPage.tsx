@@ -6,13 +6,16 @@ import { fmtBytes, fmtTime } from '../lib/util'
 import { Icon, Spinner } from '../components/Icon'
 import { EmptyState, SectionTitle, toast } from '../components/Misc'
 import { Poster } from '../components/Poster'
+import { Tr } from '../components/Tr'
+import { localizeMetaName } from '../lib/titles'
+import { ptText } from '../lib/translate'
 import type { Meta } from '../lib/types'
 
 function recMeta(rec: { metaId: string; type: string; name: string; poster?: string | null; background?: string | null; genres: string[] }): Meta {
   return {
     id: rec.metaId,
     type: rec.type,
-    name: rec.name,
+    name: localizeMetaName(rec.name, { id: rec.metaId, genres: rec.genres }),
     poster: rec.poster ?? null,
     background: rec.background ?? null,
     genres: rec.genres ?? [],
@@ -103,7 +106,7 @@ export function DownloadsPage() {
                     {t.poster ? <img src={t.poster} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="download-thumb-empty"><Icon name="film" size={22} /></span>}
                   </span>
                   <div className="download-main">
-                    <strong>{t.title}</strong>
+                    <strong><Tr text={t.title} /></strong>
                     <em>{t.subtitle}</em>
                     {failed || cancelled ? (
                       <span className="download-error">{t.error ?? (cancelled ? 'Download cancelado.' : 'Não consegui baixar.')}</span>
@@ -153,22 +156,29 @@ export function DownloadsPage() {
               const m = recMeta(rec)
               return (
                 <div key={rec.id} className="download-card">
-                  <button className="download-card-open" onClick={() => { window.location.hash = playerUrl(rec.type, rec.metaId, rec.video?.id ?? null, { down: rec.id }) }} title={`Assistir ${rec.title} offline`}>
+                  <button className="download-card-open" onClick={() => { window.location.hash = playerUrl(rec.type, rec.metaId, rec.video?.id ?? null, { down: rec.id }) }} title={`Assistir ${ptText(rec.name)} offline`}>
                     <span className="download-card-art">
                       <Poster meta={m} />
                       <span className="download-card-play"><Icon name="play" size={22} /></span>
                     </span>
                     <span className="download-card-info">
-                      <strong>{rec.name}</strong>
-                      <em>{rec.season > 0 ? `T${rec.season} E${rec.episode}${rec.epTitle ? ` · ${rec.epTitle}` : ''}` : rec.type === 'movie' ? 'Filme' : 'Título'}</em>
+                      <strong><Tr text={rec.name} /></strong>
+                      <em>
+                        {rec.season > 0 ? (
+                          <>
+                            T{rec.season} E{rec.episode}
+                            {rec.epTitle ? <> · <Tr text={rec.epTitle} /></> : null}
+                          </>
+                        ) : rec.type === 'movie' ? 'Filme' : 'Título'}
+                      </em>
                       <small>{fmtBytes(rec.size)} · {new Date(rec.createdAt).toLocaleDateString('pt-BR')}</small>
                     </span>
                   </button>
                   <button
                     className="download-card-del"
-                    aria-label={`Excluir download de ${rec.name}`}
+                    aria-label={`Excluir download de ${ptText(rec.name)}`}
                     onClick={() => {
-                      if (!window.confirm(`Excluir o download de “${rec.name}” do aparelho?`)) return
+                      if (!window.confirm(`Excluir o download de “${ptText(rec.name)}” do aparelho?`)) return
                       void remove(rec.id).then(() => toast('Download excluído'))
                     }}
                   >

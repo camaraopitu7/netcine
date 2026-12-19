@@ -1,6 +1,6 @@
 /* Service worker do Netcine: guarda a interface para abrir offline e mantém
  * capas em cache. Os vídeos baixados ficam no IndexedDB, não aqui. */
-const VERSION = 'netcine-shell-v2'
+const VERSION = 'netcine-shell-v3'
 const IMG_CACHE = 'netcine-img-v1'
 const SHELL = [
   './',

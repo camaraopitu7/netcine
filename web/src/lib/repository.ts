@@ -7,6 +7,7 @@ import { fetchText } from './http'
 import { INSTALLED_KEY, kvGet, kvSet, lsGet, lsSet, lsRemove } from './storage'
 import { rankSearch } from './search'
 import { norm, typeLabel } from './util'
+import { localizeMetaName } from './titles'
 
 // ---------------------------------------------------------------- add-ons instalados
 
@@ -219,13 +220,18 @@ export async function fetchCatalogRef(ref: CatalogRef, search?: string | null, s
   return items
 }
 
+function localizeMetaItem(m: Meta): Meta {
+  const name = localizeMetaName(m.name, { id: m.id, releaseInfo: m.releaseInfo, genres: m.genres })
+  return name === m.name ? m : { ...m, name }
+}
+
 export async function cachedCatalogRows(addons: Addon[]): Promise<HomeRow[]> {
   const refs = homeCatalogs(addons)
   const rows = await Promise.all(
     refs.map(async (ref) => {
       const items = await kvGet<Meta[]>(catalogKey(ref)).catch(() => null)
       if (!items || !items.length) return null
-      return { key: `${ref.addon.transportUrl}|${ref.catalog.type}|${ref.catalog.id}`, title: rowTitle(ref), addon: ref.addon.name, type: ref.catalog.type, items } as HomeRow
+      return { key: `${ref.addon.transportUrl}|${ref.catalog.type}|${ref.catalog.id}`, title: rowTitle(ref), addon: ref.addon.name, type: ref.catalog.type, items: items.map(localizeMetaItem) } as HomeRow
     }),
   )
   return rows.filter((r): r is HomeRow => r != null)
@@ -438,19 +444,36 @@ export async function loadMeta(addons: Addon[], type: string, id: string, signal
     const cm = await cinemetaMeta(type, id).catch(() => null)
     if (cm?.videos.length) merged = { ...merged, videos: cm.videos }
   }
+  merged = {
+    ...merged,
+    name: localizeMetaName(merged.name, { id: merged.id, releaseInfo: merged.releaseInfo, genres: merged.genres }),
+  }
   return merged
 }
 
 /** Completa metadados abrindo outra fonte pelo nome (títulos sem sinopse ou sem episódios). */
-export async function fallbackMeta(addons: Addon[], type: string, id: string, name: string): Promise<Meta | null> {
-  const n = norm(name)
+export async function fallbackMeta(
+  addons: Addon[],
+  type: string,
+  id: string,
+  name: string,
+  target?: Pick<Meta, 'releaseInfo' | 'genres'>,
+): Promise<Meta | null> {
+  const n = norm(localizeMetaName(name, { id, releaseInfo: target?.releaseInfo, genres: target?.genres }))
   if (!n) return null
   const found = await searchAll(addons, name)
+  const targetYear = parseInt((target?.releaseInfo ?? '').slice(0, 4), 10)
+  const targetAnim = (target?.genres ?? []).some((g) => /^anim|anime|infantil/i.test(g))
   const cands = found
     .filter((m) => m.id !== id && m.type === type)
+    .filter((m) => norm(localizeMetaName(m.name, m)) === n)
     .filter((m) => {
-      const x = norm(m.name)
-      return x === n || x.startsWith(n) || n.startsWith(x)
+      // Nunca mistura obras diferentes com o mesmo nome (ex.: Avatar animação x live action).
+      const y = parseInt((m.releaseInfo ?? '').slice(0, 4), 10)
+      if (Number.isFinite(targetYear) && Number.isFinite(y) && Math.abs(targetYear - y) > 1) return false
+      const anim = m.genres.some((g) => /^anim|anime|infantil/i.test(g))
+      if (target && (target.genres ?? []).length && m.genres.length && anim !== targetAnim) return false
+      return true
     })
     .slice(0, 2)
   let best: Meta | null = null

@@ -1,12 +1,13 @@
 import { useCallback, useRef } from 'react'
-import type { KeyboardEvent } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import type { Meta } from '../lib/types'
 import { MetaCard } from './MetaCard'
 import { Icon } from './Icon'
 
 interface RowProps {
   title: string
-  subtitle?: string
+  titlePending?: boolean
+  subtitle?: ReactNode
   items: Meta[]
   onOpen: (m: Meta) => void
   progressFor?: (m: Meta) => number | undefined
@@ -16,7 +17,7 @@ interface RowProps {
   icon?: 'fire' | 'clock' | 'play' | 'star'
 }
 
-export function Row({ title, subtitle, items, onOpen, progressFor, badge, loading, wide, icon }: RowProps) {
+export function Row({ title, titlePending, subtitle, items, onOpen, progressFor, badge, loading, wide, icon }: RowProps) {
   const scroller = useRef<HTMLDivElement>(null)
 
   const scrollByPage = (dir: -1 | 1) => {
@@ -38,11 +39,11 @@ export function Row({ title, subtitle, items, onOpen, progressFor, badge, loadin
   }, [])
 
   return (
-    <section className="row" aria-label={title}>
+    <section className="row" aria-label={titlePending ? 'Carregando' : title}>
       <div className="row-head">
         <div className="row-title">
           {icon && <Icon name={icon} size={18} />}
-          <h2>{title}</h2>
+          <h2>{titlePending ? <span className="shimmer-line" aria-label="Carregando" /> : title}</h2>
           {subtitle && <span className="row-sub">{subtitle}</span>}
         </div>
         <div className="row-arrows">

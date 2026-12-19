@@ -12,6 +12,7 @@ import { fmtTime, runtimeShort } from '../lib/util'
 import { Icon, Spinner } from '../components/Icon'
 import { toast } from '../components/Misc'
 import { Tr } from '../components/Tr'
+import { localizeMetaName } from '../lib/titles'
 
 // ---------------------------------------------------------------- legendas
 
@@ -182,7 +183,7 @@ export function PlayerPage({ route }: { route: Route }) {
           return
         }
         if (m.type === 'series' && m.videos.length === 0) {
-          const fb = await fallbackMeta(addonsList, type, id, m.name).catch(() => null)
+          const fb = await fallbackMeta(addonsList, type, id, m.name, m).catch(() => null)
           if (!alive) return
           if (fb?.videos.length) m = { ...m, videos: fb.videos }
         }
@@ -662,8 +663,9 @@ export function PlayerPage({ route }: { route: Route }) {
 
   // ------------------------------------------------------------ derivados de exibição
 
-  const title = meta?.name ?? ''
-  const epLabel = episode ? `T${episode.season} E${episode.episode}${episode.title && episode.title !== 'Episódio' ? ` · ${episode.title}` : ''}` : ''
+  const title = meta ? localizeMetaName(meta.name, meta) : ''
+  const epPrefix = episode ? `T${episode.season} E${episode.episode}` : ''
+  const epTitle = episode && episode.title && episode.title !== 'Episódio' ? episode.title : ''
   const allFailed = !!selectedUrl === false && !downloadRec && streamsDone && streams.length > 0 && streams.every((s) => failedUrls.has(s.url))
   const noSources = !downloadRec && streamsDone && streams.length === 0
   const showBigPlay = !playing && !!selectedUrl && !endedNext && !allFailed && !streamsDone === false ? true : !playing && !!selectedUrl && !endedNext && !allFailed
@@ -844,7 +846,12 @@ export function PlayerPage({ route }: { route: Route }) {
               </button>
               <div className="player-title">
                 <strong><Tr text={title} /></strong>
-                {epLabel && <span><Tr text={epLabel} /></span>}
+                {episode && (
+                  <span>
+                    {epPrefix}
+                    {epTitle ? <> · <Tr text={epTitle} /></> : null}
+                  </span>
+                )}
               </div>
               <div className="player-top-right">
                 {downloadRec && <span className="player-chip"><Icon name="downloads" size={14} /> Offline</span>}

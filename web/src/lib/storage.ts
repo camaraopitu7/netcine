@@ -176,7 +176,7 @@ export async function dlDelete(id: string): Promise<void> {
 
 export const PROFILES_KEY = 'netcine_profiles_v1'
 export const SETTINGS_KEY = 'netcine_settings_v1'
-export const TR_CACHE_KEY = 'netcine_tr_v1'
+export const TR_CACHE_KEY = 'netcine_tr_v2'
 export const INSTALLED_KEY = 'netcine_installed_v1'
 export const ADDONS_CACHE_KEY = 'netcine_addon_manifests_v1'
 

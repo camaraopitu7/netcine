@@ -757,9 +757,9 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     val isSeries = m.type == "series"
     val u = vm.user
     val t = remember(m, u) { vm.target(m) }
-    val seasons = remember(m) { vm.seasonsOf(m) }
-    val season = if (d.season >= 0) d.season else (t.video?.season ?: seasons.firstOrNull() ?: 1)
-    val eps = remember(m, season) { vm.sortedVideos(m).filter { it.season == season } }
+    val seasons = remember(m) { vm.seasonsOf(m).filter { it > 0 } }
+    val season = if (d.season > 0) d.season else ((t.video?.season ?: 0).takeIf { it > 0 } ?: seasons.firstOrNull() ?: 1)
+    val eps = remember(m, season) { vm.sortedVideos(m).filter { it.season == season && season > 0 } }
     val inList = vm.inList(m.id)
     val rating = vm.ratingOf(m.id)
     val pool = remember(vm.homeRows) { vm.homeRows.flatMap { it.items }.distinctBy { it.id } }

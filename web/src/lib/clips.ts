@@ -1,6 +1,7 @@
 import type { Addon, ClipFeedItem, Meta, TrailerClip } from './types'
 import { fetchJson } from './http'
-import { translateNow, cachedTranslation } from './translate'
+import { cachedTranslation, translateNow, looksEnglish } from './translate'
+import { titleSearchNames } from './titles'
 import { clipTokens, norm } from './util'
 import { mapLimit } from './repository'
 import { curatedFeed } from './recs'
@@ -19,7 +20,48 @@ interface DmVideo {
   views_total?: number
 }
 
-const queryCache = new Map<string, { at: number; list: TrailerClip[] }>()
+interface QueryCacheEntry {
+  at: number
+  list: TrailerClip[]
+}
+
+const DM_CACHE_KEY = 'netcine_dm_queries_v2'
+const queryCache = new Map<string, QueryCacheEntry>()
+let dmCacheLoaded = false
+let dmSaveTimer: number | null = null
+
+function loadDmCache(): void {
+  if (dmCacheLoaded) return
+  dmCacheLoaded = true
+  try {
+    const raw = localStorage.getItem(DM_CACHE_KEY)
+    if (!raw) return
+    const obj = JSON.parse(raw) as Record<string, QueryCacheEntry>
+    const now = Date.now()
+    for (const [k, v] of Object.entries(obj)) {
+      if (v && typeof v.at === 'number' && Array.isArray(v.list) && now - v.at < 6 * 3600_000) {
+        queryCache.set(k, v)
+      }
+    }
+  } catch {
+    /* cache antigo/corrompido */
+  }
+}
+
+function saveDmCacheSoon(): void {
+  if (dmSaveTimer != null) return
+  dmSaveTimer = window.setTimeout(() => {
+    dmSaveTimer = null
+    try {
+      const entries = [...queryCache.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, 140)
+      const obj: Record<string, QueryCacheEntry> = {}
+      for (const [k, v] of entries) obj[k] = v
+      localStorage.setItem(DM_CACHE_KEY, JSON.stringify(obj))
+    } catch {
+      /* cota cheia: mantém só na memória */
+    }
+  }, 250)
+}
 
 export function fmtClipDuration(seconds: number): string | null {
   if (!seconds || seconds <= 0) return null
@@ -37,18 +79,19 @@ function parseClipDuration(raw: string | null | undefined): number {
 }
 
 export async function searchDailymotion(query: string, limit = 8): Promise<TrailerClip[]> {
+  loadDmCache()
   const count = Math.min(20, Math.max(1, limit))
   const key = `${query.trim().toLowerCase()}|${count}`
   const now = Date.now()
   const hit = queryCache.get(key)
   if (hit) {
-    const ttl = hit.list.length ? 20 * 60_000 : 3 * 60_000
+    const ttl = hit.list.length ? 30 * 60_000 : 3 * 60_000
     if (now - hit.at < ttl) return hit.list
   }
   let list: TrailerClip[] = []
   try {
     const url = `https://api.dailymotion.com/videos?search=${encodeURIComponent(query)}&fields=id,title,description,duration,thumbnail_720_url,language,owner.screenname,owner.verified,views_total&limit=${count}&sort=relevance`
-    const data = await fetchJson<{ list?: DmVideo[] }>(url, { timeoutMs: 6500, retries: 1 })
+    const data = await fetchJson<{ list?: DmVideo[] }>(url, { timeoutMs: 6000, retries: 1 })
     list = (data.list ?? [])
       .map((v): TrailerClip | null => {
         if (!v.id || !v.title) return null
@@ -79,8 +122,9 @@ export async function searchDailymotion(query: string, limit = 8): Promise<Trail
   }
   queryCache.set(key, { at: now, list })
   if (queryCache.size > 300) {
-    for (const [k, v] of queryCache) if (now - v.at > 30 * 60_000) queryCache.delete(k)
+    for (const [k, v] of queryCache) if (now - v.at > 6 * 3600_000) queryCache.delete(k)
   }
+  saveDmCacheSoon()
   return list
 }
 
@@ -96,6 +140,8 @@ export function dmEmbedUrl(clip: Pick<TrailerClip, 'id'>, opts: { autoplay?: boo
   p.set('controls', '1')
   p.set('ui-logo', 'false')
   p.set('sharing-enable', 'false')
+  p.set('queue-enable', 'false')
+  p.set('api', 'postMessage')
   if (opts.start && opts.start > 0) p.set('start', String(Math.round(opts.start)))
   return `https://www.dailymotion.com/embed/video/${encodeURIComponent(dmVideoId(clip.id))}?${p.toString()}`
 }
@@ -121,17 +167,38 @@ export function isPortugueseClip(c: TrailerClip): boolean {
 }
 
 /** Texto com marcas de espanhol (título, descrição ou idioma declarado). */
-function isSpanishClip(c: TrailerClip): boolean {
+export function isSpanishClip(c: TrailerClip): boolean {
   const raw = clipRaw(c).toLowerCase()
   const t = norm(clipRaw(c))
   const esWords = ['tráiler', 'película', 'español', 'versión', 'próximamente', 'estreno', 'doblaje']
   if (/[áéíóúñü]/.test(raw) && esWords.some((x) => raw.includes(x))) return true
-  const marks = ['doblado', 'doblada', 'doblaje', 'subtitulado', 'subtitulada', 'castellano', 'latino', 'latina', 'espanol', 'espanola', 'pelicula', 'proximamente', 'estreno', 'solo en cines', 'avance']
+  const marks = ['doblado', 'doblada', 'doblaje', 'subtitulado', 'subtitulada', 'castellano', 'latino', 'latina', 'espanol', 'espanola', 'pelicula', 'proximamente', 'estreno', 'solo en cines', 'avance', 'tráiler', 'trailer español', 'en español']
   if (marks.some((x) => t.includes(x))) return true
   return (c.language ?? '').toLowerCase() === 'es' && !isPortugueseClip(c)
 }
 
+/**
+ * Provavelmente tem áudio em inglês (trailer original/legendado de produção
+ * estrangeira). Dublado nunca conta como inglês, mesmo quando o Dailymotion
+ * marca o vídeo como `language: en` (caso da AdoroCinema).
+ */
+export function isEnglishAudio(c: TrailerClip): boolean {
+  if (isDubbed(c)) return false
+  if (isSpanishClip(c)) return false
+  const lang = (c.language ?? '').toLowerCase()
+  const t = norm(clipRaw(c))
+  if (t.includes('legendado') || t.includes('legendada') || t.includes('original') || t.includes('subtitled')) return true
+  if (lang === 'pt' || lang === 'por' || lang === 'pt-br') {
+    return !t.includes('nacional') && !t.includes('portugues') && !t.includes('brasil')
+  }
+  return !['pt', 'por', 'pt-br'].includes(lang)
+}
+
 const CLIP_MARKERS = new Set(['trailer', 'teaser', 'avance', 'previa', 'previas', 'dublado', 'dublada', 'dublagem', 'legendado', 'legendada', 'oficial', 'official', 'novo', 'nova', 'final', 'hd', '4k', 'cine', 'cinema', 'estreia', 'assistir', 'online', 'movie', 'filme'])
+/** Marcadores que realmente iniciam o rótulo do clipe (o nome do título vem antes). */
+const CLIP_HARD_MARKERS = new Set(['trailer', 'teaser', 'avance', 'previa', 'previas', 'dublado', 'dublada', 'dublagem', 'legendado', 'legendada', 'assistir', 'online', 'estreia'])
+/** Palavras fracas que podem anteceder o marcador ("Novo Trailer", "Trailer Oficial") e não fazem parte do título. */
+const CLIP_WEAK_TAIL = new Set(['novo', 'nova', 'final', 'oficial', 'official', 'hd', '4k', 'dublado', 'dublada', 'dublagem', 'legendado', 'legendada'])
 const CLIP_EXTRA = new Set(['temporada', 'season', 'parte', 'part', 'capitulo', 'chapter', 'episodio', 'episode', 'volume', 'vol', 'nova', 'novo', 'new', 'oficial', 'official', 'final', 'hd', '4k', 'dublado', 'legendado', 'l', 'e'])
 const CLIP_ARTICLES = new Set(['the', 'a', 'o', 'os', 'as', 'um', 'uma'])
 const CLIP_PART_WORDS = new Set(['parte', 'part', 'chapter', 'capitulo', 'volume', 'vol'])
@@ -149,23 +216,33 @@ const CLIP_BAD = [
   'como baixar', 'tutorial', 'dublado completo', 'trailer completo',
 ]
 const CLIP_BAD_WORDS = /\b(?:spot|spots|promo|promos|promocao|promocional|comercial|propaganda|anuncio|anuncios|vinheta|contagem\s+regressiva|countdown|em\s+breve|dia\s+\d{1,2}|\d{1,2}\s+(?:de\s+)?[a-z]+\s+(?:no|nos|nas|em|de)\s+(?:streaming|cinemas|cinema|tv)|disponivel\s+(?:dia|em|a\s+partir|no|na)|assista\s+(?:dia|em|a\s+partir)|coming\s+soon|somente\s+em|apenas\s+em)\b/
-const CLIP_GOOD_CHANNELS = ['adorocinema', 'filmow', 'ingresso', 'cinemark', 'kinoplex', 'warner', 'disney', 'marvel', 'paramount', 'universal', 'sony', 'netflix', 'amazon', 'prime video', 'globoplay', 'telecine', 'hbo', 'max', 'star', 'fox', 'apple tv', 'lionsgate', 'dreamworks', 'pixar', 'dc', 'studiocanal', 'imagem filmes', 'paris filmes', 'diamond films', 'galeria distribuidora', 'sinister', 'playarte', 'globo']
+const CLIP_GOOD_CHANNELS = ['adorocinema', 'filmow', 'ingresso', 'cinemark', 'kinoplex', 'warner', 'disney', 'marvel', 'paramount', 'universal', 'sony', 'netflix', 'amazon', 'prime video', 'globoplay', 'telecine', 'hbo', 'max', 'star', 'fox', 'apple tv', 'lionsgate', 'dreamworks', 'pixar', 'dc', 'studiocanal', 'imagem filmes', 'paris filmes', 'diamond films', 'galeria distribuidora', 'sinister', 'playarte', 'globo', 'cinephile', 'portal de filmes', 'tomatazos']
 
-/** Nome que vem antes de "Trailer/Teaser/Dublado..." no título do vídeo. */
+/**
+ * Nome que vem antes de "Trailer/Teaser/Dublado..." no título do vídeo.
+ * Corta no primeiro marcador forte, para títulos como "Um Novo Dia" ou
+ * "Destino Final" não perderem palavras que também são marcadores fracos.
+ */
 function clipBaseTokens(raw: string, year: string | null): string[][] {
   const ts = clipTokens(raw)
-  let cut = ts.length
-  for (let i = 0; i < ts.length; i++) {
-    if (CLIP_MARKERS.has(ts[i])) {
-      cut = i
-      break
-    }
-  }
   const clean = (list: string[]) => (year ? list.filter((t) => t !== year) : list)
   const out: string[][] = []
-  const head = clean(ts.slice(0, cut))
-  if (head.length) out.push(head)
-  if (!head.length) {
+  const push = (list: string[]) => {
+    if (!list.length) return
+    const k = list.join(' ')
+    if (!out.some((x) => x.join(' ') === k)) out.push(list)
+  }
+  const cut = ts.findIndex((t) => CLIP_HARD_MARKERS.has(t))
+  if (cut > 0) {
+    const head = clean(ts.slice(0, cut))
+    push(head)
+    let end = head.length
+    while (end > 0 && CLIP_WEAK_TAIL.has(head[end - 1])) end--
+    if (end > 0 && end < head.length) push(head.slice(0, end))
+  } else if (cut === -1) {
+    push(clean(ts))
+  }
+  if (!out.length) {
     let i = 0
     while (i < ts.length) {
       const tok = ts[i]
@@ -173,8 +250,36 @@ function clipBaseTokens(raw: string, year: string | null): string[][] {
       if (CLIP_MARKERS.has(tok) || (n >= 1 && n <= 9)) i++
       else break
     }
-    const tail = clean(ts.slice(i))
-    if (tail.length) out.push(tail)
+    push(clean(ts.slice(i)))
+  }
+  return out
+}
+
+/** Chave do título do trailer (sem marcadores como "trailer dublado", "4K"...). */
+export function clipTitleKey(c: TrailerClip): string {
+  const base = clipBaseTokens(clipRaw(c), null)[0] ?? clipTokens(clipRaw(c))
+  return base.join(' ')
+}
+
+/** Assinatura para não repetir o mesmo trailer vindo de canais/IDs diferentes. */
+export function clipSignature(c: TrailerClip): string {
+  const title = clipTitleKey(c)
+  const d = c.durationSeconds
+  const bucket = d > 0 ? Math.round(d / 5) : 0
+  return `${title}|${bucket}`
+}
+
+function dedupeClips(list: TrailerClip[]): TrailerClip[] {
+  const seenId = new Set<string>()
+  const seenSig = new Set<string>()
+  const out: TrailerClip[] = []
+  for (const c of list) {
+    if (seenId.has(c.id)) continue
+    const sig = clipSignature(c)
+    if (seenSig.has(sig)) continue
+    seenId.add(c.id)
+    seenSig.add(sig)
+    out.push(c)
   }
   return out
 }
@@ -268,7 +373,9 @@ export function clipRelevant(aliases: string[], c: TrailerClip, year: string | n
   if (isPromoOrAnnouncement(c)) return false
   if (!(t.includes('trailer') || t.includes('teaser') || t.includes('avance') || t.includes('previa') || t.includes('previas'))) return false
   if (c.durationSeconds > 0 && (c.durationSeconds < 12 || c.durationSeconds > 360)) return false
-  if (c.source === 'Dailymotion' && !c.verified && c.views >= 1 && c.views <= 199 && !(t.includes('oficial') || t.includes('official'))) return false
+  const owner = norm(c.owner ?? '')
+  const trusted = owner.length > 0 && CLIP_GOOD_CHANNELS.some((x) => owner.includes(x))
+  if (c.source === 'Dailymotion' && !c.verified && !trusted && c.views < 200 && !(t.includes('oficial') || t.includes('official'))) return false
   if (!isSeries && clipYearMismatch(c, year)) return false
   if (clipMatch(aliases, c, isSeries, year) <= 0) return false
   if (!isSeries) {
@@ -279,21 +386,22 @@ export function clipRelevant(aliases: string[], c: TrailerClip, year: string | n
   return true
 }
 
-/** 100 = nome do vídeo é exatamente o título; nota: dublado > legendado, oficial/verificado, audiência e duração. */
+/** Nota do clipe: dublado > legendado, oficial/verificado, trailer principal, audiência e duração. */
 export function clipScore(c: TrailerClip, aliases: string[], year: string | null, isSeries: boolean): number {
   const raw = clipRaw(c)
   const t = norm(raw)
   const lang = (c.language ?? '').toLowerCase()
   let s = 0
-  if (isDubbed(c)) s += 160
+  if (isDubbed(c)) s += 180
   else {
     if (isPortugueseClip(c)) s += 48
     if (t.includes('legendado') || t.includes('legendada') || t.includes('sub ')) s += 22
+    if (t.includes('original')) s -= 12
   }
   if (lang === 'pt' || lang === 'por' || lang === 'pt-br') s += 12
   if (isSpanishClip(c)) s -= 160
   else if (['es', 'fr', 'it', 'de', 'ja', 'ko', 'ru', 'ar'].includes(lang)) s -= 90
-  if (t.includes('oficial') || t.includes('official')) s += 8
+  if (t.includes('oficial') || t.includes('official')) s += 12
   if (c.verified) s += 90
   const owner = norm(c.owner ?? '')
   if (owner && CLIP_GOOD_CHANNELS.some((x) => owner.includes(x))) s += 60
@@ -301,7 +409,11 @@ export function clipScore(c: TrailerClip, aliases: string[], year: string | null
   else if (c.views >= 10_000) s += 18
   else if (c.views >= 1_000) s += 8
   else if (c.views >= 1 && c.views < 100) s -= 25
-  if (t.includes('trailer oficial') || t.includes('teaser oficial') || t.includes('official trailer') || t.includes('official teaser')) s += 20
+  if (t.includes('trailer oficial') || t.includes('teaser oficial') || t.includes('official trailer') || t.includes('official teaser')) s += 22
+  if (t.includes('trailer')) s += 10
+  if (/\bteaser\b/.test(t)) s -= 20
+  if (/\btrailer\s*(?:#|n[ºo°]?\.?\s*)?[2-9]\b/.test(t)) s -= 10
+  if (/\b(?:trailer|teaser)\s+(?:final|oficial|oficial dublado|dublado)\b/.test(t)) s += 10
   if (year && t.includes(year)) s += 16
   const match = clipMatch(aliases, c, isSeries, year)
   if (match === 100) {
@@ -309,7 +421,6 @@ export function clipScore(c: TrailerClip, aliases: string[], year: string | null
     s += 78 + Math.min(20, longest * 4)
   } else if (match > 0) s += 50
   if (/\b(?:4k|uhd|hd|1080p|fullhd|full hd|ultra hd|alta qualidade|qualidade maxima)\b/.test(t)) s += 18
-  if (t.includes('trailer final') || t.includes('trailer oficial dublado') || t.includes('trailer oficial') || t.includes('official trailer')) s += 12
   const d = c.durationSeconds
   if (d >= 45 && d <= 210) s += 24
   else if (d >= 30 && d <= 240) s += 20
@@ -321,27 +432,29 @@ export function clipScore(c: TrailerClip, aliases: string[], year: string | null
 
 // ---------------------------------------------------------------- aliases em português
 
-const TITLES_KEY = 'netcine_titles_v1::'
+const TITLES_KEY = 'netcine_titles_v3::'
 
-/** Nome original + tradução em português (quando o título parece inglês). */
+/** Nome original + tradução/aliases em português (para buscar trailers dublados). */
 export async function titleAliases(m: Pick<Meta, 'name'>): Promise<string[]> {
   const clean = m.name.trim()
   if (!clean) return []
   const key = TITLES_KEY + norm(clean)
+  const known = titleSearchNames(clean)
+  // Aliases conhecidos (ex.: Homem-Aranha ↔ Spider-Man, Duna ↔ Dune) vêm antes do cache.
+  if (known.length > 1) return known.slice(0, 4)
   let cached: string[] | null = null
   try {
     cached = JSON.parse(localStorage.getItem(key) || 'null') as string[] | null
   } catch {
     cached = null
   }
-  if (Array.isArray(cached) && cached.length) return cached
-  const out = new Set<string>([clean])
-  const words = norm(clean).split(' ').filter(Boolean)
-  if (words.length >= 2) {
-    const tr = cachedTranslation(clean) ?? (await Promise.race([translateNow(clean), new Promise<string>((r) => setTimeout(() => r(''), 3000))]))
+  if (Array.isArray(cached) && cached.length) return [...new Set([...known, ...cached])]
+  const out = new Set<string>(known)
+  if (looksEnglish(clean)) {
+    const tr = cachedTranslation(clean) ?? (await Promise.race([translateNow(clean), new Promise<string>((r) => setTimeout(() => r(''), 2500))]))
     if (tr && tr.length >= 2 && tr.length <= 90 && norm(tr) !== norm(clean)) out.add(tr.trim())
   }
-  const list = [...out]
+  const list = [...out].slice(0, 5)
   try {
     localStorage.setItem(key, JSON.stringify(list))
   } catch {
@@ -360,7 +473,7 @@ function yearOf(m: Pick<Meta, 'releaseInfo'>): string | null {
 export function labelClips(list: TrailerClip[]): TrailerClip[] {
   return list.map((c, i) => ({
     ...c,
-    title: i === 0 ? 'Trailer oficial' : i === 1 ? 'Trailer extra' : `Trailer extra ${i}`,
+    title: i === 0 ? 'Trailer oficial' : `Trailer ${i + 1}`,
     season: null,
   }))
 }
@@ -368,8 +481,9 @@ export function labelClips(list: TrailerClip[]): TrailerClip[] {
 const searchGate = (() => {
   let active = 0
   const waiters: (() => void)[] = []
+  const max = 8
   return async function run<T>(fn: () => Promise<T>): Promise<T> {
-    if (active >= 6) await new Promise<void>((r) => waiters.push(r))
+    if (active >= max) await new Promise<void>((r) => waiters.push(r))
     active++
     try {
       return await fn()
@@ -382,6 +496,32 @@ const searchGate = (() => {
 
 const dmSearch = (q: string, limit = 8): Promise<TrailerClip[]> => searchGate(() => searchDailymotion(q, limit))
 
+function rankedRelevant(aliases: string[], year: string | null, isSeries: boolean, raw: TrailerClip[]): TrailerClip[] {
+  const relevant = raw
+    .filter((c) => c.id && !isSpanishClip(c) && clipRelevant(aliases, c, year, isSeries))
+    .sort((a, b) => clipScore(b, aliases, year, isSeries) - clipScore(a, aliases, year, isSeries))
+  // Ordena antes de deduplicar para nunca descartar a versão dublada em favor da legendada.
+  return dedupeClips(relevant)
+}
+
+function isPortugueseSubbed(c: TrailerClip): boolean {
+  const t = norm(clipRaw(c))
+  return t.includes('legendado') || t.includes('legendada') || t.includes('subtitulado') || t.includes('vose')
+}
+
+/**
+ * Mantém só o que tem áudio dublado ou, quando não há dublado, o que está em
+ * português (áudio nacional ou trailer legendado em pt-BR). Trailer só com
+ * áudio em inglês fica de fora para não aparecer no lugar de um dublado.
+ */
+function bestLanguageClips(list: TrailerClip[]): TrailerClip[] {
+  const dubbed = list.filter(isDubbed)
+  if (dubbed.length) return dubbed
+  const ptAudio = list.filter((c) => !isEnglishAudio(c) && !isSpanishClip(c) && !isPortugueseSubbed(c))
+  if (ptAudio.length) return ptAudio
+  return list.filter((c) => isPortugueseSubbed(c) && !isSpanishClip(c))
+}
+
 /**
  * Busca rápida (detalhes e feed de clipes): procura primeiro em português; se
  * houver trailer dublado, ele já lidera a lista. Legendado/outros idiomas ficam
@@ -391,36 +531,29 @@ export async function quickTrailerList(m: Meta, preAliases?: string[]): Promise<
   if (!m.name.trim()) return []
   const isSeries = m.type === 'series'
   const year = yearOf(m)
-  const original = `${m.name} trailer dublado`
-  const official = `${m.name} trailer oficial`
-  const [rawOriginal, rawOfficial, aliases] = await Promise.all([
-    dmSearch(original, 8).catch(() => [] as TrailerClip[]),
-    dmSearch(official, 6).catch(() => [] as TrailerClip[]),
-    preAliases ? Promise.resolve(preAliases) : titleAliases(m).catch(() => [m.name]),
-  ])
-  const aliasSearches = aliases
-    .slice(1)
-    .filter((a) => norm(a) !== norm(m.name))
-    .slice(0, 2)
-    .map((a) => dmSearch(`${a} trailer dublado`, 6).catch(() => [] as TrailerClip[]))
-  const rawAlias = (await Promise.all(aliasSearches)).flat()
-
-  const all = [...rawOriginal, ...rawAlias, ...rawOfficial]
-    .filter((c) => c.id && clipRelevant(aliases, c, year, isSeries))
-    .sort((a, b) => clipScore(b, aliases, year, isSeries) - clipScore(a, aliases, year, isSeries))
-  const uniq = all.filter((c, i, arr) => arr.findIndex((x) => x.id === c.id) === i)
-  const dubbed = uniq.filter(isDubbed)
-  return labelClips((dubbed.length ? dubbed : uniq).slice(0, 3))
+  const aliases = preAliases ?? (await titleAliases(m).catch(() => [m.name]))
+  const aliasNames = aliases.slice(1).filter((a) => norm(a) !== norm(m.name)).slice(0, 2)
+  const firstQueries = [`${m.name} trailer dublado`, ...aliasNames.slice(0, 1).map((a) => `${a} trailer dublado`)]
+  const first = (await Promise.all(firstQueries.map((q) => dmSearch(q, 6).catch(() => [] as TrailerClip[])))).flat()
+  let list = rankedRelevant(aliases, year, isSeries, first)
+  // Se já achou dublado, não precisa gastar outras buscas.
+  if (!list.some(isDubbed)) {
+    const extraQueries = [`${m.name} trailer oficial`, `${m.name} trailer legendado`, ...aliasNames.map((a) => `${a} trailer`)]
+    const extra = (await Promise.all(extraQueries.slice(0, 4).map((q) => dmSearch(q, 6).catch(() => [] as TrailerClip[])))).flat()
+    list = rankedRelevant(aliases, year, isSeries, [...first, ...extra])
+  }
+  const dubbed = bestLanguageClips(list)
+  return labelClips(dubbed.slice(0, 3))
 }
 
 function mentionsSeason(title: string, season: number): boolean {
   const t = norm(title)
-  if (t.includes(`temporada ${season}`) || t.includes(`season ${season}`) || t.includes(`${season}ª`) || t.includes(`${season}a temporada`)) return true
+  if (t.includes(`temporada ${season}`) || t.includes(`season ${season}`) || t.includes(`${season}a`) || t.includes(`${season} temporada`)) return true
   return new RegExp(`\\bt${season}\\b`).test(t) || new RegExp(`\\bs0?${season}\\b`).test(t)
 }
 
 function seasonsOf(m: Meta): number[] {
-  return [...new Set(m.videos.filter((v) => v.season > 0).map((v) => v.season))].sort((a, b) => a - b)
+  return [...new Set(m.videos.filter((v) => v.season > 0 && v.episode > 0).map((v) => v.season))].sort((a, b) => a - b)
 }
 
 /**
@@ -456,13 +589,14 @@ export async function buildTrailerList(m: Meta): Promise<TrailerClip[]> {
   const seasonClips = new Map<number, TrailerClip[]>()
   const addSeasonClip = (s: number, c: TrailerClip) => {
     const list = seasonClips.get(s) ?? []
-    if (list.length < 3 && !list.some((x) => x.id === c.id)) list.push({ ...c, season: s })
+    if (list.length < 3 && !list.some((x) => x.id === c.id || clipSignature(x) === clipSignature(c))) list.push(c)
     seasonClips.set(s, list)
   }
   const generic: TrailerClip[] = []
   for (const { season, clips } of results) {
-    for (const c of clips) {
-      if (!clipRelevant(aliases, c, year, isSeries)) continue
+    const ranked = [...clips].sort((a, b) => clipScore(b, aliases, year, isSeries) - clipScore(a, aliases, year, isSeries))
+    for (const c of ranked) {
+      if (isSpanishClip(c) || !clipRelevant(aliases, c, year, isSeries)) continue
       const title = c.sourceTitle ?? c.title
       if (season != null) {
         if (mentionsSeason(title, season)) addSeasonClip(season, c)
@@ -480,31 +614,37 @@ export async function buildTrailerList(m: Meta): Promise<TrailerClip[]> {
   }
 
   const final = new Map<string, TrailerClip>()
+  const usedSigs = new Set<string>()
   const put = (c: TrailerClip, label: string, season: number | null = null) => {
-    if (final.size >= 24 || final.has(c.id)) return
+    if (final.size >= 24 || final.has(c.id)) return false
+    const sig = clipSignature(c)
+    if (usedSigs.has(sig)) return false
+    usedSigs.add(sig)
     final.set(c.id, { ...c, title: label, season })
+    return true
   }
-  const uniqueGeneric = generic.filter((c, i, arr) => arr.findIndex((x) => x.id === c.id) === i)
-  const rankedGeneric = uniqueGeneric.sort((a, b) => clipScore(b, aliases, year, isSeries) - clipScore(a, aliases, year, isSeries))
-  const dubbedGeneric = rankedGeneric.filter(isDubbed)
-  const main = (dubbedGeneric.length ? dubbedGeneric : rankedGeneric)[0]
+  const rankedGeneric = bestLanguageClips(rankedRelevant(aliases, year, isSeries, generic))
+  const main = rankedGeneric[0]
   if (main) put(main, 'Trailer oficial')
 
   for (const s of [...seasonClips.keys()].sort((a, b) => a - b)) {
-    const sorted = (seasonClips.get(s) ?? [])
+    const sorted = bestLanguageClips((seasonClips.get(s) ?? [])
       .filter((c, i, arr) => arr.findIndex((x) => x.id === c.id) === i)
-      .sort((a, b) => clipScore(b, aliases, year, isSeries) - clipScore(a, aliases, year, isSeries))
+      .sort((a, b) => clipScore(b, aliases, year, isSeries) - clipScore(a, aliases, year, isSeries)))
       .slice(0, 3)
-    sorted.forEach((c, i) => put(c, sorted.length === 1 ? `Temporada ${s}` : `Temporada ${s} · ${i + 1}`, s))
+    let n = 0
+    for (const c of sorted) {
+      const label = sorted.length === 1 ? `Temporada ${s}` : `Temporada ${s} · ${n + 1}`
+      if (put(c, label, s)) n++
+    }
   }
 
   let extras = 0
-  const extrasSource = dubbedGeneric.length ? [...dubbedGeneric, ...rankedGeneric.filter((c) => !isDubbed(c))] : rankedGeneric
-  for (const c of extrasSource) {
+  for (const c of rankedGeneric) {
     if (final.size >= 24 || extras >= 10) break
     if (c.id === main?.id || final.has(c.id)) continue
     extras++
-    put(c, extras === 1 ? 'Trailer extra' : `Trailer extra ${extras}`)
+    put(c, extras === 1 ? 'Trailer 2' : `Trailer ${extras + 1}`)
   }
   return [...final.values()]
 }
@@ -512,29 +652,58 @@ export async function buildTrailerList(m: Meta): Promise<TrailerClip[]> {
 // ---------------------------------------------------------------- feed de clipes
 
 /** Destaques pedidos: famosos e lançamentos primeiro, sempre com trailer dublado se existir. */
-const FEATURED: { name: string; type: string; queries: string[]; relax?: boolean }[] = [
-  { name: 'Vingadores: Doutor Destino', type: 'movie', queries: ['Vingadores Doutor Destino trailer dublado', 'Avengers Doomsday trailer dublado'] },
-  { name: 'Homem-Aranha', type: 'movie', queries: ['Homem-Aranha trailer dublado', 'Homem-Aranha Um Novo Dia trailer dublado'], relax: true },
+const FEATURED: { name: string; type: string; queries: string[] }[] = [
+  { name: 'Vingadores: Doutor Destino', type: 'movie', queries: ['Vingadores Doutor Destino trailer dublado', 'Vingadores Doutor Destino trailer oficial dublado', 'Avengers Doomsday trailer dublado'] },
+  { name: 'Homem-Aranha: Um Novo Dia', type: 'movie', queries: ['Homem-Aranha Um Novo Dia trailer dublado', 'Homem-Aranha: Um Novo Dia trailer oficial dublado', 'Homem-Aranha trailer dublado'] },
   { name: 'La Casa de Papel', type: 'series', queries: ['La Casa de Papel trailer dublado', 'La Casa de Papel Berlim trailer dublado'] },
   { name: 'Round 6', type: 'series', queries: ['Round 6 trailer dublado', 'Round 6 temporada final trailer dublado'] },
   { name: 'Stranger Things', type: 'series', queries: ['Stranger Things trailer dublado', 'Stranger Things 5 trailer dublado'] },
-  { name: 'Duna', type: 'movie', queries: ['Duna trailer dublado', 'Duna Parte 3 trailer dublado'], relax: true },
-  { name: 'Deadpool & Wolverine', type: 'movie', queries: ['Deadpool Wolverine trailer dublado'] },
-  { name: 'Wandinha', type: 'series', queries: ['Wandinha trailer dublado', 'Wednesday trailer dublado'] },
+  { name: 'Duna: Parte 3', type: 'movie', queries: ['Duna Parte 3 trailer dublado', 'Duna Parte Três trailer oficial dublado', 'Duna Parte 2 trailer dublado'] },
+  { name: 'Deadpool & Wolverine', type: 'movie', queries: ['Deadpool Wolverine trailer dublado', 'Deadpool & Wolverine trailer oficial dublado'] },
+  { name: 'Wandinha', type: 'series', queries: ['Wandinha trailer dublado', 'Wandinha 2 temporada trailer dublado'] },
 ]
 
 function syntheticMeta(name: string, type: string, poster: string | null): Meta {
   return { id: `clip:${norm(name).replace(/ /g, '-')}`, type, name, poster, background: poster, genres: [], videos: [], cast: [] }
 }
 
-/** Regra mais solta só para os destaques: trailer do personagem/franquia, mesmo com subtítulo diferente. */
-function featuredRelevant(f: { name: string; relax?: boolean }, aliases: string[], c: TrailerClip, year: string | null, isSeries: boolean): boolean {
-  if (clipRelevant(aliases, c, year, isSeries)) return true
-  if (!f.relax) return false
-  const t = norm(clipRaw(c))
-  if (c.spam || isPromoOrAnnouncement(c)) return false
-  if (!(t.includes('trailer') || t.includes('teaser')) || c.durationSeconds < 12 || c.durationSeconds > 360) return false
-  return aliases.some((a) => t.includes(norm(a)))
+// ---------------------------------------------------------------- cache do feed
+
+const FEED_CACHE_KEY = 'netcine_clip_feed_v2'
+const FEED_FRESH_MS = 30 * 60_000
+const FEED_MAX_AGE_MS = 12 * 3600_000
+
+export interface CachedClipFeed {
+  items: ClipFeedItem[]
+  fresh: boolean
+}
+
+/** Último feed salvo no aparelho: abre a aba Clipes na hora, mesmo antes da rede. */
+export function readClipFeedCache(): CachedClipFeed | null {
+  try {
+    const raw = localStorage.getItem(FEED_CACHE_KEY)
+    if (!raw) return null
+    const obj = JSON.parse(raw) as { at?: number; items?: ClipFeedItem[] }
+    if (!obj || typeof obj.at !== 'number' || !Array.isArray(obj.items) || !obj.items.length) return null
+    const age = Date.now() - obj.at
+    if (age < 0 || age > FEED_MAX_AGE_MS) return null
+    const items = obj.items.filter(
+      (it) => it && it.meta && typeof it.meta.id === 'string' && typeof it.meta.name === 'string' && it.clip && typeof it.clip.id === 'string' && typeof it.clip.title === 'string',
+    )
+    if (!items.length) return null
+    return { items, fresh: age < FEED_FRESH_MS }
+  } catch {
+    return null
+  }
+}
+
+function saveClipFeedCache(items: ClipFeedItem[]): void {
+  if (!items.length) return
+  try {
+    localStorage.setItem(FEED_CACHE_KEY, JSON.stringify({ at: Date.now(), items: items.slice(0, 40) }))
+  } catch {
+    /* cota cheia: segue sem cache */
+  }
 }
 
 export interface ClipFeedProgress {
@@ -548,52 +717,69 @@ export interface ClipFeedProgress {
  * lista parcial a cada trailer encontrado.
  */
 export async function buildClipFeed(
-  pool: Meta[],
+  poolArg: Meta[] | (() => Meta[]),
   user: import('./types').UserData,
   emit: (progress: ClipFeedProgress) => void,
   signal?: AbortSignal,
 ): Promise<void> {
+  const readPool = typeof poolArg === 'function' ? poolArg : () => poolArg
   const items: ClipFeedItem[] = []
   const usedMeta = new Set<string>()
   const usedNames = new Set<string>()
   const usedClipIds = new Set<string>()
+  const usedSigs = new Set<string>()
+  const usedTitleKeys = new Set<string>()
   const push = (item: ClipFeedItem) => {
     if (signal?.aborted) return
     items.push(item)
     emit({ items: [...items], done: false })
   }
+  const unavailable = (c: TrailerClip) => usedClipIds.has(c.id) || usedSigs.has(clipSignature(c)) || usedTitleKeys.has(clipTitleKey(c))
+  const markClip = (c: TrailerClip) => {
+    usedClipIds.add(c.id)
+    usedSigs.add(clipSignature(c))
+    usedTitleKeys.add(clipTitleKey(c))
+  }
 
-  // 1) Destaques famosos/lançamentos.
+  // 1) Destaques famosos/lançamentos: já aparecem sem esperar os catálogos da tela inicial.
   await mapLimit(FEATURED, 4, async (f) => {
+    if (signal?.aborted) return
     try {
       const nameN = norm(f.name)
-      const poolHit = f.relax
-        ? undefined
-        : pool.find((m) => {
-            const n = norm(m.name)
-            return n === nameN || n.startsWith(nameN) || n.startsWith(`${nameN}:`)
-          })
+      const pool = readPool()
+      const poolHit = pool.find((m) => {
+        const n = norm(m.name)
+        return n === nameN || n.startsWith(nameN) || (n.length >= 8 && nameN.startsWith(n))
+      })
       const baseName = poolHit?.name ?? f.name
-      const aliases = [baseName]
+      const names = [f.name, baseName, poolHit?.name].filter((x): x is string => !!x)
+      if (names.some((n) => usedNames.has(norm(n)))) return
+      const aliases = [...new Set(names.map((n) => n.trim()))]
       if (norm(baseName) !== nameN) aliases.push(f.name)
-      // "Vingadores: Doutor Destino" também aparece como "Vingadores: Doomsday".
-      if (nameN.includes('doutor destino')) aliases.push('Vingadores Doomsday', 'Avengers Doomsday')
+      if (nameN.includes('vingadores') && (nameN.includes('doutor destino') || nameN.includes('doomsday'))) {
+        aliases.push('Vingadores Doomsday', 'Avengers Doomsday', 'Vingadores: Doutor Destino')
+      }
+      // Destaque só usa o trailer do próprio título (nunca outra obra da franquia).
       const isSeries = (poolHit?.type ?? f.type) === 'series'
-      const year = poolHit && !f.relax ? yearOf(poolHit) : null
-      const lists = await Promise.all(f.queries.map((q) => dmSearch(q, 8).catch(() => [] as TrailerClip[])))
-      const clips = lists
+      const year = poolHit ? yearOf(poolHit) : null
+      const lists = await Promise.all(f.queries.slice(0, 3).map((q) => dmSearch(q, 8).catch(() => [] as TrailerClip[])))
+      const relevant = lists
         .flat()
-        .filter((c) => featuredRelevant(f, aliases, c, isSeries ? null : year, isSeries))
+        .filter((c) => !isSpanishClip(c) && clipRelevant(aliases, c, isSeries ? null : year, isSeries))
         .sort((a, b) => clipScore(b, aliases, year, isSeries) - clipScore(a, aliases, year, isSeries))
-      const dubbed = clips.filter(isDubbed)
-      const clip = (dubbed[0] ?? clips[0]) as TrailerClip | undefined
-      if (!clip || signal?.aborted) return
-      if (usedClipIds.has(clip.id)) return
-      usedClipIds.add(clip.id)
+      const clips = dedupeClips(relevant)
+        .filter((c) => !unavailable(c))
+      if (!clips.length || signal?.aborted) return
+      const clip = bestLanguageClips(clips)[0]
+      if (!clip) return
+      markClip(clip)
+      names.forEach((n) => {
+        titleSearchNames(n).forEach((x) => usedNames.add(norm(x)))
+        usedNames.add(norm(n))
+      })
       const meta = poolHit ?? syntheticMeta(baseName, f.type, clip.poster ?? null)
       if (usedMeta.has(meta.id)) return
       usedMeta.add(meta.id)
-      usedNames.add(nameN)
       push({ meta, clip: { ...clip, title: 'Trailer oficial' }, dubbed: isDubbed(clip) })
     } catch {
       /* destaque indisponível no momento */
@@ -601,16 +787,34 @@ export async function buildClipFeed(
   })
 
   // 2) Feed personalizado: famosos/lançamentos + o que está sendo assistido + parecidos.
+  // Se a tela inicial ainda não trouxe o pool, espera um pouco (os destaques já estão na tela).
+  let pool = readPool()
+  if (!pool.length && !signal?.aborted) {
+    const start = Date.now()
+    await new Promise<void>((resolve) => {
+      const timer = window.setInterval(() => {
+        if (signal?.aborted || readPool().length > 0 || Date.now() - start > 4500) {
+          window.clearInterval(timer)
+          resolve()
+        }
+      }, 100)
+    })
+    pool = readPool()
+  }
   const curated = curatedFeed(pool, user, 22)
-  await mapLimit(curated, 4, async (m) => {
+  await mapLimit(curated, 5, async (m) => {
     if (signal?.aborted) return
     if (usedMeta.has(m.id) || usedNames.has(norm(m.name))) return
     try {
       const list = await quickTrailerList(m)
       if (!list.length || signal?.aborted) return
-      const clip = list.find((c) => !usedClipIds.has(c.id))
+      // Outro destaque pode ter entrado enquanto esta busca rodava.
+      if (usedMeta.has(m.id) || usedNames.has(norm(m.name))) return
+      const clip = list.find((c) => !unavailable(c) && (isDubbed(c) || !isEnglishAudio(c)))
       if (!clip) return
-      usedClipIds.add(clip.id)
+      // Evita trailers do mesmo título que já entraram por outro destaque.
+      if (usedMeta.has(m.id) || usedNames.has(norm(m.name)) || unavailable(clip)) return
+      markClip(clip)
       usedMeta.add(m.id)
       usedNames.add(norm(m.name))
       push({ meta: m, clip, dubbed: isDubbed(clip) })
@@ -618,7 +822,21 @@ export async function buildClipFeed(
       /* próximo */
     }
   })
+  if (signal?.aborted) return
+  saveClipFeedCache(items)
   emit({ items: [...items], done: true })
 }
 
-export { parseClipDuration }
+let prefetchStarted = false
+
+/** Aquece em segundo plano as buscas dos destaques (para a aba Clipes abrir na hora). */
+export async function prefetchClipFeed(): Promise<void> {
+  if (prefetchStarted) return
+  prefetchStarted = true
+  const queries = [...new Set(FEATURED.flatMap((f) => f.queries))]
+  await mapLimit(queries, 5, async (q) => {
+    await dmSearch(q, 8).catch(() => [] as TrailerClip[])
+  })
+}
+
+export { parseClipDuration, dedupeClips }

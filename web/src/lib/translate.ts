@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { fetchText } from './http'
 import { TR_CACHE_KEY } from './storage'
+import { curatedTitle } from './titles'
+import { norm } from './util'
 
 /**
  * Tradução para pt-BR dos textos que os add-ons entregam em inglês (títulos,
@@ -17,13 +19,70 @@ const englishWords = new Set([
   'has', 'into', 'him', 'must', 'but', 'this', 'will', 'out', 'up', 'one', 'new', 'life', 'your', 'you',
 ])
 
-/** Parece inglês? Exige pelo menos 3 palavras e uma boa fração de palavras comuns do inglês. */
-export function looksEnglish(text: string): boolean {
-  const words = text.toLowerCase().split(/[^a-z']+/).filter((w) => w.length > 0)
-  if (words.length < 3) return false
+const englishTitleWords = new Set([
+  ...englishWords,
+  'last', 'new', 'day', 'man', 'woman', 'men', 'women', 'boy', 'girl', 'king', 'queen', 'lord', 'lady',
+  'war', 'wars', 'star', 'stars', 'dark', 'night', 'house', 'home', 'world', 'game', 'games', 'life',
+  'love', 'dead', 'walking', 'things', 'stranger', 'inside', 'frozen', 'lost', 'black', 'white', 'red',
+  'blue', 'green', 'great', 'little', 'big', 'long', 'first', 'second', 'third', 'final', 'secret',
+  'secrets', 'return', 'returns', 'rise', 'fall', 'falls', 'begin', 'begins', 'beginning', 'end', 'ends',
+  'story', 'stories', 'tale', 'tales', 'legend', 'legends', 'hero', 'heroes', 'city', 'town', 'school',
+  'high', 'mission', 'impossible', 'fast', 'furious', 'fury', 'iron', 'captain', 'america',
+  'civil', 'winter', 'soldier', 'guardians', 'galaxy', 'thor', 'hulk', 'doctor', 'strange',
+  'panther', 'ant', 'wasp', 'marvel', 'super', 'mario', 'bros', 'movie', 'sonic', 'hedgehog', 'alien',
+  'club', 'fight', 'silence', 'lambs', 'mile', 'matrix', 'godfather', 'pulp', 'fiction',
+  'breaking', 'bad', 'better', 'call', 'saul', 'crown', 'office', 'friends', 'chernobyl',
+  'witcher', 'mandalorian', 'boys', 'bear', 'severance', 'succession', 'euphoria', 'lasso', 'umbrella',
+  'academy', 'sandman', 'kingdom', 'dragon', 'dragons', 'thrones', 'flash',
+  'arrow', 'prison', 'break', 'grey', 'anatomy', 'rick', 'morty', 'south', 'park', 'simpsons', 'family',
+  'guy', 'attack', 'titan', 'demon', 'slayer', 'academia', 'hunter', 'ball', 'solo',
+  'leveling', 'naruto', 'bleach', 'pokemon', 'invincible', 'minecraft', 'detective', 'pikachu', 'titanic',
+  'oppenheimer', 'barbie', 'wicked', 'wonka', 'romulus', 'quiet', 'place', 'conjuring', 'thing', 'lion',
+  'toy', 'finding', 'nemo', 'dory', 'out', 'moana', 'encanto', 'coco', 'soul',
+  'luca', 'up', 'cars', 'shrek', 'madagascar', 'kung', 'fu', 'panda', 'train', 'your', 'ice',
+  'age', 'despicable', 'minions', 'monsters', 'inc', 'incredibles', 'wall', 'brave', 'zootopia', 'tangled',
+  'mermaid', 'beauty', 'beast', 'aladdin', 'mulan', 'hercules', 'tarzan', 'jungle', 'book',
+  'wreck', 'nightmare', 'before', 'christmas', 'corpse', 'bride', 'princess', 'frog', 'turning',
+  'dinosaur', 'onward', 'elemental', 'wish', 'flow', 'hunters',
+])
+
+const ptStrong = new Set([
+  'de', 'da', 'do', 'das', 'dos', 'que', 'em', 'no', 'na', 'nos', 'nas', 'para', 'por', 'com', 'sem',
+  'sobre', 'entre', 'quando', 'onde', 'como', 'mas', 'seu', 'sua', 'seus', 'suas', 'ele', 'ela', 'eles',
+  'elas', 'voce', 'ao', 'aos', 'pelo', 'pela', 'pelos', 'pelas', 'sao', 'esta', 'estao', 'foi', 'era',
+  'tem', 'mais', 'muito', 'tambem', 'apos', 'depois', 'antes', 'enquanto', 'descobre', 'precisa',
+  'pode', 'faz', 'fazer', 'vida', 'mundo', 'uma', 'umas', 'uns', 'nao',
+])
+
+/** Texto já em português? Evita traduzir sinopses e títulos que já chegaram em pt-BR. */
+export function looksPortuguese(text: string): boolean {
+  const raw = text.trim()
+  if (!raw) return false
+  const words = norm(raw).split(' ').filter(Boolean)
+  if (words.length < 2) return false
   let hits = 0
-  for (const w of words) if (englishWords.has(w)) hits++
-  return hits / words.length >= 0.2
+  for (const w of words) if (ptStrong.has(w)) hits++
+  const accent = /[ãõçáéíóúâêôà]/i.test(raw)
+  if (accent && hits >= 1) return true
+  return hits >= 2 && hits / words.length >= 0.16
+}
+
+/** Parece inglês? Cobre títulos curtos, sinopses e nomes de episódios. */
+export function looksEnglish(text: string): boolean {
+  const raw = text.trim()
+  if (!raw) return false
+  const curated = curatedTitle(raw)
+  if (curated != null) return norm(curated) !== norm(raw)
+  if (looksPortuguese(raw)) return false
+  const words = raw.toLowerCase().split(/[^a-z']+/).filter((w) => w.length > 0)
+  if (!words.length) return false
+  let hits = 0
+  for (const w of words) if (englishTitleWords.has(w)) hits++
+  if (words.length >= 3) return hits / words.length >= 0.18
+  if (words.length === 2) return hits >= 1
+  // Uma palavra só: só arrisca com títulos claramente em inglês, nunca nomes próprios curtos.
+  if (['up', 'it', 'flow'].includes(words[0])) return false
+  return englishTitleWords.has(words[0]) && !curatedTitle(raw)
 }
 
 const mem = new Map<string, string>()
@@ -85,6 +144,8 @@ hydrate()
 
 /** Tradução já guardada, ou null. */
 export function cachedTranslation(text: string): string | null {
+  const curated = curatedTitle(text)
+  if (curated != null) return curated
   hydrate()
   return mem.get(text) ?? null
 }
@@ -110,6 +171,7 @@ export function ptReady(text: string | null | undefined): string | null {
 /** Enfileira um texto para tradução (se parecer inglês e ainda não houver cache). */
 export function requestTranslation(text: string | null | undefined): void {
   if (!text) return
+  if (curatedTitle(text) != null) return
   hydrate()
   if (mem.has(text)) return
   if (!looksEnglish(text)) return

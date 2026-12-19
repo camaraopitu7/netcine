@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Route } from '../lib/router'
 import { detailsUrl, navigate, playerUrl, searchUrl } from '../lib/router'
 import { useApp, useUser } from '../state/store'
-import { useTranslated } from '../lib/translate'
+import { prefetchNames, useTranslated } from '../lib/translate'
+import { localizeMetaName } from '../lib/titles'
+import { prefetchClipFeed } from '../lib/clips'
 import { Row } from '../components/Row'
 import { BackdropImage, LogoImage } from '../components/Poster'
 import { Icon } from '../components/Icon'
@@ -33,6 +35,8 @@ export function HomePage({ route }: { route: Route }) {
     void loadHome()
   }, [addonsReady, loadAddonsNow, loadHome])
 
+  const warmed = useRef(false)
+
   const rows = useMemo(() => {
     const list = filter === 'all' ? homeRows : homeRows.filter((r) => r.type === filter)
     // Remove fileiras repetidas (mesmo catálogo com títulos quase iguais) mantendo a ordem.
@@ -46,6 +50,15 @@ export function HomePage({ route }: { route: Route }) {
     }
     return out
   }, [homeRows, filter])
+
+  // Aquece traduções visíveis e as buscas de trailers em segundo plano.
+  useEffect(() => {
+    if (!rows.length || warmed.current) return
+    warmed.current = true
+    const visible = rows.flatMap((r) => r.items.slice(0, 8)).map((m) => ({ ...m, name: localizeMetaName(m.name, m) }))
+    prefetchNames(visible)
+    window.setTimeout(() => { void prefetchClipFeed() }, 3000)
+  }, [rows])
 
   // Hero: títulos com arte de fundo e sinopse, priorizando os catálogos em português.
   const heroPool = useMemo(() => {
@@ -163,8 +176,8 @@ export function HomePage({ route }: { route: Route }) {
 }
 
 function HomeRowView({ row, onOpen, progressFor, userInList }: { row: HomeRow; onOpen: (m: Meta) => void; progressFor: (m: Meta) => number | undefined; userInList?: { id: string }[] }) {
-  const { text } = useTranslated(row.title)
-  return <Row title={text || row.title} items={row.items} onOpen={onOpen} progressFor={progressFor} />
+  const { text, ready } = useTranslated(row.title)
+  return <Row title={ready ? (text || row.title) : row.title} titlePending={!ready} items={row.items} onOpen={onOpen} progressFor={progressFor} />
 }
 
 function HeroBanner({
@@ -185,15 +198,16 @@ function HeroBanner({
   onToggleList: () => void
 }) {
   const { text: overview, ready: overviewReady } = useTranslated(meta.description)
-  const { text: name } = useTranslated(meta.name)
-  const displayName = name && name.length > 1 ? name : meta.name
+  const localizedName = localizeMetaName(meta.name, meta)
+  const { text: name, ready: nameReady } = useTranslated(localizedName)
+  const displayName = nameReady && name && name.length > 1 ? name : ''
   const year = meta.releaseInfo?.slice(0, 4)
   const metaLine = [meta.type === 'movie' ? 'Filme' : meta.type === 'series' ? 'Série' : typeLabelSingular(meta.type), year, meta.ageRating, meta.genres.slice(0, 3).join(' · ')].filter(Boolean).join('  ·  ')
 
   return (
     <section
       className="hero"
-      aria-label={`Destaque: ${displayName}`}
+      aria-label={`Destaque: ${displayName || 'título em destaque'}`}
       onMouseEnter={() => onHover(true)}
       onMouseLeave={() => onHover(false)}
       onFocus={() => onHover(true)}
@@ -208,7 +222,9 @@ function HeroBanner({
         {meta.logo ? (
           <div className="hero-logo-wrap"><LogoImage meta={meta} className="hero-logo" /></div>
         ) : null}
-        <h1 className={meta.logo ? 'hero-title with-logo' : 'hero-title'}>{displayName}</h1>
+        <h1 className={meta.logo ? 'hero-title with-logo' : 'hero-title'}>
+          {nameReady && displayName ? displayName : <span className="shimmer-line" aria-label="Carregando título" />}
+        </h1>
         <div className="hero-meta">
           {meta.rating && <span className="hero-rating">★ {meta.rating}</span>}
           <span>{metaLine}</span>

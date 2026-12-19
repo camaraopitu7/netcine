@@ -2,6 +2,7 @@ import type { Addon, CatalogDef, DirEntry, Meta, ResourceDef, StreamItem, Subtit
 import { fetchJson, fetchText } from './http'
 import { absoluteUrl, genrePt, isGame, runtimeShort } from './util'
 import { artworkBackground, artworkLogo, artworkPoster } from './artwork'
+import { localizeMetaName } from './titles'
 
 // ---------------------------------------------------------------- add-ons padrão
 
@@ -247,7 +248,7 @@ export function parseMeta(input: unknown, defaultType: string): Meta | null {
   return {
     id,
     type: str(o, 'type') ?? defaultType,
-    name,
+    name: localizeMetaName(name, { id, releaseInfo, genres }),
     poster: str(o, 'poster'),
     background: str(o, 'background'),
     logo: str(o, 'logo'),

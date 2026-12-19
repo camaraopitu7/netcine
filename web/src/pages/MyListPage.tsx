@@ -7,6 +7,8 @@ import { Row } from '../components/Row'
 import { Icon } from '../components/Icon'
 import { EmptyState, SectionTitle, toast } from '../components/Misc'
 import { Poster } from '../components/Poster'
+import { Tr } from '../components/Tr'
+import { ptText } from '../lib/translate'
 import { fmtTime, genrePt } from '../lib/util'
 
 type Tab = 'inicio' | 'lista' | 'historico' | 'notas' | 'trailers'
@@ -127,15 +129,22 @@ export function MyListPage() {
                 const pct = e.dur > 0 ? Math.min(100, Math.round((e.pos / e.dur) * 100)) : 0
                 const m = entryToMeta(e)
                 return (
-                  <button key={e.key} className="continue-card" onClick={() => openEntry(e)} title={`Continuar ${e.name}`}>
+                  <button key={e.key} className="continue-card" onClick={() => openEntry(e)} title={`Continuar ${ptText(e.name)}`}>
                     <span className="continue-art">
                       <Poster meta={m} />
                       <span className="continue-play"><Icon name="play" size={22} /></span>
                       <span className="card-progress"><i style={{ width: `${pct}%` }} /></span>
                     </span>
                     <span className="continue-info">
-                      <strong>{e.name}</strong>
-                      <em>{e.season > 0 ? `T${e.season} E${e.episode}${e.epTitle ? ` · ${e.epTitle}` : ''}` : e.type === 'movie' ? 'Filme' : 'Título'}</em>
+                      <strong><Tr text={e.name} /></strong>
+                      <em>
+                        {e.season > 0 ? (
+                          <>
+                            T{e.season} E{e.episode}
+                            {e.epTitle ? <> · <Tr text={e.epTitle} /></> : null}
+                          </>
+                        ) : e.type === 'movie' ? 'Filme' : 'Título'}
+                      </em>
                       <small>{fmtTime(e.pos / 1000)} de {fmtTime(e.dur / 1000)} · {pct}%</small>
                     </span>
                   </button>
@@ -181,7 +190,7 @@ export function MyListPage() {
                         <Poster meta={m} />
                       </button>
                       <div className="list-cell-info">
-                        <strong>{s.name}</strong>
+                        <strong><Tr text={s.name} /></strong>
                         <em>{[s.type === 'movie' ? 'Filme' : 'Série', s.genres?.[0] ? genrePt(s.genres[0]) : null].filter(Boolean).join(' · ')}</em>
                         <div className="list-cell-actions">
                           <button className="mini-btn" onClick={() => navigate(playerUrl(s.type, s.id))}><Icon name="play" size={14} /> Assistir</button>
@@ -222,8 +231,15 @@ export function MyListPage() {
                         {pct > 0 && !e.done && <span className="card-progress"><i style={{ width: `${pct}%` }} /></span>}
                       </span>
                       <span className="history-info">
-                        <strong>{e.name}</strong>
-                        <em>{e.season > 0 ? `T${e.season} E${e.episode}${e.epTitle ? ` · ${e.epTitle}` : ''}` : e.type === 'movie' ? 'Filme' : 'Série'}</em>
+                        <strong><Tr text={e.name} /></strong>
+                        <em>
+                          {e.season > 0 ? (
+                            <>
+                              T{e.season} E{e.episode}
+                              {e.epTitle ? <> · <Tr text={e.epTitle} /></> : null}
+                            </>
+                          ) : e.type === 'movie' ? 'Filme' : 'Série'}
+                        </em>
                         <small>{e.done ? 'Assistido' : pct > 0 ? `${pct}% assistido · ${fmtTime(e.pos / 1000)} de ${fmtTime(e.dur / 1000)}` : 'Começado'}</small>
                       </span>
                       <span className="history-action"><Icon name={e.done ? 'check' : 'play'} size={18} /></span>
@@ -251,7 +267,7 @@ export function MyListPage() {
                       <button className="rated-open" onClick={() => navigate(detailsUrl(item.type, item.id))}>
                         <span className="rated-thumb"><Poster meta={m} /></span>
                         <span className="rated-info">
-                          <strong>{item.name}</strong>
+                          <strong><Tr text={item.name} /></strong>
                           <em>{item.type === 'movie' ? 'Filme' : 'Série'}</em>
                         </span>
                       </button>
@@ -282,7 +298,7 @@ export function MyListPage() {
                 {trailers.map((s) => (
                   <button key={s.id} className="trailer-cell" onClick={() => navigate(detailsUrl(s.type, s.id))}>
                     <Poster meta={savedToMeta(s)} />
-                    <span className="trailer-cell-name">{s.name}</span>
+                    <span className="trailer-cell-name"><Tr text={s.name} /></span>
                   </button>
                 ))}
               </div>

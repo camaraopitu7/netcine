@@ -113,8 +113,8 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
     // Estes cálculos varrem histórico e episódios: ficam guardados enquanto nada muda.
     val uNow = vm.user
     val t = remember(m, uNow) { vm.target(m) }
-    val seasons = remember(m) { vm.seasonsOf(m) }
-    val season = if (d.season >= 0) d.season else (t.video?.season ?: seasons.firstOrNull() ?: 1)
+    val seasons = remember(m) { vm.seasonsOf(m).filter { it > 0 } }
+    val season = if (d.season > 0) d.season else ((t.video?.season ?: 0).takeIf { it > 0 } ?: seasons.firstOrNull() ?: 1)
     val pool = remember(vm.homeRows) { vm.homeRows.flatMap { it.items }.distinctBy { it.id } }
     val similar = remember(m.id, pool) { Recs.similar(m, pool, 9) }
     var coll by remember(m.id) { mutableStateOf<List<Meta>?>(null) }
@@ -178,7 +178,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
         }
     }
     LaunchedEffect(trailerVisible) { if (!trailerVisible) trailerControls = false }
-    val eps = remember(m, season) { vm.sortedVideos(m).filter { it.season == season } }
+    val eps = remember(m, season) { vm.sortedVideos(m).filter { it.season == season && season > 0 } }
     val seasonYear = eps.mapNotNull { it.released?.take(4)?.toIntOrNull() }.minOrNull()?.toString()
         ?: m.releaseInfo?.take(4)
 

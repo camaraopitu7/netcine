@@ -359,7 +359,7 @@ fun PlayerOverlay(
     onDownload: (String) -> Unit = {},
     episodeProgress: (String) -> Float = { 0f },
     episodeSeasonName: (Int, List<Video>) -> String = { s, eps ->
-        if (s <= 0) "Extras"
+        if (s <= 0) ""
         else eps.firstOrNull { it.season == s && !it.seasonName.isNullOrBlank() }?.seasonName ?: "Temporada $s"
     },
     episodeOverview: (Video) -> String = { it.overview.orEmpty() },
@@ -1688,7 +1688,8 @@ private fun BoxScope.EpisodesPanel(
     val currentEp = remember(req.currentVideoId, req.episodes) { req.episodes.firstOrNull { it.id == req.currentVideoId } }
     val seasons = remember(req.episodes) {
         req.episodes
-            .sortedWith(compareBy<Video>({ if (it.season <= 0) Int.MAX_VALUE else it.season }, { it.episode }, { it.id }))
+            .filter { it.season > 0 && it.episode > 0 }
+            .sortedWith(compareBy<Video>({ it.season }, { it.episode }, { it.id }))
             .groupBy { it.season }
             .map { (s, eps) -> s to eps }
     }
