@@ -74,7 +74,8 @@ internal object KotlinFallback {
             if (dubbed) s += 1000
             if (hdr) s += 10
             if (bad) s -= 600
-            if (o.optBoolean("notWebReady")) s -= 300
+            // Direct http(s) streams play in the built-in player regardless of the
+            // notWebReady hint, so it must not push a good 1080p below a 720p one.
             o.put("quality", when (res) { 2160 -> "4K"; 1080 -> "1080p"; 720 -> "720p"; 480 -> "480p"; 360 -> "360p"; else -> "" })
             o.put("dubbed", dubbed)
             o.put("audioDescription", ad)

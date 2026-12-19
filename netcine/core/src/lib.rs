@@ -65,7 +65,7 @@ fn quality_label(res: u32) -> &'static str {
     }
 }
 
-fn score(res: u32, dubbed: bool, hdr: bool, bad: bool, not_web_ready: bool) -> i64 {
+fn score(res: u32, dubbed: bool, hdr: bool, bad: bool) -> i64 {
     // 1080p vale mais que 4K de propósito: roda liso em qualquer celular.
     let mut s: i64 = match res {
         2160 => 380,
@@ -84,9 +84,9 @@ fn score(res: u32, dubbed: bool, hdr: bool, bad: bool, not_web_ready: bool) -> i
     if bad {
         s -= 600;
     }
-    if not_web_ready {
-        s -= 300;
-    }
+    // "notWebReady" não entra aqui: o app só recebe links diretos http(s) e
+    // toca todos no player embutido. Muitos add-ons marcam bons servidores 1080p
+    // com esse aviso; penalizar fazia um 720p lento passar na frente deles.
     s
 }
 
@@ -147,11 +147,7 @@ pub fn rank_streams(input: &str) -> String {
         let hdr = text.contains("hdr");
         let audio_description = has_any(&text, &AD_MARKS);
         let bad = has_any(&text, &BAD_MARKS);
-        let not_web_ready = obj
-            .get("notWebReady")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let sc = score(res, dubbed, hdr, bad, not_web_ready);
+        let sc = score(res, dubbed, hdr, bad);
 
         obj.insert("quality".into(), Value::from(quality_label(res)));
         obj.insert("dubbed".into(), Value::from(dubbed));

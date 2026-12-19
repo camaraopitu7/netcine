@@ -561,6 +561,17 @@ object AddonApi {
             addHeaders(hints?.optJSONObject("headers"))
             addHeaders(hints?.optJSONObject("proxyHeaders")?.optJSONObject("request"))
 
+            // Identidade do "servidor" dentro do add-on (ex.: cada espelho do
+            // FenixFlix tem um bingeGroup). Serve para lembrar quais fontes
+            // falharam e mandá-las para o fim nas próximas buscas.
+            val binge = hints?.optString("bingeGroup")?.trim().orEmpty()
+            val addonKey = a.id.ifBlank { a.name }
+            val provider = if (binge.isNotEmpty()) "$addonKey:$binge" else addonKey
+            // Alguns add-ons servem HLS em caminhos sem ".m3u8" (o FenixFlix usa
+            // ".../m"). O player precisa saber para escolher o leitor de HLS.
+            val cleanPath = url.substringBefore('?').substringBefore('#').trimEnd('/')
+            val hls = cleanPath.endsWith("/m", true) || cleanPath.endsWith(".m3u8", true)
+
             out += JSONObject()
                 .put("addon", a.name)
                 .put("name", s.str("name") ?: "")
@@ -568,6 +579,8 @@ object AddonApi {
                 .put("description", s.str("description") ?: s.str("filename") ?: "")
                 .put("url", url)
                 .put("headers", headers)
+                .put("provider", provider)
+                .put("hls", hls)
                 .put("notWebReady", hints?.optBoolean("notWebReady", false) ?: false)
         }
         RawStreams(out, torrents, others)

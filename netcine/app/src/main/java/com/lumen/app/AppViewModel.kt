@@ -256,6 +256,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var playJob: Job? = null
     // Lidas e escritas por corrotinas diferentes (detalhe, player, catálogos).
     private val streamCache = ConcurrentHashMap<String, List<StreamItem>>()
+    private val streamCacheAt = ConcurrentHashMap<String, Long>()
+    private val streamCacheTtl = 10 * 60 * 1000L
+
+    /** Cache de fontes com validade curta: links de alguns add-ons (FenixFlix) expiram. */
+    private fun cachedStreamList(key: String): List<StreamItem>? {
+        val list = streamCache[key] ?: return null
+        val at = streamCacheAt[key] ?: 0L
+        if (System.currentTimeMillis() - at > streamCacheTtl) {
+            streamCache.remove(key)
+            streamCacheAt.remove(key)
+            return null
+        }
+        return list
+    }
+
+    private fun putStreamCache(key: String, items: List<StreamItem>) {
+        streamCache[key] = items
+        streamCacheAt[key] = System.currentTimeMillis()
+    }
+
+    private fun invalidateStreamCache(key: String) {
+        streamCache.remove(key)
+        streamCacheAt.remove(key)
+    }
     // Um único carregamento por título/episódio: detalhe, player e próximo episódio
     // aproveitam a mesma busca em vez de repetir as requisições aos add-ons.
     private val streamWaiters = ConcurrentHashMap<String, CompletableDeferred<List<StreamItem>>>()
@@ -270,6 +294,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var candIdx = 0
     // A lista de fontes ainda está chegando enquanto a fonte lembrada já toca.
     private var candPending = false
+    // URLs que já falharam nesta reprodução: nunca são tentadas de novo na troca.
+    private val failedStreamUrls = HashSet<String>()
+    // Servidores/mirrors que falharam recentemente (chave -> quando falhou).
+    // São jogados para o fim da lista nas próximas buscas em vez de derrubar o início.
+    private val badProviders = ConcurrentHashMap<String, Long>()
+    private val badProviderTtl = 30 * 60 * 1000L
 
     // tradução automática para português (texto original -> texto traduzido)
     private val trMap = mutableStateMapOf<String, String>()
@@ -2232,7 +2262,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun warmStreams(type: String, id: String): CompletableDeferred<List<StreamItem>> {
         val key = streamsKey(type, id)
-        streamCache[key]?.let { return CompletableDeferred(it) }
+        cachedStreamList(key)?.let { return CompletableDeferred(it) }
         streamWaiters[key]?.let { if (!it.isCompleted) return it }
         val deferred = CompletableDeferred<List<StreamItem>>()
         streamWaiters[key] = deferred
@@ -2242,7 +2272,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     repo.streamsFlow(addons, type, id).collect { r ->
                         streamInfo[key] = r
                         if (r.items.isNotEmpty()) {
-                            streamCache[key] = r.items
+                            putStreamCache(key, r.items)
                             if (!deferred.isCompleted) deferred.complete(r.items)
                         }
                     }
@@ -2253,7 +2283,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // Um add-on com problema não impede os outros de responder.
             } finally {
                 if (!deferred.isCompleted) {
-                    deferred.complete(streamCache[key] ?: emptyList())
+                    deferred.complete(cachedStreamList(key) ?: emptyList())
                 }
             }
         }
@@ -2295,6 +2325,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun clearStreamCaches() {
         streamCache.clear()
+        streamCacheAt.clear()
         subCache.clear()
         streamWaiters.clear()
         subJobs.values.forEach { it.cancel() }
@@ -2305,10 +2336,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun cachedStreams(type: String, id: String): List<StreamItem> {
         val key = streamsKey(type, id)
-        streamCache[key]?.let { return it }
+        cachedStreamList(key)?.let { return it }
         val r = repo.streams(addons, type, id)
         streamInfo[key] = r
-        if (r.items.isNotEmpty()) streamCache[key] = r.items
+        if (r.items.isNotEmpty()) putStreamCache(key, r.items)
         return r.items
     }
 
@@ -2321,7 +2352,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun lastSource(key: String): StreamItem? {
         val raw = prefs.getString("lastsrc::$key", null) ?: return null
         val o = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-        if (System.currentTimeMillis() - o.optLong("t") > 6 * 60 * 60 * 1000L) return null
+        // Links diretos (como os do FenixFlix) expiram; guardar por horas faria a
+        // próxima abertura tentar uma URL morta e cair em failover à toa.
+        if (System.currentTimeMillis() - o.optLong("t") > 90 * 60 * 1000L) return null
         val url = o.optString("url")
         if (!playableUrl(url)) return null
         val headers = HashMap<String, String>()
@@ -2335,7 +2368,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             dubbed = o.optBoolean("dubbed"),
             headers = headers,
             audioDescription = o.optBoolean("ad"),
+            provider = o.optString("provider"),
+            hls = o.optBoolean("hls"),
         )
+    }
+
+    private fun forgetRemembered(key: String) {
+        if (prefs.contains("lastsrc::$key")) prefs.edit().remove("lastsrc::$key").apply()
     }
 
     private fun rememberSource(key: String, s: StreamItem) {
@@ -2350,6 +2389,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .put("quality", s.quality)
             .put("dubbed", s.dubbed)
             .put("ad", s.audioDescription)
+            .put("provider", s.provider)
+            .put("hls", s.hls)
             .put("t", System.currentTimeMillis())
             .put("headers", JSONObject(s.headers as Map<*, *>))
         prefs.edit().putString("lastsrc::$key", o.toString()).apply()
@@ -2361,11 +2402,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun firstStreams(m: Meta, id: String): List<StreamItem> {
         val key = streamsKey(m.type, id)
-        streamCache[key]?.let { return it }
+        cachedStreamList(key)?.let { return it }
         val pending = warmStreams(m.type, id)
-        // Teto curto: o player abre com o primeiro add-on que responder e os
-        // demais continuam chegando em segundo plano.
-        return withTimeoutOrNull(4_800) { pending.await() } ?: streamCache[key] ?: emptyList()
+        // Espera o primeiro add-on com link direto (o FenixFlix costuma responder
+        // em ~1 s). O teto cobre o tempo limite de um add-on lento sem desistir
+        // cedo demais e deixar a pessoa sem nada para assistir.
+        return withTimeoutOrNull(8_500) { pending.await() } ?: cachedStreamList(key) ?: emptyList()
     }
 
     /** Explica com clareza por que não há vídeo, em vez de uma mensagem genérica. */
@@ -2493,10 +2535,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     )
     private val playInfos = HashMap<String, PlayInfo>()
 
+    private fun providerKey(s: StreamItem): String = s.provider.ifBlank { s.source }
+
+    private fun providerIsBad(s: StreamItem): Boolean {
+        val k = providerKey(s)
+        val t = badProviders[k] ?: return false
+        if (System.currentTimeMillis() - t > badProviderTtl) {
+            badProviders.remove(k, t)
+            return false
+        }
+        return true
+    }
+
+    private fun markProviderBad(s: StreamItem) {
+        badProviders[providerKey(s)] = System.currentTimeMillis()
+    }
+
+    private fun markProviderGood(s: StreamItem) {
+        badProviders.remove(providerKey(s))
+    }
+
+    /** Mantém a ordem do ranking, mas joga para o fim os servidores que acabaram de falhar. */
+    private fun orderByHealth(streams: List<StreamItem>): List<StreamItem> {
+        if (streams.size < 2 || badProviders.isEmpty()) return streams
+        val (ok, bad) = streams.partition { !providerIsBad(it) }
+        return if (bad.isEmpty()) streams else ok + bad
+    }
+
     /** A melhor fonte primeiro. Com audiodescrição ligada, as fontes com audiodescrição vêm antes. */
     private fun pick(streams: List<StreamItem>): List<StreamItem> {
-        val ad = streams.filter { it.audioDescription }
-        val rest = streams.filter { !it.audioDescription }
+        val ad = orderByHealth(streams.filter { it.audioDescription })
+        val rest = orderByHealth(streams.filter { !it.audioDescription })
         return if (adPreferred && ad.isNotEmpty()) ad + rest else rest + ad
     }
 
@@ -2597,64 +2666,81 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playVideo(m, n)
     }
 
+    /** Um espelho/rota falhou: tenta outra fonte em silêncio, sem repetir aviso na tela. */
+    private fun failover(m: Meta, v: Video?) {
+        playJob?.cancel()
+        playJob = viewModelScope.launch {
+            preparing = true
+            startPlayback(m, v, 0, reuse = true)
+        }
+    }
+
     /** O player não conseguiu tocar esta fonte: tenta a seguinte sem perguntar nada. */
     fun onPlayerFailed(): Boolean {
         val m = curMeta ?: return false
-        // O primeiro lote pode ter trazido só o add-on mais rápido. Antes de desistir,
-        // usa as fontes que chegaram em segundo plano.
-        val key = curVideo?.id ?: m.id
-        streamCache["${m.type}|$key"]?.let { cached ->
-            val fresh = pick(cached).filter { playableUrl(it.url) }
-            if (fresh.size > cand.size) {
-                val url = cand.getOrNull(candIdx)?.url
+        val v = curVideo
+        val key = v?.id ?: m.id
+        val cacheKey = streamsKey(m.type, key)
+        val failed = cand.getOrNull(candIdx) ?: return false
+        // Aprende com a falha: esta URL não volta nesta tentativa e este servidor
+        // vai para o fim das próximas listas por um tempo.
+        failedStreamUrls.add(failed.url)
+        markProviderBad(failed)
+        forgetRemembered(key)
+
+        // Usa a lista completa (inclusive o que chegou em segundo plano), sem as
+        // fontes que já falharam e com os servidores problemáticos no fim.
+        cachedStreamList(cacheKey)?.let { cached ->
+            val fresh = pick(cached).filter { playableUrl(it.url) && it.url !in failedStreamUrls }
+            if (fresh.isNotEmpty()) {
                 cand = fresh
-                val i = fresh.indexOfFirst { it.url == url }
-                // Se a fonte que falhou era a lembrada de outra sessão, ela não
-                // está na lista nova: começa do melhor resultado desta vez.
-                candIdx = i
+                candIdx = 0
+                failover(m, v)
+                return true
             }
         }
-        if (candIdx + 1 >= cand.size) {
-            // A fonte lembrada falhou e as novas ainda não chegaram: espera o
-            // primeiro lote e já toca o melhor resultado dele.
-            if (!candPending) return false
+
+        // A fonte lembrada falhou e as novas ainda não chegaram: espera o primeiro lote.
+        if (candPending) {
             candPending = false
-            val v = curVideo
             playJob?.cancel()
             playJob = viewModelScope.launch {
                 preparing = true
-                // tenta a próxima fonte em silêncio, sem popup repetido
-                val failedUrl = cand.getOrNull(candIdx)?.url
                 val fresh = withTimeoutOrNull(6_000) {
-                    var l = streamCache["${m.type}|$key"]
+                    var l = cachedStreamList(cacheKey)
                     while (l == null) {
                         delay(150)
-                        l = streamCache["${m.type}|$key"]
+                        l = cachedStreamList(cacheKey)
                     }
                     l
                 }
                 val list = fresh
-                    ?.let { pick(it).filter { s -> playableUrl(s.url) && s.url != failedUrl } }
+                    ?.let { pick(it).filter { s -> playableUrl(s.url) && s.url !in failedStreamUrls } }
                     .orEmpty()
                 if (list.isEmpty()) {
                     preparing = false
                     toast(noSourceMessage(m.type, key))
                 } else {
                     cand = list
+                    candIdx = 0
                     startPlayback(m, v, 0, reuse = true)
                 }
             }
             return true
         }
-        val v = curVideo
-        val next = candIdx + 1
-        playJob?.cancel()
-        playJob = viewModelScope.launch {
-            preparing = true
-            toast("Esta fonte demorou. Tentando outra…")
-            startPlayback(m, v, next, reuse = true)
+
+        // Ainda pode haver fontes já carregadas na lista atual.
+        val rest = pick(cand).filter { playableUrl(it.url) && it.url !in failedStreamUrls }
+        if (rest.isNotEmpty()) {
+            cand = rest
+            candIdx = 0
+            failover(m, v)
+            return true
         }
-        return true
+        // Todas as fontes desta lista falharam (links expirados, por exemplo):
+        // descarta o cache para a próxima tentativa buscar fontes novas.
+        invalidateStreamCache(cacheKey)
+        return false
     }
 
     private fun playableUrl(url: String): Boolean =
@@ -2681,6 +2767,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (!reuse) {
                 curMeta = m
                 curVideo = video
+                failedStreamUrls.clear()
                 if (local != null) {
                     candPending = false
                     cand = listOf(StreamItem("local", "Baixado", "", local, "", false, emptyMap()))
@@ -2743,6 +2830,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 adOn = adPreferred,
                 live = live,
                 ageRating = m.ageRating,
+                hls = s.hls,
             )
         } catch (e: CancellationException) {
             throw e
@@ -2765,6 +2853,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val info = playInfos[key] ?: return
         if (info.live || dur <= 0L) return
         val at = pos.coerceIn(0L, dur)
+        // Se a fonte realmente andou, deixa de ser considerada problemática.
+        if (at > 1_000L) markProviderGood(info.source)
         val done = at > dur * 0.95
         val u = user ?: return
         val existing = u.history[key]

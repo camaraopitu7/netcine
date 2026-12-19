@@ -20,8 +20,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 // Teto por add-on na busca de fontes. O player abre no primeiro que responder;
-// quem passar disso fica de fora para não segurar o "Assistir".
-const val STREAM_ADDON_TIMEOUT_MS = 3_800L
+// quem passar disso fica de fora para não segurar o "Assistir". O limite não é
+// curto demais para não descartar o FenixFlix em redes móveis lentas.
+const val STREAM_ADDON_TIMEOUT_MS = 7_500L
 
 const val CINEMETA = "https://v3-cinemeta.strem.io/manifest.json"
 const val OPENSUBTITLES = "https://opensubtitles-v3.strem.io/manifest.json"
@@ -542,6 +543,8 @@ class Repository(private val context: Context) {
                 dubbed = o.optBoolean("dubbed"),
                 audioDescription = o.optBoolean("audioDescription"),
                 headers = headers,
+                provider = o.optString("provider"),
+                hls = o.optBoolean("hls"),
             )
         }
     }

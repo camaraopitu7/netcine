@@ -129,6 +129,10 @@ data class StreamItem(
     val dubbed: Boolean,
     val headers: Map<String, String>,
     val audioDescription: Boolean = false,
+    /** Identidade do servidor/mirror dentro do add-on, usada para lembrar fontes ruins. */
+    val provider: String = "",
+    /** A URL entrega playlist HLS (mesmo quando o caminho não termina em .m3u8). */
+    val hls: Boolean = false,
 )
 
 data class SubtitleItem(val lang: String, val url: String)
@@ -157,6 +161,8 @@ data class PlayRequest(
     val live: Boolean = false,
     /** Classificação indicativa (para o selo do começo do episódio e da tela bloqueada). */
     val ageRating: String? = null,
+    /** Fonte HLS: o player escolhe o leitor de playlist em vez do progressivo. */
+    val hls: Boolean = false,
 )
 
 /** Add-on listado no catálogo público do Stremio. */

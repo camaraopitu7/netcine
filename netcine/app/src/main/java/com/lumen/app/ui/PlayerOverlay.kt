@@ -194,7 +194,13 @@ private fun buildPreview(context: Context, req: PlayRequest): ExoPlayer {
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .setMaxVideoSize(480, 270)
                 .build()
-            setMediaItem(MediaItem.fromUri(req.url))
+            // O caminho de alguns add-ons não termina em ".m3u8" (ex.: ".../m"),
+            // então o tipo HLS precisa vir explícito para o Media3 escolher o leitor certo.
+            val previewItem = MediaItem.Builder()
+                .setUri(req.url)
+                .apply { if (req.hls) setMimeType(MimeTypes.APPLICATION_M3U8) }
+                .build()
+            setMediaItem(previewItem)
             playWhenReady = false
             prepare()
         }
@@ -432,6 +438,7 @@ fun PlayerOverlay(
                 }
                 val item = MediaItem.Builder()
                     .setUri(req.url)
+                    .apply { if (req.hls) setMimeType(MimeTypes.APPLICATION_M3U8) }
                     .setSubtitleConfigurations(subs)
                     .apply {
                         if (req.live) {
