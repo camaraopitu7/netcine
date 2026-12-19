@@ -209,7 +209,7 @@ object AppUpdateChecker {
             } else if (respectIgnored && version == ignoredVersion(ctx)) {
                 UpdateCheck.UpToDate
             } else {
-                val assetName = if (BuildConfig.TV) "Netcine-AndroidTV-$version.apk" else "Netcine-Android-$version.apk"
+                val assetName = if (BuildConfig.TV) "Netcine-TV-$version.apk" else "Netcine-Android-$version.apk"
                 val apkUrl = "$REPO/releases/download/${rel.tag}/$assetName"
                 UpdateCheck.Found(AppUpdate(version, apkUrl, rel.htmlUrl, assetName, 0L))
             }
@@ -242,7 +242,7 @@ object AppUpdateChecker {
 
     fun apkFile(ctx: Context, version: String): File {
         val dir = updatesDir(ctx)
-        val name = if (BuildConfig.TV) "Netcine-AndroidTV-$version.apk" else "Netcine-Android-$version.apk"
+        val name = if (BuildConfig.TV) "Netcine-TV-$version.apk" else "Netcine-Android-$version.apk"
         return File(dir, name)
     }
 

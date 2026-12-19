@@ -62,8 +62,15 @@ fun HomePreload(rows: List<HomeRow>, ranked: List<Meta>) {
     val ctx = LocalContext.current.applicationContext
     LaunchedEffect(rows.size, ranked.size) {
         // Espera a tela terminar de montar antes de usar a rede para o pré-carregamento.
-        delay(600)
-        Preload.warm(ctx, ranked, 16)
-        rows.take(10).forEach { Preload.warm(ctx, it.items, 10) }
+        delay(900)
+        // Antes eram ~120 pedidos de uma vez: eles ocupavam a fila de rede e a decodificação
+        // e as capas que estavam na tela apareciam atrasadas (principalmente em TV box).
+        // Agora vão em lotes pequenos, uma fileira por vez, e em menor quantidade.
+        val perList = if (BuildConfig.TV) 6 else 8
+        Preload.warm(ctx, ranked, if (BuildConfig.TV) 8 else 12)
+        rows.take(if (BuildConfig.TV) 6 else 8).forEach {
+            delay(250)
+            Preload.warm(ctx, it.items, perList)
+        }
     }
 }

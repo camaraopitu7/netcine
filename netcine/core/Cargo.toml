@@ -12,8 +12,10 @@ crate-type = ["cdylib", "rlib"]
 jni = "0.21"
 serde_json = "1"
 
+# Observação: NÃO usar panic = "abort". O núcleo depende de catch_unwind para nunca
+# derrubar o app; com abort, um erro no Rust fecharia o aplicativo inteiro.
 [profile.release]
 opt-level = 3
-lto = true
+lto = "fat"
 codegen-units = 1
 strip = true

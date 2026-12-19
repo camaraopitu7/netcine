@@ -204,6 +204,10 @@ fun TrailerPlayer(
         factory = { ctx ->
             (LayoutInflater.from(ctx).inflate(R.layout.player_texture, null, false) as PlayerView).apply {
                 useController = false
+                // O vídeo é só imagem: se a view aceitar foco, as setas do controle da TV
+                // ficam presas nela em vez de seguir para os botões da tela.
+                isFocusable = false
+                isFocusableInTouchMode = false
                 setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                 // Enquanto o primeiro quadro não chega, deixa a capa do título aparecer:
                 // nada de retângulo preto ou tela de erro no lugar do trailer.

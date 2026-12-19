@@ -212,7 +212,11 @@ private fun ScrubPreview(req: PlayRequest, posMs: Long, modifier: Modifier) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    (LayoutInflater.from(ctx).inflate(R.layout.player_preview, null, false) as PlayerView).apply { player = prev }
+                    (LayoutInflater.from(ctx).inflate(R.layout.player_preview, null, false) as PlayerView).apply {
+                        player = prev
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                    }
                 },
             )
         }

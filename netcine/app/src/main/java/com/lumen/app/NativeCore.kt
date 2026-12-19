@@ -38,6 +38,23 @@ object NativeCore {
 }
 
 internal object KotlinFallback {
+    // Mesmas regras do núcleo em Rust: se a biblioteca nativa faltar no APK, o resultado é o mesmo.
+    private val dubMarks = listOf("dublado", "dual", "pt-br", "ptbr", "dub pt", "audio pt", "\uD83C\uDDE7\uD83C\uDDF7")
+    private val badMarks = listOf("hdcam", "camrip", "telesync", "hdts", "telecine", " cam ")
+    private val adMarks = listOf(
+        "audiodescri", "audio descri", "audio-descri", "descriptive audio",
+        "audiodescripci", "descriptive video",
+    )
+
+    private fun resolution(text: String): Int = when {
+        "2160" in text || "4k" in text || "uhd" in text -> 2160
+        "1080" in text -> 1080
+        "720" in text -> 720
+        "480" in text || "576" in text -> 480
+        "360" in text -> 360
+        else -> 0
+    }
+
     fun rankStreams(json: String): String {
         val arr = try { JSONArray(json) } catch (e: Exception) { return "[]" }
         val seen = HashSet<String>()
@@ -48,24 +65,23 @@ internal object KotlinFallback {
             if (!(url.startsWith("http://") || url.startsWith("https://"))) continue
             if (!seen.add(url)) continue
             val text = (o.optString("name") + " " + o.optString("title") + " " + o.optString("description")).lowercase()
-            val res = when {
-                "2160" in text || "4k" in text -> 2160
-                "1080" in text -> 1080
-                "720" in text -> 720
-                "480" in text -> 480
-                else -> 0
-            }
-            val dubbed = listOf("dublado", "dual", "pt-br", "ptbr", "dub pt", "audio pt").any { it in text }
-            val ad = listOf("audiodescri", "audio descri", "audio-descri", "descriptive audio").any { it in text }
-            var s = when (res) { 2160 -> 380; 1080 -> 400; 720 -> 300; 480 -> 150; else -> 120 }
+            val res = resolution(text)
+            val dubbed = dubMarks.any { it in text }
+            val ad = adMarks.any { it in text }
+            val hdr = "hdr" in text
+            val bad = badMarks.any { it in text }
+            var s = when (res) { 2160 -> 380; 1080 -> 400; 720 -> 300; 480 -> 150; 360 -> 80; else -> 120 }
             if (dubbed) s += 1000
+            if (hdr) s += 10
+            if (bad) s -= 600
             if (o.optBoolean("notWebReady")) s -= 300
-            o.put("quality", when (res) { 2160 -> "4K"; 1080 -> "1080p"; 720 -> "720p"; 480 -> "480p"; else -> "" })
+            o.put("quality", when (res) { 2160 -> "4K"; 1080 -> "1080p"; 720 -> "720p"; 480 -> "480p"; 360 -> "360p"; else -> "" })
             o.put("dubbed", dubbed)
             o.put("audioDescription", ad)
             o.put("score", s)
             scored.add(Pair(s, o))
         }
+        // sortedByDescending é estável: empates mantêm a ordem original do add-on.
         val sorted = scored.sortedByDescending { it.first }
         return JSONArray(sorted.map { it.second }).toString()
     }

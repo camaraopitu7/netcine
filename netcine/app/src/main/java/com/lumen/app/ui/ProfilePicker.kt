@@ -354,7 +354,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
 
     LaunchedEffect(start) {
         if (!start) return@LaunchedEffect
-        intro.animateTo(1.8f, tween(1650, easing = LinearEasing))
+        intro.animateTo(1.8f, tween(if (BuildConfig.TV) 1300 else 1650, easing = LinearEasing))
     }
     // A capa já aparece enquanto a abertura ainda está saindo: nada de tela preta.
     LaunchedEffect(banners.isNotEmpty()) {

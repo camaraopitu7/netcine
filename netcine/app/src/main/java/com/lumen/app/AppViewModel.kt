@@ -1350,12 +1350,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         recsJob = viewModelScope.launch {
             if (debounceMs > 0) delay(debounceMs)
             val cur = user ?: return@launch
-            val pool = homeRows.flatMap { it.items }
-                .filter { !Artwork.isChannel(it) && !ContentFilter.isGame(it.id, it.name) }
-                .distinctBy { it.id }
-            if (pool.isEmpty()) return@launch
             val seed = recSearchSeed
-            val ranked = withContext(Dispatchers.Default) { Recs.rank(pool, cur, extra = seed) }
+            val rowsNow = homeRows
+            // Juntar, filtrar e remover repetidos de centenas de títulos também sai da thread principal.
+            val ranked = withContext(Dispatchers.Default) {
+                val pool = rowsNow.flatMap { it.items }
+                    .filter { !Artwork.isChannel(it) && !ContentFilter.isGame(it.id, it.name) }
+                    .distinctBy { it.id }
+                if (pool.isEmpty()) null else Recs.rank(pool, cur, extra = seed)
+            } ?: return@launch
             recs = ranked.take(80)
             recsBuiltFor = cur.name
             // Deixa o começo do feed de clipes pronto em segundo plano: ao tocar na aba,

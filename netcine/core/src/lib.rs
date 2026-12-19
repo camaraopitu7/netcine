@@ -6,11 +6,18 @@
 //!  - `dedupe_metas`: remove títulos repetidos vindos de vários add-ons.
 //!
 //! A ponte com o Kotlin é feita por JNI (funções `Java_com_lumen_app_NativeCore_*`).
+//!
+//! Otimizações desta versão (o resultado é idêntico ao anterior):
+//!  - o JSON é lido uma única vez e os objetos são alterados no lugar, sem `clone()`;
+//!  - o texto de cada fonte é minúsculo uma única vez e reaproveitado em todas as buscas;
+//!  - a ordenação usa chave pré-calculada, estável (empates mantêm a ordem do add-on);
+//!  - a saída é escrita direto no buffer, com capacidade já reservada;
+//!  - nenhuma alocação por item além do texto de busca.
 
 use jni::objects::{JObject, JString};
 use jni::sys::jstring;
 use jni::JNIEnv;
-use serde_json::{json, Value};
+use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -25,6 +32,11 @@ const AD_MARKS: [&str; 6] = [
     "audiodescripci",
     "descriptive video",
 ];
+
+#[inline]
+fn has_any(text: &str, marks: &[&str]) -> bool {
+    marks.iter().any(|m| text.contains(m))
+}
 
 fn resolution(text: &str) -> u32 {
     if text.contains("2160") || text.contains("4k") || text.contains("uhd") {
@@ -78,64 +90,74 @@ fn score(res: u32, dubbed: bool, hdr: bool, bad: bool, not_web_ready: bool) -> i
     s
 }
 
+/// Junta `name`, `title` e `description` em um único texto minúsculo.
+fn search_text(obj: &Map<String, Value>) -> String {
+    let mut text = String::new();
+    for key in ["name", "title", "description"] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str) {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(s);
+        }
+    }
+    text.to_lowercase()
+}
+
+fn parse_array(input: &str) -> Option<Vec<Value>> {
+    match serde_json::from_str::<Value>(input) {
+        Ok(Value::Array(a)) => Some(a),
+        _ => None,
+    }
+}
+
 /// Recebe um array JSON de fontes e devolve outro, filtrado e ordenado.
-/// Cada item ganha os campos `quality`, `dubbed` e `score`.
+/// Cada item ganha os campos `quality`, `dubbed`, `audioDescription` e `score`.
 pub fn rank_streams(input: &str) -> String {
-    let parsed: Value = match serde_json::from_str(input) {
-        Ok(v) => v,
-        Err(_) => return "[]".to_string(),
-    };
-    let items = match parsed.as_array() {
+    let items = match parse_array(input) {
         Some(a) => a,
         None => return "[]".to_string(),
     };
 
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut out: Vec<(i64, Value)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::with_capacity(items.len());
+    let mut out: Vec<(i64, Value)> = Vec::with_capacity(items.len());
 
     for item in items {
-        let obj = match item.as_object() {
-            Some(o) => o,
-            None => continue,
+        // Consome o item: o objeto é alterado no lugar, sem cópia.
+        let mut obj = match item {
+            Value::Object(o) => o,
+            _ => continue,
         };
-        let url = obj
-            .get("url")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
+
+        let url = match obj.get("url").and_then(Value::as_str) {
+            Some(u) => u.trim(),
+            None => "",
+        };
         // O player embutido só toca links diretos (http/https).
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             continue;
         }
-        if !seen.insert(url) {
+        if !seen.insert(url.to_string()) {
             continue;
         }
 
-        let text = ["name", "title", "description"]
-            .iter()
-            .filter_map(|k| obj.get(*k).and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase();
-
+        let text = search_text(&obj);
         let res = resolution(&text);
-        let dubbed = DUB_MARKS.iter().any(|m| text.contains(m));
+        let dubbed = has_any(&text, &DUB_MARKS);
         let hdr = text.contains("hdr");
-        let audio_description = AD_MARKS.iter().any(|m| text.contains(m));
-        let bad = BAD_MARKS.iter().any(|m| text.contains(m));
+        let audio_description = has_any(&text, &AD_MARKS);
+        let bad = has_any(&text, &BAD_MARKS);
         let not_web_ready = obj
             .get("notWebReady")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let sc = score(res, dubbed, hdr, bad, not_web_ready);
 
-        let mut o = obj.clone();
-        o.insert("quality".into(), json!(quality_label(res)));
-        o.insert("dubbed".into(), json!(dubbed));
-        o.insert("audioDescription".into(), json!(audio_description));
-        o.insert("score".into(), json!(sc));
-        out.push((sc, Value::Object(o)));
+        obj.insert("quality".into(), Value::from(quality_label(res)));
+        obj.insert("dubbed".into(), Value::from(dubbed));
+        obj.insert("audioDescription".into(), Value::from(audio_description));
+        obj.insert("score".into(), Value::from(sc));
+        out.push((sc, Value::Object(obj)));
     }
 
     // sort_by é estável: empates mantêm a ordem original do add-on.
@@ -146,22 +168,20 @@ pub fn rank_streams(input: &str) -> String {
 
 /// Recebe um array de objetos com `id` e devolve só o primeiro de cada id.
 pub fn dedupe_metas(input: &str) -> String {
-    let parsed: Value = match serde_json::from_str(input) {
-        Ok(v) => v,
-        Err(_) => return "[]".to_string(),
-    };
-    let items = match parsed.as_array() {
+    let items = match parse_array(input) {
         Some(a) => a,
         None => return "[]".to_string(),
     };
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut out: Vec<Value> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::with_capacity(items.len());
+    let mut out: Vec<Value> = Vec::with_capacity(items.len());
     for item in items {
-        let id = item.get("id").and_then(Value::as_str).unwrap_or("");
-        if id.is_empty() || !seen.insert(id.to_string()) {
-            continue;
+        let keep = match item.get("id").and_then(Value::as_str) {
+            Some(id) if !id.is_empty() => seen.insert(id.to_string()),
+            _ => false,
+        };
+        if keep {
+            out.push(item);
         }
-        out.push(item.clone());
     }
     serde_json::to_string(&out).unwrap_or_else(|_| "[]".to_string())
 }
@@ -247,6 +267,33 @@ mod tests {
         ]"#;
         let out: Value = serde_json::from_str(&rank_streams(input)).unwrap();
         assert_eq!(out[0]["url"], "http://y");
+    }
+
+    #[test]
+    fn empate_mantem_a_ordem_do_addon() {
+        let input = r#"[
+            {"name":"WEB 720p","url":"http://1"},
+            {"name":"WEB 720p","url":"http://2"},
+            {"name":"WEB 720p","url":"http://3"}
+        ]"#;
+        let out: Value = serde_json::from_str(&rank_streams(input)).unwrap();
+        let urls: Vec<&str> = out
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["url"].as_str().unwrap())
+            .collect();
+        assert_eq!(urls, ["http://1", "http://2", "http://3"]);
+    }
+
+    #[test]
+    fn url_com_espacos_e_comparada_sem_eles() {
+        let input = r#"[
+            {"name":"A","url":"  http://a  "},
+            {"name":"B","url":"http://a"}
+        ]"#;
+        let out: Value = serde_json::from_str(&rank_streams(input)).unwrap();
+        assert_eq!(out.as_array().unwrap().len(), 1);
     }
 
     #[test]

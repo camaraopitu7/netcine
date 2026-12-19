@@ -54,7 +54,7 @@ private val NetRed = Color(0xFFE50914)
  * deixando a tela de perfis entrar.
  */
 @Composable
-fun SplashScreen(onDone: () -> Unit) {
+fun SplashScreen(onHandoff: () -> Unit = {}, onDone: () -> Unit) {
     // Só na TV: antes do nome, toca o vídeo de abertura (res/raw/intro_tv.mp4, existe só na edição de TV).
     val context = LocalContext.current
     val introRes = remember {
@@ -71,7 +71,9 @@ fun SplashScreen(onDone: () -> Unit) {
     LaunchedEffect(introDone) {
         if (!introDone || !hasVideo) return@LaunchedEffect
         withTimeoutOrNull(2400) { snapshotFlow { StartupGate.bannerReady }.first { it } }
-        fade.animateTo(0f, tween(420, easing = FastOutSlowInEasing))
+        // TV: a escolha de perfil já começa a entrar enquanto o preto some (cruzamento suave e rápido).
+        onHandoff()
+        fade.animateTo(0f, tween(380, easing = FastOutSlowInEasing))
         onDone()
     }
 
@@ -173,7 +175,7 @@ private fun IntroVideo(rawRes: Int, onEnd: () -> Unit) {
         if (!started) onEnd()
     }
     LaunchedEffect(Unit) {
-        delay(24_000) // o vídeo tem 18,2 s
+        delay(10_000) // o vídeo tem 5,6 s
         onEnd()
     }
     AndroidView(

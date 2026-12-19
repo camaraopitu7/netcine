@@ -12,30 +12,30 @@ android {
         applicationId = "com.lumen.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 48
-        versionName = "1.0.6"
+        versionCode = 49
+        versionName = "1.0.7"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
-    // Duas edições do mesmo código: o app de celular e o app de Android TV.
+    // Duas edições do mesmo código: o app de celular e o app de TV.
     // A edição de TV tem pacote, número e telas próprios (BuildConfig.TV),
     // para poder conviver com a de celular e ser atualizada sozinha.
     flavorDimensions += "device"
     productFlavors {
         create("phone") {
             dimension = "device"
-            versionCode = 48
-            versionName = "1.0.6"
+            versionCode = 49
+            versionName = "1.0.7"
             buildConfigField("boolean", "TV", "false")
         }
         create("tv") {
             dimension = "device"
             applicationIdSuffix = ".tv"
-            versionCode = 29
-            versionName = "0.1.10"
+            versionCode = 30
+            versionName = "0.1.11"
             buildConfigField("boolean", "TV", "true")
         }
     }
@@ -57,11 +57,19 @@ android {
         }
     }
 
+    // R8 (reduz e otimiza o código; costuma melhorar abertura e fluidez). Vem DESLIGADO:
+    // para testar, compile com -Pnetcine.r8=true e confira o app inteiro (player, trailers,
+    // Cast e núcleo Rust) antes de ligar de vez. As regras ficam em proguard-rules.pro.
+    val useR8 = (project.findProperty("netcine.r8") as String?) == "true"
+
     buildTypes {
         release {
             // Release de verdade (não depurável): o Compose roda várias vezes mais rápido
-            // que no Debug. Sem R8, para não arriscar quebrar nada por reflexão.
-            isMinifyEnabled = false
+            // que no Debug.
+            isMinifyEnabled = useR8
+            if (useR8) {
+                proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            }
             isDebuggable = false
             // Mesma chave de sempre; sem ela, assina com a chave de depuração (instala igual).
             signingConfig = if (chave.exists()) signingConfigs.getByName("netcine") else signingConfigs.getByName("debug")

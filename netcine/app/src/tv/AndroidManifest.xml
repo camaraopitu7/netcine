@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Edição Android TV: aparece no menu da televisão, em paisagem, sem o
+<!-- Edição TV: aparece no menu da televisão, em paisagem, sem o
      recurso de transmitir para outra TV (aqui o vídeo já está na tela). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">

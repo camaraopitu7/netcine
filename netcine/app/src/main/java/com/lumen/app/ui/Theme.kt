@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import com.lumen.app.BuildConfig
 import com.lumen.app.genrePt
@@ -105,12 +106,34 @@ fun NetcineTheme(content: @Composable () -> Unit) {
  * preenchendo o retângulo, em vez de um cartão alto ao lado de um baixo.
  */
 @Composable
-fun PosterCard(meta: Meta, modifier: Modifier = Modifier, fixedLandscape: Boolean? = null, onClick: () -> Unit) {
+fun PosterCard(
+    meta: Meta,
+    modifier: Modifier = Modifier,
+    fixedLandscape: Boolean? = null,
+    focusMemory: TvFocusMemory? = null,
+    focusKey: String? = null,
+    onClick: () -> Unit,
+) {
     val channel = Artwork.isChannel(meta)
     val landscape = fixedLandscape ?: channel
     var focused by remember { mutableStateOf(false) }
     Box(
-        modifier.then(if (BuildConfig.TV) Modifier.onFocusChanged { focused = it.isFocused } else Modifier)
+        modifier
+            .then(
+                if (BuildConfig.TV) {
+                    // Na TV o cartão lembra que foi o último em foco (para voltar a ele depois
+                    // de fechar os detalhes) e mostra o título quando está selecionado.
+                    Modifier
+                        .then(
+                            if (focusMemory != null && focusKey != null) Modifier.focusRequester(focusMemory.requester(focusKey))
+                            else Modifier,
+                        )
+                        .onFocusChanged {
+                            focused = it.isFocused
+                            if (it.isFocused && focusMemory != null && focusKey != null) focusMemory.lastKey = focusKey
+                        }
+                } else Modifier,
+            )
             .bounceClick(onClick = onClick)
             .aspectRatio(if (landscape) 16f / 9f else 2f / 3f)
             .clip(RoundedCornerShape(10.dp))

@@ -169,7 +169,7 @@ fun SettingsScreen(vm: AppViewModel) {
                     Column(Modifier.weight(1f)) {
                         Text("Versão instalada", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "V${BuildConfig.VERSION_NAME} · " + if (BuildConfig.TV) "Android TV" else "celular",
+                            "V${BuildConfig.VERSION_NAME} · " + if (BuildConfig.TV) "TV" else "celular",
                             color = SubGray, fontSize = 14.sp, modifier = Modifier.padding(top = 2.dp),
                         )
                     }

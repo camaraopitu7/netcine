@@ -114,7 +114,7 @@ fun UpdateHost() {
             if (file.exists() && file.length() > 0L) {
                 // Toque no aviso de atualização: o APK já está no cache, então abre o
                 // instalador direto (sem esperar verificação na internet).
-                val assetName = if (BuildConfig.TV) "Netcine-AndroidTV-$req.apk" else "Netcine-Android-$req.apk"
+                val assetName = if (BuildConfig.TV) "Netcine-TV-$req.apk" else "Netcine-Android-$req.apk"
                 dismissed = null
                 autoStart = true
                 update = AppUpdate(

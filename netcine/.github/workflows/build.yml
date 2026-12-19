@@ -1,6 +1,6 @@
 name: Build APK
 
-# Uma única compilação: o aplicativo completo para celular e para Android TV.
+# Uma única compilação: o aplicativo completo para celular e para TV.
 # O núcleo Rust é compilado antes e usado por essa compilação.
 # Os APKs finais ficam nos artefatos netcine-apk e netcine-apk-tv.
 

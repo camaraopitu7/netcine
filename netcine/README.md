@@ -7,7 +7,7 @@ Código-fonte do aplicativo **Netcine** para Android.
 
 ## Estrutura
 
-- `app/` — aplicativo Android em Kotlin e Jetpack Compose (edições celular e Android TV)
+- `app/` — aplicativo Android em Kotlin e Jetpack Compose (edições celular e TV)
 - `core/` — núcleo auxiliar em Rust
 - `fallback/old/` — referência de versão (mantida em dia a cada release)
 

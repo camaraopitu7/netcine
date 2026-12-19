@@ -43,6 +43,10 @@ class NetcineApp : Application(), ImageLoaderFactory {
         return ImageLoader.Builder(this)
             .okHttpClient(client)
             .crossfade(false)
+            // Muitos servidores de capas mandam "no-cache"/"no-store": por padrão o Coil
+            // obedece e baixa a mesma capa de novo a cada vez, ignorando o cache de 300 MB.
+            // Capas não mudam, então o cache em disco passa a valer sempre.
+            .respectCacheHeaders(false)
             .bitmapConfig(Bitmap.Config.ARGB_8888)
             .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.25).build() }
             .diskCache {

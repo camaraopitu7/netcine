@@ -177,7 +177,7 @@ fun TvTopBar(vm: AppViewModel, modifier: Modifier = Modifier) {
     Row(
         modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.94f), 0.7f to Color.Black.copy(alpha = 0.7f), 1f to Color.Transparent))
+            .background(remember { Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.94f), 0.7f to Color.Black.copy(alpha = 0.7f), 1f to Color.Transparent) })
             .padding(start = TV_SIDE.dp, end = TV_SIDE.dp, top = 16.dp, bottom = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -244,10 +244,23 @@ private fun CompositionLocalProviderText(color: Color, content: @Composable () -
 
 // ---------------------------------------------------------------- Início / Séries / Filmes
 
+private fun tvHomeType(vm: AppViewModel): String? = vm.homeFilter?.takeIf { it == "series" || it == "movie" }
+
 @Composable
 fun TvHomeScreen(vm: AppViewModel) {
+    if (vm.user == null) return
+    // Troca Início / Séries / Filmes com o mesmo fade de antes. Cada versão da lista tem o
+    // seu próprio destaque, memória de foco e rolagem, e a que está saindo fica sem foco.
+    AnimatedContent(
+        targetState = tvHomeType(vm),
+        transitionSpec = { fadeIn(tween(260, delayMillis = 40)).togetherWith(fadeOut(tween(140))) },
+        label = "tvHomeType",
+    ) { t -> TvHomeBody(vm, t, active = t == tvHomeType(vm)) }
+}
+
+@Composable
+private fun TvHomeBody(vm: AppViewModel, type: String?, active: Boolean) {
     val u = vm.user ?: return
-    val type = vm.homeFilter?.takeIf { it == "series" || it == "movie" }
     val rows = vm.homeRows
     val shownRows = remember(rows, type) {
         if (type == null) rows.filter { r -> r.items.any { !Artwork.isChannel(it) } || r.items.isEmpty() }
@@ -261,86 +274,112 @@ fun TvHomeScreen(vm: AppViewModel) {
     }
     val cont = remember(u.history, type) { vm.continueList().filter { type == null || it.type == type } }
     HomePreload(rows, ranked)
+    // Chaves únicas por fileira (dois add-ons podem ter fileiras com o mesmo nome).
+    // Sem o número da posição na chave, uma fileira nova chegando no meio da lista não
+    // recria as de baixo — e o foco do controle não se perde no meio da navegação.
+    val rowKeys = remember(shownRows) {
+        val count = HashMap<String, Int>()
+        shownRows.map { r ->
+            val n = (count[r.title] ?: 0) + 1
+            count[r.title] = n
+            if (n == 1) r.title else "${r.title}#$n"
+        }
+    }
+    val memory = remember { TvFocusMemory() }
     val heroFocus = remember { FocusRequester() }
-    // Volta o foco ao destaque quando nada está tapando o Início (detalhes, player,
-    // downloads ou a folha de perfil) e ao fechar essas telas.
+    // Foco do controle:
+    //  - primeira abertura e troca Séries/Filmes: vai para o destaque;
+    //  - ao fechar detalhes, player, downloads ou perfil: volta ao cartão em que estava.
+    // O foco só é pedido nessas mudanças. Antes ele era pedido de novo toda vez que o
+    // destaque mudava (catálogos chegando), e a seleção "pulava" no meio da navegação.
     val blocked = vm.detail != null || vm.playing != null || vm.downloadsOpen || vm.showProfileSheet
     if (BuildConfig.TV) {
-        LaunchedEffect(hero?.id, blocked) {
-            if (hero != null && !blocked) {
-                delay(60)
-                runCatching { heroFocus.requestFocus() }
-            }
+        LaunchedEffect(hero != null, blocked, active) {
+            if (!active || blocked || hero == null) return@LaunchedEffect
+            delay(70)
+            if (!memory.restore()) runCatching { heroFocus.requestFocus() }
         }
     }
 
-    AnimatedContent(
-        targetState = type,
-        transitionSpec = { fadeIn(tween(260, delayMillis = 40)).togetherWith(fadeOut(tween(140))) },
-        label = "tvHomeType",
-    ) { _ ->
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 78.dp, bottom = 48.dp)) {
-            if (vm.homeLoading && shownRows.isEmpty()) {
-                item {
-                    Box(
-                        Modifier.fillMaxWidth().padding(horizontal = TV_SIDE.dp).height(330.dp)
-                            .clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = 0.06f)),
-                    )
-                }
-            } else {
-                if (hero != null) item(key = "hero") { TvHero(hero, vm, heroFocus) }
-                if (cont.isNotEmpty()) {
-                    item(key = "cont") {
-                        Column {
-                            TvRowTitle("Continuar assistindo")
-                            LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                items(cont, key = { it.key }) { e -> TvContinueCard(e, vm) }
-                            }
-                        }
-                    }
-                }
-                val next = ranked.drop(1).take(18)
-                if (next.isNotEmpty()) {
-                    item(key = "next") {
-                        Column {
-                            TvRowTitle(if (Recs.hasTaste(u)) "Sua próxima sessão" else "Em alta no Netcine")
-                            TvPosterRow(next, vm)
-                        }
-                    }
-                }
-                items(shownRows.size, key = { i -> "${i}_${shownRows[i].title}" }) { i ->
-                    val row = shownRows[i]
+    LazyColumn(
+        Modifier.fillMaxSize().tvFocusGate(!active),
+        contentPadding = PaddingValues(top = 78.dp, bottom = 48.dp),
+    ) {
+        if (vm.homeLoading && shownRows.isEmpty()) {
+            item {
+                Box(
+                    Modifier.fillMaxWidth().padding(horizontal = TV_SIDE.dp).height(330.dp)
+                        .clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = 0.06f)),
+                )
+            }
+        } else {
+            if (hero != null) item(key = "hero") { TvHero(hero, vm, heroFocus) }
+            if (cont.isNotEmpty()) {
+                item(key = "cont") {
                     Column {
-                        TvRowTitle(row.title)
-                        TvPosterRow(row.items, vm)
+                        TvRowTitle("Continuar assistindo")
+                        LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            items(cont, key = { it.key }, contentType = { "continue" }) { e -> TvContinueCard(e, vm, memory, "cont") }
+                        }
                     }
                 }
-                if (!vm.homeLoading && shownRows.isEmpty() && hero == null) item {
-                    Text(
-                        "Não consegui carregar os catálogos agora. Instale ou verifique os add-ons em Minha Netcine > Preferências.",
-                        color = TvSoft, modifier = Modifier.padding(TV_SIDE.dp),
-                    )
+            }
+            val next = ranked.drop(1).take(18)
+            if (next.isNotEmpty()) {
+                item(key = "next") {
+                    Column {
+                        TvRowTitle(if (Recs.hasTaste(u)) "Sua próxima sessão" else "Em alta no Netcine")
+                        TvPosterRow(next, vm, memory, "next")
+                    }
                 }
+            }
+            items(shownRows.size, key = { i -> rowKeys.getOrElse(i) { "row$i" } }, contentType = { "row" }) { i ->
+                val row = shownRows[i]
+                Column {
+                    TvRowTitle(row.title)
+                    TvPosterRow(row.items, vm, memory, rowKeys.getOrElse(i) { "row$i" })
+                }
+            }
+            if (!vm.homeLoading && shownRows.isEmpty() && hero == null) item {
+                Text(
+                    "Não consegui carregar os catálogos agora. Instale ou verifique os add-ons em Minha Netcine > Preferências.",
+                    color = TvSoft, modifier = Modifier.padding(TV_SIDE.dp),
+                )
             }
         }
     }
 }
 
 @Composable
-private fun TvPosterRow(list: List<Meta>, vm: AppViewModel) {
+private fun TvPosterRow(list: List<Meta>, vm: AppViewModel, memory: TvFocusMemory? = null, rowKey: String = "") {
     val distinct = remember(list) { list.distinctBy { it.id } }
     val channels = remember(distinct) { distinct.count { Artwork.isChannel(it) } > distinct.size / 2 }
     LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         items(distinct, key = { it.id }, contentType = { "poster" }) { m ->
-            PosterCard(m, Modifier.width(if (channels) 230.dp else 150.dp), fixedLandscape = channels) { vm.openDetail(m) }
+            PosterCard(
+                m, Modifier.width(if (channels) 230.dp else 150.dp), fixedLandscape = channels,
+                focusMemory = memory, focusKey = "$rowKey:${m.id}",
+            ) { vm.openDetail(m) }
         }
     }
 }
 
 @Composable
-private fun TvContinueCard(e: com.lumen.app.WatchEntry, vm: AppViewModel) {
+private fun TvContinueCard(e: com.lumen.app.WatchEntry, vm: AppViewModel, memory: TvFocusMemory? = null, rowKey: String = "") {
     val frac = if (e.dur > 0) e.pos.toFloat() / e.dur else 0f
-    Column(Modifier.bounceClick { vm.quickPlay(e.toMeta()) }.width(240.dp)) {
+    val focusKey = "$rowKey:${e.key}"
+    Column(
+        Modifier
+            .then(
+                if (memory != null) {
+                    Modifier
+                        .focusRequester(memory.requester(focusKey))
+                        .onFocusChanged { if (it.isFocused) memory.lastKey = focusKey }
+                } else Modifier,
+            )
+            .bounceClick { vm.quickPlay(e.toMeta()) }
+            .width(240.dp),
+    ) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))) {
             Cover(
                 Artwork.background(e.background) ?: Artwork.poster(e.poster), e.name, Modifier.fillMaxSize(),
@@ -425,10 +464,15 @@ fun TvSearchScreen(vm: AppViewModel) {
     }
     var genre by remember { mutableStateOf<String?>(null) }
     val query = vm.query
-    val shown: List<Meta> = when {
-        query.isNotBlank() -> vm.results
-        genre != null -> pool.filter { m -> m.genres.any { it.equals(genre, true) } }
-        else -> vm.recs.take(32)
+    val results = vm.results
+    val recs = vm.recs
+    // Calculado só quando algo muda (antes refazia o filtro e o distinctBy a cada letra digitada).
+    val shown: List<Meta> = remember(query, genre, pool, results, recs) {
+        when {
+            query.isNotBlank() -> results
+            genre != null -> pool.filter { m -> m.genres.any { it.equals(genre, true) } }
+            else -> recs.take(32)
+        }.distinctBy { it.id }
     }
     val title = when {
         query.isNotBlank() -> "Resultados para “$query”"
@@ -436,12 +480,14 @@ fun TvSearchScreen(vm: AppViewModel) {
         else -> "Recomendações da sua busca"
     }
     val firstKey = remember { FocusRequester() }
+    val memory = remember { TvFocusMemory() }
     val blocked = vm.detail != null || vm.playing != null || vm.downloadsOpen || vm.showProfileSheet
     if (BuildConfig.TV) {
-        LaunchedEffect(Unit, blocked) {
+        LaunchedEffect(blocked) {
             if (!blocked) {
                 delay(80)
-                runCatching { firstKey.requestFocus() }
+                // Voltando dos detalhes: devolve o foco ao título em que estava.
+                if (!memory.restore()) runCatching { firstKey.requestFocus() }
             }
         }
     }
@@ -486,8 +532,8 @@ fun TvSearchScreen(vm: AppViewModel) {
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    gridItems(shown.distinctBy { it.id }, key = { it.id }) { m ->
-                        PosterCard(m, Modifier.fillMaxWidth()) { vm.openDetail(m) }
+                    gridItems(shown, key = { it.id }) { m ->
+                        PosterCard(m, Modifier.fillMaxWidth(), focusMemory = memory, focusKey = "s:${m.id}") { vm.openDetail(m) }
                     }
                 }
             }
@@ -537,13 +583,15 @@ fun TvMyNetcine(vm: AppViewModel) {
     val cont = remember(u.history) { vm.continueList() }
     val hist = remember(u.history) { vm.historyList().take(20) }
     val liked = remember(u.ratedTitles, u.ratings) { u.ratedTitles.filter { (u.ratings[it.id] ?: 0) > 0 } }
+    val likedMetas = remember(liked) { liked.map { it.toMeta() } }
     val first = remember { FocusRequester() }
+    val memory = remember { TvFocusMemory() }
     val blocked = vm.detail != null || vm.playing != null || vm.downloadsOpen || vm.showProfileSheet
     if (BuildConfig.TV) {
-        LaunchedEffect(Unit, blocked) {
+        LaunchedEffect(blocked) {
             if (!blocked) {
                 delay(80)
-                runCatching { first.requestFocus() }
+                if (!memory.restore()) runCatching { first.requestFocus() }
             }
         }
     }
@@ -569,8 +617,8 @@ fun TvMyNetcine(vm: AppViewModel) {
                     LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         items(list, key = { it.id }) { s ->
                             val m = s.toMeta()
-                            if (s.id == list.first().id) PosterCard(m, Modifier.width(400.dp), fixedLandscape = true) { vm.openDetail(m) }
-                            else PosterCard(m, Modifier.width(150.dp)) { vm.openDetail(m) }
+                            if (s.id == list.first().id) PosterCard(m, Modifier.width(400.dp), fixedLandscape = true, focusMemory = memory, focusKey = "l:${s.id}") { vm.openDetail(m) }
+                            else PosterCard(m, Modifier.width(150.dp), focusMemory = memory, focusKey = "l:${s.id}") { vm.openDetail(m) }
                         }
                     }
                     val f = list.first()
@@ -596,14 +644,14 @@ fun TvMyNetcine(vm: AppViewModel) {
             Column {
                 TvRowTitle("Continuar assistindo")
                 LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(cont, key = { it.key }) { e -> TvContinueCard(e, vm) }
+                    items(cont, key = { it.key }) { e -> TvContinueCard(e, vm, memory, "mc") }
                 }
             }
         }
         if (liked.isNotEmpty()) item(key = "liked") {
             Column {
                 TvRowTitle("Títulos que você curtiu")
-                TvPosterRow(liked.map { it.toMeta() }, vm)
+                TvPosterRow(likedMetas, vm, memory, "liked")
             }
         }
         if (hist.isNotEmpty()) item(key = "hist") {
@@ -612,7 +660,7 @@ fun TvMyNetcine(vm: AppViewModel) {
                 LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(hist, key = { it.key }) { e ->
                         val m = e.toMeta()
-                        PosterCard(m, Modifier.width(230.dp), fixedLandscape = true) { vm.openDetail(m) }
+                        PosterCard(m, Modifier.width(230.dp), fixedLandscape = true, focusMemory = memory, focusKey = "h:${e.key}") { vm.openDetail(m) }
                     }
                 }
             }
@@ -722,6 +770,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     var trailerTouch by remember(m.id) { mutableStateOf(0) }
     val trailerCtl = remember(m.id) { TrailerController() }
     val play = remember { FocusRequester() }
+    val memory = remember { TvFocusMemory() }
 
     LaunchedEffect(m.id) {
         // Lista completa em paralelo; o clipe do topo chega pelo caminho rápido.
@@ -733,7 +782,8 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
         LaunchedEffect(m.id, blocked) {
             if (!blocked) {
                 delay(80)
-                runCatching { play.requestFocus() }
+                // Voltando do player: devolve o foco ao episódio que a pessoa acabou de ver.
+                if (!memory.restore()) runCatching { play.requestFocus() }
             }
         }
     }
@@ -876,7 +926,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                         }
                     }
                 }
-                items(eps.size, key = { i -> "${i}_${eps[i].id}" }) { i -> TvEpisodeRow(vm, m, eps[i], i + 1) }
+                items(eps.size, key = { i -> "${i}_${eps[i].id}" }) { i -> TvEpisodeRow(vm, m, eps[i], i + 1, memory) }
             }
             if (similar.isNotEmpty()) {
                 item {
@@ -919,7 +969,7 @@ private fun TvSeasonChip(label: String, selected: Boolean, onClick: () -> Unit) 
 }
 
 @Composable
-private fun TvEpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
+private fun TvEpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int, memory: TvFocusMemory) {
     val e = vm.entryFor(v.id)
     val frac = when {
         e == null -> 0f
@@ -932,7 +982,8 @@ private fun TvEpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 28.dp)
-            .onFocusChanged { f = it.isFocused }
+            .focusRequester(memory.requester(v.id))
+            .onFocusChanged { f = it.isFocused; if (it.isFocused) memory.lastKey = v.id }
             .clip(RoundedCornerShape(10.dp))
             .background(if (f) Color.White.copy(alpha = 0.14f) else Color.Transparent)
             .border(if (f) 2.dp else 0.dp, if (f) Color.White else Color.Transparent, RoundedCornerShape(10.dp))

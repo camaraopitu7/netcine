@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
@@ -132,5 +133,32 @@ fun Modifier.tvFocusGate(blocked: Boolean): Modifier = composed {
     this.focusGroup().focusProperties {
         canFocus = !blocked
         if (blocked) onEnter = { cancelFocusChange() }
+    }
+}
+
+/**
+ * Memória de foco da TV. Guarda o último cartão que recebeu o foco e devolve o foco a ele
+ * quando uma tela por cima (detalhes, player) é fechada, em vez de jogar a seleção de volta
+ * para o destaque lá no topo. Cada tela cria a sua própria memória com `remember`.
+ */
+class TvFocusMemory {
+    private val requesters = HashMap<String, FocusRequester>()
+
+    /** Chave do último item que ficou em foco (null se ainda não houve nenhum). */
+    var lastKey: String? = null
+
+    fun requester(key: String): FocusRequester = requesters.getOrPut(key) { FocusRequester() }
+
+    /** Devolve o foco ao último item. Retorna false se ele não está mais na tela. */
+    fun restore(): Boolean {
+        val key = lastKey ?: return false
+        val r = requesters[key] ?: return false
+        return try {
+            // Em versões novas do Compose requestFocus() devolve Boolean; nas antigas, Unit.
+            val ok: Any = r.requestFocus()
+            ok != false
+        } catch (e: Exception) {
+            false
+        }
     }
 }

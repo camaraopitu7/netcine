@@ -70,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalFocusManager
@@ -192,6 +193,8 @@ fun NetcineRoot(vm: AppViewModel) {
     Surface(color = Color.Black, contentColor = Snow, modifier = Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize()) {
             var splash by rememberSaveable { mutableStateOf(true) }
+            // A escolha de perfil começa a aparecer já quando a abertura entrega a cena (cruzamento suave).
+            var handoff by rememberSaveable { mutableStateOf(false) }
             // Toda vez que o app abre (ou depois de Sair), aparece a escolha de perfil.
             var picker by rememberSaveable { mutableStateOf(true) }
             LaunchedEffect(vm.user == null) { if (vm.user == null) picker = true }
@@ -209,10 +212,10 @@ fun NetcineRoot(vm: AppViewModel) {
             // Na TV, a escolha de perfil é modal: o aviso de atualização só entra depois dela.
             if (!BuildConfig.TV || !picker) UpdateHost()
 
-            if (picker) ProfilePicker(vm, start = !splash) { picker = false }
+            if (picker) ProfilePicker(vm, start = !splash || handoff) { picker = false }
 
             AnimatedVisibility(visible = splash, exit = fadeOut(tween(360))) {
-                SplashScreen { splash = false }
+                SplashScreen(onHandoff = { handoff = true }) { splash = false }
             }
 
             // Fica por último para ter prioridade sobre todos os outros "voltar":
@@ -277,6 +280,9 @@ private fun MainContent(vm: AppViewModel) {
                 .graphicsLayer {
                     translationX = -size.width * 0.2f * depth
                     alpha = 1f - 0.5f * depth
+                    // Mesmo visual, sem a camada extra fora da tela que a transparência parcial
+                    // cria: em TV box fraca ela é a parte mais cara do deslize dos detalhes.
+                    if (BuildConfig.TV) compositingStrategy = CompositingStrategy.ModulateAlpha
                 },
         ) {
             AnimatedContent(
@@ -288,12 +294,12 @@ private fun MainContent(vm: AppViewModel) {
                 },
                 label = "tabs",
             ) { tab ->
-                // Na televisão a navegação fica numa barra no topo, sobre o conteúdo.
-                when (tab) {
-                    0 -> if (BuildConfig.TV) TvHomeScreen(vm) else HomeScreen(vm)
-                    1 -> ClipsScreen(vm)
-                    2 -> if (BuildConfig.TV) TvSearchScreen(vm) else SearchScreen(vm)
-                    else -> ProfileScreen(vm)
+                if (BuildConfig.TV) {
+                    // A tela que está saindo no fade não aceita mais o controle remoto: o foco
+                    // só existe na aba ativa, então as setas nunca "escapam" para a antiga.
+                    Box(Modifier.fillMaxSize().tvFocusGate(tab != vm.tab)) { TabScreen(vm, tab) }
+                } else {
+                    TabScreen(vm, tab)
                 }
             }
         }
@@ -395,6 +401,17 @@ private fun MainContent(vm: AppViewModel) {
                 CircularProgressIndicator(color = Gold)
             }
         }
+    }
+}
+
+/** Conteúdo de cada aba. Na televisão a navegação fica numa barra no topo, sobre o conteúdo. */
+@Composable
+private fun TabScreen(vm: AppViewModel, tab: Int) {
+    when (tab) {
+        0 -> if (BuildConfig.TV) TvHomeScreen(vm) else HomeScreen(vm)
+        1 -> ClipsScreen(vm)
+        2 -> if (BuildConfig.TV) TvSearchScreen(vm) else SearchScreen(vm)
+        else -> ProfileScreen(vm)
     }
 }
 

@@ -41,7 +41,7 @@ Não é preciso criar conta.
 - **Busca** — pesquisa em todos os add-ons instalados ao mesmo tempo, com resultados por relevância, tolerância a acentos e pequenos erros de digitação.
 - **Detalhes** — sinopse com tradução automática para português, elenco, temporadas, episódios, trailer com controles de pausa, progresso, tempo e som (a escolha de som vale para os próximos títulos e volta desligada ao reabrir o app), faixa preta no topo com voltar e transmitir, e títulos parecidos. Os trailers são filtrados para descartar cartelas de estreia, anúncios e chamadas, priorizando trailers oficiais, dublados e em alta qualidade.
 - **Player próprio** — abre no primeiro add-on que responde, com HLS, MP4, MKV e WebM, escolha de fonte, áudio e legendas, retomada de onde parou, brilho ajustável e troca automática de servidor. Um toque na tela mostra ou esconde os controles na hora, e ao voltar de outro aplicativo o episódio retoma do mesmo ponto sem recarregar. As fontes e legendas do título e do próximo episódio são pré-carregadas para começar mais rápido.
-- **Edição para Android TV** — interface própria navegável pelo controle remoto, com foco preso à tela ativa (detalhes, player, downloads e pop-ups não deixam as setas escapar para o que está atrás).
+- **Edição para TV** — interface própria navegável pelo controle remoto, com foco preso à tela ativa (detalhes, player, downloads e pop-ups não deixam as setas escapar para o que está atrás).
 - **Transmitir para a TV** — encontra Chromecast e TVs com Google Cast na mesma rede Wi-Fi e envia o vídeo para a tela grande.
 - **Downloads** — baixe títulos para assistir sem internet, com opções de Wi-Fi e economia de espaço.
 - **Atualizações** — verifica a versão mais recente pelo feed oficial de releases, atualiza direto de qualquer versão antiga para a última, verifica em segundo plano e instala o APK baixado automaticamente (sem root o Android ainda pede confirmação).
@@ -64,7 +64,7 @@ Os add-ons de torrent só reproduzem com um serviço de debrid configurado.
 ## Compatibilidade
 
 - Android **8.0** ou superior.
-- Celulares, tablets e Android TV (edição própria do app).
+- Celulares, tablets e TV (edição própria do app).
 - Interface em português.
 
 ## Perguntas frequentes
