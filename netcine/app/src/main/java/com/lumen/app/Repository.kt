@@ -26,11 +26,9 @@ const val STREAM_ADDON_TIMEOUT_MS = 3_800L
 const val CINEMETA = "https://v3-cinemeta.strem.io/manifest.json"
 const val OPENSUBTITLES = "https://opensubtitles-v3.strem.io/manifest.json"
 
-// Add-ons de link direto que funcionam sem configuração. Garantem que o
-// "Assistir" toque de verdade logo na primeira instalação.
+// Add-on de link direto em português que funciona sem configuração. Garante
+// que o "Assistir" toque de verdade logo na primeira instalação.
 const val FENIXFLIX = "https://fenixflix.fenixhub.online/manifest.json"
-const val KINGCINE = "https://king-cine.onrender.com/manifest.json"
-const val BXSTREAMS = "https://bxteam.cloud/manifest.json"
 
 // Add-ons da lista "Top 10 Stremio Addons" (menos a USA TV, que é de canais
 // dos Estados Unidos). Todos os manifests abaixo respondem 200 e foram testados.
@@ -50,8 +48,6 @@ private val DEFAULT_ADDONS = listOf(
     CINEMETA,
     OPENSUBTITLES,
     FENIXFLIX,
-    KINGCINE,
-    BXSTREAMS,
     TORRENTIO,
     COMET,
     MEDIAFUSION,
@@ -75,6 +71,19 @@ class Repository(private val context: Context) {
             val missing = DEFAULT_ADDONS.filter { it !in urls }
             if (missing.isNotEmpty()) save(urls + missing)
             prefs.edit().putBoolean("stream_defaults_071", true).apply()
+        }
+        // King Cine saiu do ar e o domínio do BXStreams não resolve mais; os dois
+        // foram padrão em versões antigas e saem uma vez para o "Assistir" não
+        // perder tempo esperando add-on morto. Quem quiser pode reinstalar depois.
+        if (!prefs.getBoolean("stream_defaults_109", false)) {
+            val dead = setOf(
+                "https://king-cine.onrender.com/manifest.json",
+                "https://bxteam.cloud/manifest.json",
+            )
+            val urls = installedUrls()
+            val kept = urls.filter { it !in dead }
+            if (kept.size != urls.size) save(kept)
+            prefs.edit().putBoolean("stream_defaults_109", true).apply()
         }
     }
 

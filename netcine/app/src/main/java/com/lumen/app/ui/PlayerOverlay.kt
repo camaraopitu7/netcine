@@ -378,6 +378,7 @@ fun PlayerOverlay(
     var visible by remember(req) { mutableStateOf(true) }
     var locked by remember(req) { mutableStateOf(false) }
     var lockExpanded by remember(req) { mutableStateOf(false) }
+    var lockUiVisible by remember(req) { mutableStateOf(false) }
     var panel by remember(req) { mutableStateOf<String?>(null) }
     // A velocidade escolhida continua valendo ao trocar de episódio ou de fonte.
     var speed by remember { mutableFloatStateOf(1f) }
@@ -728,6 +729,15 @@ fun PlayerOverlay(
             ripple = null
         }
     }
+    // O cadeado aparece ao bloquear e some sozinho depois de dois segundos.
+    // Qualquer toque no cadeado reinicia a espera.
+    LaunchedEffect(locked, lockUiVisible, touch) {
+        if (locked && lockUiVisible) {
+            delay(2_000)
+            lockUiVisible = false
+            lockExpanded = false
+        }
+    }
 
     // Tela cheia, paisagem, tela ligada e brilho do próprio app.
     DisposableEffect(activity) {
@@ -995,6 +1005,7 @@ fun PlayerOverlay(
                     if (!BuildConfig.TV) IconTap("unlock", 26.dp, onFocus = { touch++ }) {
                         locked = true
                         lockExpanded = false
+                        lockUiVisible = true
                         visible = false
                         touch++
                     }
@@ -1178,15 +1189,31 @@ fun PlayerOverlay(
         if (locked) {
             LockScreen(
                 rating = req.ageRating,
+                shown = lockUiVisible,
                 expanded = lockExpanded,
+                onOutsideTap = {
+                    touch++
+                    if (lockUiVisible) {
+                        // Toque fora do cadeado só esconde o indicador.
+                        lockUiVisible = false
+                        lockExpanded = false
+                    } else {
+                        // Escondido, qualquer toque traz o cadeado de volta.
+                        lockUiVisible = true
+                        lockExpanded = false
+                    }
+                },
                 onTap = {
                     touch++
                     if (!lockExpanded) {
                         lockExpanded = true
                     } else {
+                        // Desbloqueia e deixa a tela limpa: o vídeo segue tocando e
+                        // os controles só aparecem no próximo toque na tela.
                         locked = false
                         lockExpanded = false
-                        visible = true
+                        lockUiVisible = false
+                        visible = false
                     }
                 },
             )
@@ -1391,11 +1418,24 @@ private fun BoxScope.CreditsButtons(
  * leve degradê na parte de baixo para leitura dos textos. O selo de classificação
  * fica no canto e a bolinha branca do cadeado embaixo: só ela responde ao toque.
  * O primeiro toque na bolinha a expande em "Desbloquear controles?"; o segundo
- * desbloqueia. Toques no resto da tela são absorvidos sem fazer nada.
+ * desbloqueia. Toques no resto da tela escondem o indicador quando visível e o
+ * trazem de volta quando oculto, sempre absorvidos sem acionar os controles.
  */
 @Composable
-private fun LockScreen(rating: String?, expanded: Boolean, onTap: () -> Unit) {
+private fun LockScreen(
+    rating: String?,
+    shown: Boolean,
+    expanded: Boolean,
+    onOutsideTap: () -> Unit,
+    onTap: () -> Unit,
+) {
     val tapState = rememberUpdatedState(onTap)
+    val outsideTapState = rememberUpdatedState(onOutsideTap)
+    val scrim by animateFloatAsState(
+        if (shown) 1f else 0f,
+        tween(180),
+        label = "lockScrim",
+    )
     val pillWidth by animateDpAsState(
         if (expanded) 246.dp else 60.dp,
         spring(dampingRatio = 0.82f, stiffness = 320f),
@@ -1409,58 +1449,68 @@ private fun LockScreen(rating: String?, expanded: Boolean, onTap: () -> Unit) {
     Box(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout),
     ) {
-        // Fora da bolinha: só absorve o toque (não expande, não desbloqueia e não
-        // deixa o gesto chegar aos controles escondidos por baixo).
+        // Fora da bolinha: só absorve o toque (esconde o indicador quando visível,
+        // traz de volta quando escondido) e nunca chega aos controles escondidos.
         Box(
             Modifier.matchParentSize()
+                .background(Color.Black.copy(alpha = 0.18f * scrim))
                 .background(
                     Brush.verticalGradient(
                         0.55f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = 0.45f),
+                        1f to Color.Black.copy(alpha = 0.35f * scrim),
                     ),
                 )
-                .pointerInput(Unit) { detectTapGestures(onTap = {}) },
+                .pointerInput(Unit) { detectTapGestures(onTap = { outsideTapState.value() }) },
         )
-        if (!rating.isNullOrBlank()) {
-            RatingCard(rating, Modifier.align(Alignment.TopStart).padding(start = 28.dp, top = 24.dp))
-        }
-        Column(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = if (BuildConfig.TV) 72.dp else 40.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        AnimatedVisibility(
+            visible = shown,
+            enter = androidx.compose.animation.fadeIn(tween(140)),
+            exit = androidx.compose.animation.fadeOut(tween(180)),
+            modifier = Modifier.fillMaxSize(),
         ) {
-            Box(
-                Modifier.height(60.dp).width(pillWidth).clip(RoundedCornerShape(50)).background(Color.White)
-                    .pointerInput(Unit) { detectTapGestures(onTap = { tapState.value() }) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    LIcon(if (expanded) "unlock" else "lock", Color.Black, 28.dp, stroke = 2.2f)
-                    if (pillWidth > 130.dp) {
-                        Text(
-                            "Desbloquear controles?",
-                            color = Color.Black.copy(alpha = textAlpha),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(start = 10.dp),
-                        )
+            Box(Modifier.fillMaxSize()) {
+                if (!rating.isNullOrBlank()) {
+                    RatingCard(rating, Modifier.align(Alignment.TopStart).padding(start = 28.dp, top = 24.dp))
+                }
+                Column(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = if (BuildConfig.TV) 72.dp else 40.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        Modifier.height(60.dp).width(pillWidth).clip(RoundedCornerShape(50)).background(Color.White)
+                            .pointerInput(Unit) { detectTapGestures(onTap = { tapState.value() }) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                            LIcon(if (expanded) "unlock" else "lock", Color.Black, 28.dp, stroke = 2.2f)
+                            if (pillWidth > 130.dp) {
+                                Text(
+                                    "Desbloquear controles?",
+                                    color = Color.Black.copy(alpha = textAlpha),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(start = 10.dp),
+                                )
+                            }
+                        }
                     }
+                    Text(
+                        "Tela bloqueada",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        modifier = Modifier.padding(top = 16.dp),
+                    )
+                    Text(
+                        "Toque no cadeado para desbloquear",
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
                 }
             }
-            Text(
-                "Tela bloqueada",
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                modifier = Modifier.padding(top = 16.dp),
-            )
-            Text(
-                "Toque no cadeado para desbloquear",
-                color = Color.White.copy(alpha = 0.8f),
-                fontSize = 13.sp,
-                modifier = Modifier.padding(top = 4.dp),
-            )
         }
     }
 }
