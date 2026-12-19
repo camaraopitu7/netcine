@@ -1,6 +1,9 @@
 package com.lumen.app
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -41,7 +44,6 @@ import com.lumen.app.ui.TvHomeScreen
 import com.lumen.app.ui.TvSearchScreen
 import com.lumen.app.ui.TvTopBar
 import com.lumen.app.ui.TvDetailScreen
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -94,6 +96,7 @@ import com.lumen.app.ui.ProfileSheet
 import com.lumen.app.ui.ProfileAvatar
 import com.lumen.app.ui.ProfileTab
 import com.lumen.app.ui.SearchScreen
+import com.lumen.app.ui.tvFocusGate
 
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
@@ -117,6 +120,13 @@ class MainActivity : ComponentActivity() {
         // (Na edição de televisão não há transmissão: o vídeo já está na tela.)
         if (!BuildConfig.TV) com.lumen.app.cast.Cast.init(this)
         if (savedInstanceState == null) handleIntent(intent)
+        // Android 13+: sem esta permissão o Android esconde o aviso de "atualização
+        // pronta para instalar" que o serviço em segundo plano manda.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 9101)
+        }
     }
 
     override fun onResume() {
@@ -126,6 +136,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        // O som do trailer vale só enquanto o app está em uso; ao sair e abrir de
+        // novo, os trailers voltam no mudo até a pessoa ligar manualmente.
+        TrailerSound.reset()
         UpdateRuntime.appResumed = false
         vm.flushPush()
         // Ao sair do app, tenta instalar em segundo plano a atualização já baixada.
@@ -156,7 +169,15 @@ class MainActivity : ComponentActivity() {
 
     /** Link stremio://... (ex.: botão "Instalar" de uma página de add-on) instala o add-on aqui. */
     private fun handleIntent(intent: Intent?) {
-        val data = intent?.data ?: return
+        if (intent == null) return
+        // Toque no aviso de atualização em segundo plano: abre direto o instalador
+        // com o APK já baixado, sem precisar passar pela verificação de novo.
+        val installVersion = intent.getStringExtra("install_update")
+        if (!installVersion.isNullOrBlank()) {
+            intent.removeExtra("install_update")
+            UpdateRuntime.installRequested = installVersion
+        }
+        val data = intent.data ?: return
         if (data.scheme.equals("stremio", ignoreCase = true)) {
             vm.selectTab(3)
             vm.openPage("addons")
@@ -252,7 +273,7 @@ private fun MainContent(vm: AppViewModel) {
         val behind = detail != null || vm.downloadsOpen || playing != null || vm.showProfileSheet
         Box(
             Modifier.fillMaxSize()
-                .then(if (BuildConfig.TV) Modifier.focusProperties { canFocus = !behind } else Modifier)
+                .then(if (BuildConfig.TV) Modifier.tvFocusGate(behind) else Modifier)
                 .graphicsLayer {
                     translationX = -size.width * 0.2f * depth
                     alpha = 1f - 0.5f * depth
@@ -297,7 +318,7 @@ private fun MainContent(vm: AppViewModel) {
             exit = fadeOut(tween(120)),
             modifier = Modifier.align(if (BuildConfig.TV) Alignment.TopCenter else Alignment.BottomCenter),
         ) {
-            if (BuildConfig.TV) TvTopBar(vm, Modifier.focusProperties { canFocus = detail == null && !vm.downloadsOpen && playing == null && !vm.showProfileSheet }) else NetcineNavBar(vm, Modifier)
+            if (BuildConfig.TV) TvTopBar(vm, Modifier.tvFocusGate(behind)) else NetcineNavBar(vm, Modifier)
         }
 
         // Perfil: abre por cima da barra, como na Netflix. Ao voltar das telas
@@ -325,7 +346,7 @@ private fun MainContent(vm: AppViewModel) {
             shownDetail?.let { d ->
                 Box(
                     Modifier.fillMaxSize().then(
-                        if (BuildConfig.TV) Modifier.focusProperties { canFocus = playing == null && !vm.showProfileSheet } else Modifier,
+                        if (BuildConfig.TV) Modifier.tvFocusGate(playing != null || vm.showProfileSheet) else Modifier,
                     ),
                 ) {
                     key(d) { if (BuildConfig.TV) TvDetailScreen(vm, d) else DetailScreen(vm, d) }
@@ -348,6 +369,7 @@ private fun MainContent(vm: AppViewModel) {
                     onClose = { vm.stopPlaying() },
                     onProgress = { key, pos, dur -> vm.saveProgress(key, pos, dur) },
                     onNext = if (req.hasNext) ({ vm.playNext() }) else null,
+                    onPrefetchNext = { vm.prefetchNext() },
                     onEpisode = { id -> vm.playEpisode(id) },
                     onFail = { vm.onPlayerFailed() },
                     profile = vm.user?.name,

@@ -398,12 +398,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         "teoria", "curiosidades", "erros de", "making of", "bastidores", "entrevista",
         "podcast", "ao vivo", "trailer fals", "filme completo", "full movie", "compilado",
         "compilation", "episodio completo", "episodios completos",
+        // Chama o espectador para o cinema/streaming em vez de ser só o trailer puro.
+        "data de estreia", "data de lancamento", "estreia dia", "estreia em",
+        "chega dia", "chega aos cinemas", "chega ao streaming",
+        "somente nos cinemas", "so nos cinemas", "apenas nos cinemas",
+        "vinheta", "chamada oficial", "divulgacao", "teaser de data", "date announcement",
+        "contagem regressiva", "countdown", "comunicado", "release date",
         // Vídeos de canal/criador (muitos com a vinheta e a tela final do YouTube)
         "se inscreva", "inscreva se", "deixe seu like", "deixa seu like", "deixe o like",
         "da um like", "curta e compartilhe", "like e compartilhe", "compartilhe o video",
         "ative o sininho", "sininho", "notificacoes", "no canal", "do canal", "nosso canal",
         "meu canal", "youtube", "youtuber", "top 10", "top10", "assistir online",
         "como baixar", "tutorial", "dublado completo", "trailer completo",
+    )
+
+    // Palavras curtas que precisam de limite de palavra para não bloquear títulos
+    // legítimos (ex.: "Spotlight" não é "spot", "Prometheus" não é "promo").
+    private val clipBadWords = Regex(
+        "\\b(?:spot|spots|promo|promos|promocao|promocional|comercial|propaganda|" +
+            "anuncio|anuncios|vinheta|contagem\\s+regressiva|countdown|" +
+            "em\\s+breve|" +
+            "dia\\s+\\d{1,2}|\\d{1,2}\\s+(?:de\\s+)?[a-z]+\\s+(?:no|nos|nas|em|de)\\s+(?:streaming|cinemas|cinema|tv)|" +
+            "disponivel\\s+(?:dia|em|a\\s+partir|no|na)|assista\\s+(?:dia|em|a\\s+partir)|" +
+            "coming\\s+soon|somente\\s+em|apenas\\s+em)\\b",
     )
 
     // Canais de cinema/estúdios/distribuidoras conhecidos: trailer oficial de verdade.
@@ -555,12 +572,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } else if (match > 0) {
             s += 50
         }
+        // Alta qualidade: 4K/UHD/1080p/full HD valem mais que um trailer em baixa resolução.
+        val hd = Regex("\\b(?:4k|uhd|hd|1080p|fullhd|full hd|ultra hd|alta qualidade|qualidade maxima)\\b")
+            .containsMatchIn(t)
+        if (hd) s += 18
+        if (t.contains("trailer final") || t.contains("trailer oficial dublado") ||
+            t.contains("trailer oficial") || t.contains("official trailer")
+        ) s += 12
         val d = c.durationSeconds
-        if (d in 30..240) s += 20
-        else if (d in 241..360) s += 4
+        if (d in 45..210) s += 24
+        else if (d in 30..240) s += 20
+        else if (d in 241..330) s += 4
         else if (d > 360) s -= 60
         else if (d in 1..29) s += 2
         return s
+    }
+
+    /** Título do vídeo indica anúncio/data/vinheta em vez de trailer puro? */
+    private fun isPromoOrAnnouncement(c: TrailerClip): Boolean {
+        val t = SearchRank.norm(clipRaw(c))
+        if (clipBad.any { t.contains(it) }) return true
+        return clipBadWords.containsMatchIn(t)
     }
 
     /** O resultado realmente é trailer do título pedido (e não resumo, reação, sequência ou outro filme)? */
@@ -568,7 +600,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val raw = clipRaw(c)
         val t = SearchRank.norm(raw)
         if (c.spam) return false
-        if (clipBad.any { t.contains(it) }) return false
+        if (isPromoOrAnnouncement(c)) return false
         if (!(t.contains("trailer") || t.contains("teaser") || t.contains("avance") ||
                 t.contains("previa") || t.contains("previas"))
         ) return false
@@ -865,7 +897,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (trailerListCache[key] == null) {
             val failedNow = trailerFailedIds[key]
             val saved = TrailerSources.cachedList(key)
-                ?.filter { failedNow?.contains(it.id) != true }
+                ?.filter { failedNow?.contains(it.id) != true && !isPromoOrAnnouncement(it) }
             if (!saved.isNullOrEmpty()) {
                 trailerLists[key] = saved
                 trailerCache[key] = saved.first().id
@@ -2182,6 +2214,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return if (i >= 0) vids.getOrNull(i + 1) else null
     }
 
+    /**
+     * Perto do fim do episódio: busca as fontes do próximo em segundo plano, para a
+     * troca abrir na hora. Não mexe em nada do que está tocando.
+     */
+    fun prefetchNext() {
+        val m = curMeta ?: return
+        val n = nextVideo() ?: return
+        if (streamCache["${m.type}|${n.id}"] != null || downloads.localUri(n.id) != null) return
+        if (prefetching == n.id) return
+        prefetching = n.id
+        viewModelScope.launch {
+            try {
+                runCatching {
+                    withTimeoutOrNull(8_000) {
+                        repo.streamsFlow(addons, m.type, n.id).collect { r ->
+                            if (r.items.isNotEmpty()) streamCache["${m.type}|${n.id}"] = r.items
+                        }
+                    }
+                }
+            } finally {
+                if (prefetching == n.id) prefetching = null
+            }
+        }
+    }
+
+    private var prefetching: String? = null
+
     fun playNext() {
         val m = curMeta ?: return
         val n = nextVideo() ?: return
@@ -2332,6 +2391,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 hasNext = nextVideo() != null,
                 adOn = adPreferred,
                 live = live,
+                ageRating = m.ageRating,
             )
         } catch (e: CancellationException) {
             throw e

@@ -2,6 +2,7 @@ package com.lumen.app.ui
 
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -12,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -117,4 +119,18 @@ fun Modifier.tvFocusRing(shape: Shape = RoundedCornerShape(10.dp)): Modifier = c
     this
         .onFocusChanged { focused = it.isFocused }
         .then(if (focused) Modifier.border(3.dp, Color.White, shape) else Modifier)
+}
+
+/**
+ * Bloqueia o foco de todo um bloco da interface da TV (inclusive dos botões
+ * internos) quando [blocked] é verdadeiro. Sem isso, as setas do controle podem
+ * escapar para telas escondidas atrás do player, dos detalhes ou de um pop-up.
+ * O bloco volta a ser navegável assim que [blocked] fica falso.
+ */
+fun Modifier.tvFocusGate(blocked: Boolean): Modifier = composed {
+    if (!BuildConfig.TV) return@composed this
+    this.focusGroup().focusProperties {
+        canFocus = !blocked
+        if (blocked) onEnter = { cancelFocusChange() }
+    }
 }

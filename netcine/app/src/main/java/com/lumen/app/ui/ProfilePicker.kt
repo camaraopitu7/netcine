@@ -479,7 +479,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         Column(
             Modifier
                 .fillMaxSize()
-                .then(if (BuildConfig.TV) Modifier.focusProperties { canFocus = editTarget == null && !createNew } else Modifier)
+                .then(if (BuildConfig.TV) Modifier.tvFocusGate(editTarget != null || createNew) else Modifier)
                 .padding(bottom = with(density) { navInset.toDp() } + if (BuildConfig.TV) 18.dp else 8.dp),
             // Televisão: perfis no centro da tela, sobre o fundo preto.
             verticalArrangement = if (BuildConfig.TV) Arrangement.Center else Arrangement.Bottom,

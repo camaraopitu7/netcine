@@ -18,6 +18,9 @@ import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,16 +48,45 @@ data class AppUpdate(
 object UpdateRuntime {
     @Volatile var appResumed: Boolean = false
     @Volatile var dialogActive: Boolean = false
+    /** Versão que o aviso de atualização pronta pediu para instalar ao ser tocado. */
+    var installRequested by mutableStateOf<String?>(null)
+}
+
+sealed class UpdateCheck {
+    data class Found(val update: AppUpdate) : UpdateCheck()
+    object UpToDate : UpdateCheck()
+    object Failed : UpdateCheck()
 }
 
 object AppUpdateChecker {
-    private const val REPO_API = "https://api.github.com/repos/camaraopitu7/netcine/releases?per_page=10"
+    private const val REPO = "https://github.com/camaraopitu7/netcine"
+    private const val REPO_API = "https://api.github.com/repos/camaraopitu7/netcine/releases?per_page=30"
+    private const val RELEASES_ATOM = "$REPO/releases.atom"
     private const val PREF = "app_update"
+    private const val CACHE_MS = 60_000L
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
+
+    private data class RemoteRelease(
+        val phoneVersion: String,
+        val tvVersion: String,
+        val tag: String,
+        val htmlUrl: String,
+    )
+
+    @Volatile private var cacheAt = 0L
+    @Volatile private var cacheRelease: RemoteRelease? = null
+    @Volatile private var cacheHasValue = false
+
+    private val entryRe = Regex("""<entry\b[^>]*>(.*?)</entry>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val titleRe = Regex("""<title\b[^>]*>(.*?)</title>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val linkRe = Regex("""<link\b[^>]*href="([^"]+)"[^>]*>""", RegexOption.IGNORE_CASE)
+    private val phoneTitleRe = Regex("""Android\s+V?(\d+(?:\.\d+){1,3})""", RegexOption.IGNORE_CASE)
+    private val tvTitleRe = Regex("""TV\s+V?(\d+(?:\.\d+){1,3})""", RegexOption.IGNORE_CASE)
+    private val tagRe = Regex("""v(\d+(?:\.\d+){1,3})-tv(\d+(?:\.\d+){1,3})""", RegexOption.IGNORE_CASE)
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
@@ -75,45 +107,119 @@ object AppUpdateChecker {
         prefs(ctx).edit().putBoolean("auto", enabled).apply()
     }
 
-    suspend fun check(ctx: Context, respectIgnored: Boolean = true): AppUpdate? = withContext(Dispatchers.IO) {
-        runCatching {
-            val req = Request.Builder()
-                .url(REPO_API)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "Netcine/${BuildConfig.VERSION_NAME}")
-                .build()
-            val body = client.newCall(req).execute().use { r ->
-                if (!r.isSuccessful) return@withContext null
-                r.body?.string().orEmpty()
+    private fun bestRemote(list: List<RemoteRelease>): RemoteRelease? {
+        var best: RemoteRelease? = null
+        for (rel in list) {
+            val cur = best
+            if (cur == null) {
+                best = rel
+                continue
             }
-            val arr = JSONArray(body)
-            val tv = BuildConfig.TV
-            var best: AppUpdate? = null
-            for (i in 0 until arr.length()) {
-                val rel = arr.optJSONObject(i) ?: continue
-                if (rel.optBoolean("draft", false)) continue
-                val htmlUrl = rel.optString("html_url")
-                val assets = rel.optJSONArray("assets") ?: continue
-                for (j in 0 until assets.length()) {
-                    val a = assets.optJSONObject(j) ?: continue
-                    val name = a.optString("name")
-                    val isTvAsset = name.contains("AndroidTV", ignoreCase = true)
-                    val isPhoneAsset = name.startsWith("Netcine-Android-", true) && !isTvAsset
-                    val match = if (tv) isTvAsset else isPhoneAsset
-                    if (!match) continue
-                    val version = versionFromName(name) ?: continue
-                    if (!isNewer(version, BuildConfig.VERSION_NAME)) continue
-                    val url = a.optString("browser_download_url")
-                    if (url.isBlank()) continue
-                    val candidate = AppUpdate(version, url, htmlUrl, name, a.optLong("size", 0L))
-                    if (best == null || isNewer(candidate.version, best!!.version)) best = candidate
-                }
-            }
-            val found = best ?: return@withContext null
-            if (respectIgnored && found.version == ignoredVersion(ctx)) return@withContext null
-            found
-        }.getOrNull()
+            val v = if (BuildConfig.TV) rel.tvVersion else rel.phoneVersion
+            val bv = if (BuildConfig.TV) cur.tvVersion else cur.phoneVersion
+            if (isNewer(v, bv)) best = rel
+        }
+        return best
     }
+
+    /** Lê o feed Atom público do GitHub (não consome o limite de 60 chamadas/hora da API). */
+    private fun parseAtom(xml: String): RemoteRelease? {
+        val releases = ArrayList<RemoteRelease>()
+        for (m in entryRe.findAll(xml)) {
+            val block = m.groupValues[1]
+            val title = (titleRe.find(block)?.groupValues?.get(1) ?: "")
+                .trim()
+                .replace("&amp;", "&")
+                .replace("&#39;", "'")
+                .replace("&quot;", "\"")
+            val link = (linkRe.find(block)?.groupValues?.get(1) ?: "")
+                .trim()
+                .replace("&amp;", "&")
+            val tag = link.substringAfter("/releases/tag/", "").trim('/')
+            if (tag.isBlank()) continue
+            val tm = tagRe.find(tag)
+            val phone = phoneTitleRe.find(title)?.groupValues?.get(1) ?: tm?.groupValues?.get(1) ?: continue
+            val tv = tvTitleRe.find(title)?.groupValues?.get(1) ?: tm?.groupValues?.get(2) ?: continue
+            val html = link.ifBlank { "$REPO/releases/tag/$tag" }
+            releases.add(RemoteRelease(phone, tv, tag, html))
+        }
+        return bestRemote(releases)
+    }
+
+    /** Alternativa pela API do GitHub, usada só se o feed Atom falhar. */
+    private fun parseApi(json: String): RemoteRelease? {
+        val arr = JSONArray(json)
+        val releases = ArrayList<RemoteRelease>()
+        for (i in 0 until arr.length()) {
+            val rel = arr.optJSONObject(i) ?: continue
+            if (rel.optBoolean("draft", false)) continue
+            val tag = rel.optString("tag_name")
+            val title = rel.optString("name")
+            val tm = tagRe.find(tag)
+            val phone = phoneTitleRe.find(title)?.groupValues?.get(1) ?: tm?.groupValues?.get(1) ?: continue
+            val tv = tvTitleRe.find(title)?.groupValues?.get(1) ?: tm?.groupValues?.get(2) ?: continue
+            val html = rel.optString("html_url").ifBlank { "$REPO/releases/tag/$tag" }
+            releases.add(RemoteRelease(phone, tv, tag, html))
+        }
+        return bestRemote(releases)
+    }
+
+    private fun fetchAtom(): RemoteRelease? {
+        val req = Request.Builder()
+            .url(RELEASES_ATOM)
+            .header("Accept", "application/atom+xml, application/xml;q=0.9, */*;q=0.8")
+            .header("Cache-Control", "no-cache")
+            .header("User-Agent", "Netcine/${BuildConfig.VERSION_NAME}")
+            .build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
+            return parseAtom(r.body?.string().orEmpty())
+        }
+    }
+
+    private fun fetchApi(): RemoteRelease? {
+        val req = Request.Builder()
+            .url(REPO_API)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "Netcine/${BuildConfig.VERSION_NAME}")
+            .build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
+            return parseApi(r.body?.string().orEmpty())
+        }
+    }
+
+    suspend fun checkDetailed(ctx: Context, respectIgnored: Boolean = true, force: Boolean = false): UpdateCheck = withContext(Dispatchers.IO) {
+        try {
+            val now = System.currentTimeMillis()
+            var remote: RemoteRelease? = null
+            if (!force && cacheHasValue && now - cacheAt < CACHE_MS) {
+                remote = cacheRelease
+            } else {
+                remote = runCatching { fetchAtom() }.getOrNull()
+                if (remote == null) remote = fetchApi()
+                cacheRelease = remote
+                cacheAt = now
+                cacheHasValue = remote != null
+            }
+            val rel = remote ?: return@withContext UpdateCheck.Failed
+            val version = if (BuildConfig.TV) rel.tvVersion else rel.phoneVersion
+            if (!isNewer(version, BuildConfig.VERSION_NAME)) {
+                UpdateCheck.UpToDate
+            } else if (respectIgnored && version == ignoredVersion(ctx)) {
+                UpdateCheck.UpToDate
+            } else {
+                val assetName = if (BuildConfig.TV) "Netcine-AndroidTV-$version.apk" else "Netcine-Android-$version.apk"
+                val apkUrl = "$REPO/releases/download/${rel.tag}/$assetName"
+                UpdateCheck.Found(AppUpdate(version, apkUrl, rel.htmlUrl, assetName, 0L))
+            }
+        } catch (_: Throwable) {
+            UpdateCheck.Failed
+        }
+    }
+
+    suspend fun check(ctx: Context, respectIgnored: Boolean = true, force: Boolean = false): AppUpdate? =
+        (checkDetailed(ctx, respectIgnored, force) as? UpdateCheck.Found)?.update
 
     fun versionFromName(name: String): String? {
         val re = Regex("""(\d+\.\d+\.\d+)""")
@@ -354,22 +460,32 @@ class UpdateJobService : JobService() {
         // Com o app aberto, quem cuida é a própria tela; ao sair, o onStop agenda de novo.
         if (UpdateRuntime.appResumed || UpdateRuntime.dialogActive) return false
         work = scope.launch {
+            var ok = true
             try {
-                val found = AppUpdateChecker.check(ctx) ?: return@launch
-                if (!AppUpdateChecker.autoUpdateEnabled(ctx)) return@launch
-                val file = AppUpdateChecker.findDownloaded(ctx, found)
-                    ?: ApkDownloader(ctx).download(found) { _, _ -> }
-                if (!AppUpdateChecker.autoUpdateEnabled(ctx)) return@launch
-                if (UpdateRuntime.appResumed || UpdateRuntime.dialogActive) return@launch
-                if (SilentInstaller.installWithRoot(file)) {
-                    runCatching { if (file.exists()) file.delete() }
-                } else {
-                    UpdateNotifier.notifyReady(ctx, found, file)
+                when (val res = AppUpdateChecker.checkDetailed(ctx, respectIgnored = true, force = true)) {
+                    is UpdateCheck.Found -> {
+                        val found = res.update
+                        if (AppUpdateChecker.autoUpdateEnabled(ctx)) {
+                            val file = AppUpdateChecker.findDownloaded(ctx, found)
+                                ?: ApkDownloader(ctx).download(found) { _, _ -> }
+                            if (AppUpdateChecker.autoUpdateEnabled(ctx)) {
+                                if (UpdateRuntime.appResumed || UpdateRuntime.dialogActive) {
+                                    // O APK fica pronto no cache; ao abrir, o app abre o instalador.
+                                } else if (SilentInstaller.installWithRoot(file)) {
+                                    runCatching { if (file.exists()) file.delete() }
+                                } else {
+                                    UpdateNotifier.notifyReady(ctx, found, file)
+                                }
+                            }
+                        }
+                    }
+                    UpdateCheck.Failed -> ok = false
+                    UpdateCheck.UpToDate -> {}
                 }
             } catch (_: Throwable) {
-                // Sem internet, sem permissão ou cancelado: tenta de novo no próximo ciclo.
+                ok = false
             } finally {
-                runCatching { jobFinished(p, false) }
+                runCatching { jobFinished(p, !ok) }
             }
         }
         return true
@@ -377,23 +493,24 @@ class UpdateJobService : JobService() {
 
     override fun onStopJob(params: JobParameters?): Boolean {
         work?.cancel()
-        return false
+        return true
     }
 }
 
 object AutoUpdate {
     private const val JOB_ID = 7411
     private const val JOB_SOON_ID = 7412
-    private const val PERIOD_MS = 6 * 60 * 60 * 1000L
+    private const val PERIOD_MS = 4 * 60 * 60 * 1000L
 
     fun schedule(ctx: Context) {
         runCatching {
             val js = ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
-            if (js.allPendingJobs.any { it.id == JOB_ID }) return
+            if (js.getPendingJob(JOB_ID) != null) return
             val job = JobInfo.Builder(JOB_ID, ComponentName(ctx, UpdateJobService::class.java))
                 .setPeriodic(PERIOD_MS)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true)
+                .setBackoffCriteria(15_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
                 .build()
             js.schedule(job)
         }
@@ -407,6 +524,7 @@ object AutoUpdate {
                 .setMinimumLatency(delayMs.coerceAtLeast(0L))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true)
+                .setBackoffCriteria(15_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
                 .build()
             js.schedule(job)
         }

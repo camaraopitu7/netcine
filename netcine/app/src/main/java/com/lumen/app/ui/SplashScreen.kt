@@ -12,7 +12,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import android.net.Uri
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -43,11 +55,28 @@ private val NetRed = Color(0xFFE50914)
  */
 @Composable
 fun SplashScreen(onDone: () -> Unit) {
+    // Só na TV: antes do nome, toca o vídeo de abertura (res/raw/intro_tv.mp4, existe só na edição de TV).
+    val context = LocalContext.current
+    val introRes = remember {
+        if (com.lumen.app.BuildConfig.TV) context.resources.getIdentifier("intro_tv", "raw", context.packageName) else 0
+    }
+    var introDone by remember { mutableStateOf(introRes == 0) }
+    val hasVideo = introRes != 0
+
     val reveal = remember { Animatable(0f) }
     val scale = remember { Animatable(0.94f) }
     val fade = remember { Animatable(1f) }
 
-    LaunchedEffect(Unit) {
+    // Com vídeo: ele termina no logo; segura o último quadro até a primeira capa estar pronta e some.
+    LaunchedEffect(introDone) {
+        if (!introDone || !hasVideo) return@LaunchedEffect
+        withTimeoutOrNull(2400) { snapshotFlow { StartupGate.bannerReady }.first { it } }
+        fade.animateTo(0f, tween(420, easing = FastOutSlowInEasing))
+        onDone()
+    }
+
+    LaunchedEffect(introDone) {
+        if (!introDone || hasVideo) return@LaunchedEffect
         delay(100)
         coroutineScope {
             val r = async { reveal.animateTo(1f, tween(1100, easing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f))) }
@@ -71,6 +100,10 @@ fun SplashScreen(onDone: () -> Unit) {
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { /* bloqueia toques */ },
         contentAlignment = Alignment.Center,
     ) {
+        if (hasVideo) {
+            IntroVideo(introRes) { introDone = true }
+            return@Box
+        }
         Text(
             "NETCINE",
             modifier = Modifier
@@ -101,4 +134,58 @@ fun SplashScreen(onDone: () -> Unit) {
             ),
         )
     }
+}
+
+
+/**
+ * Vídeo de abertura da TV, exatamente como foi gravado, em tela cheia. Ao terminar, o último
+ * quadro (o logo) fica na tela. Para nunca travar a entrada no app: se o vídeo não começar a
+ * rodar em 4 s, ou der erro, ou passar muito da duração, segue em frente.
+ */
+@Composable
+private fun IntroVideo(rawRes: Int, onEnd: () -> Unit) {
+    val context = LocalContext.current
+    val player = remember {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.parse("android.resource://${context.packageName}/$rawRes")))
+            repeatMode = Player.REPEAT_MODE_OFF
+            playWhenReady = true
+            prepare()
+        }
+    }
+    var started by remember { mutableStateOf(false) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) started = true
+                if (state == Player.STATE_ENDED) onEnd()
+            }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) { onEnd() }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+    LaunchedEffect(Unit) {
+        delay(4_000)
+        if (!started) onEnd()
+    }
+    LaunchedEffect(Unit) {
+        delay(24_000) // o vídeo tem 18,2 s
+        onEnd()
+    }
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                useController = false
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                setShutterBackgroundColor(android.graphics.Color.BLACK)
+                isFocusable = false
+                this.player = player
+            }
+        },
+    )
 }

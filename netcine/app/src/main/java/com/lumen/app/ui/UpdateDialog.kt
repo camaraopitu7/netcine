@@ -102,11 +102,47 @@ fun UpdateHost() {
             tick++
         }
     }
-    LaunchedEffect(tick) {
-        if (update != null || UpdateRuntime.dialogActive) return@LaunchedEffect
+    val requested = UpdateRuntime.installRequested
+    LaunchedEffect(tick, requested) {
+        if (update != null || UpdateRuntime.dialogActive) {
+            if (requested != null) UpdateRuntime.installRequested = null
+            return@LaunchedEffect
+        }
+        val req = requested
+        if (req != null) {
+            val file = AppUpdateChecker.apkFile(ctx, req)
+            if (file.exists() && file.length() > 0L) {
+                // Toque no aviso de atualização: o APK já está no cache, então abre o
+                // instalador direto (sem esperar verificação na internet).
+                val assetName = if (BuildConfig.TV) "Netcine-AndroidTV-$req.apk" else "Netcine-Android-$req.apk"
+                dismissed = null
+                autoStart = true
+                update = AppUpdate(
+                    version = req,
+                    apkUrl = "",
+                    htmlUrl = "https://github.com/camaraopitu7/netcine/releases/latest",
+                    assetName = assetName,
+                    size = 0L,
+                )
+                UpdateRuntime.installRequested = null
+                return@LaunchedEffect
+            }
+            // O APK saiu do cache: busca a versão atual e abre o fluxo normal.
+            val found = AppUpdateChecker.check(ctx, respectIgnored = false, force = true)
+            UpdateRuntime.installRequested = null
+            if (found != null) {
+                dismissed = null
+                autoStart = true
+                update = found
+            }
+            return@LaunchedEffect
+        }
         val found = AppUpdateChecker.check(ctx) ?: return@LaunchedEffect
         if (found.version == dismissed) return@LaunchedEffect
-        autoStart = AppUpdateChecker.autoUpdateEnabled(ctx)
+        // Com o APK já baixado, abre o instalador na hora mesmo se o download
+        // automático tiver sido desligado depois.
+        autoStart = AppUpdateChecker.autoUpdateEnabled(ctx) ||
+            AppUpdateChecker.findDownloaded(ctx, found) != null
         update = found
     }
     val u = update
@@ -182,9 +218,10 @@ fun UpdateFlowDialog(update: AppUpdate, autoStart: Boolean, onClose: () -> Unit)
                 apk = null
                 onClose()
             } else {
-                // Sem root/permissão para instalar em silêncio: pop-up original, agora
-                // com o download concluído para instalar manualmente ao tocar.
-                phase = "prompt"
+                // Sem root: o Android sempre pede confirmação, então abre o instalador
+                // do sistema na hora (pedindo antes a permissão de fontes desconhecidas).
+                phase = "ready"
+                launchInstall()
             }
         }
     }

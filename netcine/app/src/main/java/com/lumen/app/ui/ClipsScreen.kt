@@ -111,10 +111,10 @@ fun ClipsScreen(vm: AppViewModel) {
     val infoFocus = remember { FocusRequester() }
     val soundFocus = remember { FocusRequester() }
     var focusedAction by remember { mutableStateOf("play") }
-    // Com o player nativo não há regra de autoplay: o clipe já abre com som, como nos apps de vídeo curto.
-    var sound by remember { mutableStateOf(true) }
-    val wakeRev = remember { TrailerSound.rev }
-    LaunchedEffect(TrailerSound.rev) { if (TrailerSound.rev != wakeRev) sound = true }
+    // Com o player nativo não há regra de autoplay: na sessão o som acompanha o
+    // estado dos trailers (ligado continua ligado ao trocar de título), mas volta
+    // desligado quando o app é aberto de novo.
+    val sound = TrailerSound.enabled
     var appOn by remember { mutableStateOf(true) }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { appOn = false }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { appOn = true }
@@ -289,7 +289,7 @@ fun ClipsScreen(vm: AppViewModel) {
             Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(14.dp).size(40.dp)
                 .then(if (BuildConfig.TV) Modifier.focusRequester(soundFocus).onFocusChanged { if (it.isFocused) focusedAction = "sound" } else Modifier)
                 .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.5f)).bounceClick { sound = !sound },
+                .background(Color.Black.copy(alpha = 0.5f)).bounceClick { TrailerSound.toggle() },
             contentAlignment = Alignment.Center,
         ) { LIcon(if (sound) "volume" else "mute", Color.White, 22.dp) }
     }

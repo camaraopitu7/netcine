@@ -29,6 +29,16 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -339,6 +349,7 @@ fun PlayerOverlay(
     onClose: () -> Unit,
     onProgress: (String, Long, Long) -> Unit,
     onNext: (() -> Unit)?,
+    onPrefetchNext: () -> Unit = {},
     onEpisode: (String) -> Unit,
     onFail: () -> Boolean,
     profile: String? = null,
@@ -448,6 +459,17 @@ fun PlayerOverlay(
     // Enquanto o vídeo não informa a duração, usa a do histórico: a barra já nasce no ponto certo.
     val shownPos = if (seeking) seekPos.toLong() else pos
     val fraction = if (shownDur > 0) (shownPos.toFloat() / shownDur).coerceIn(0f, 1f) else 0f
+    // Créditos: na reta final de um episódio com sucessor aparecem "Créditos" e
+    // "Próximo episódio". O segundo se enche em ~5,5 s e então passa sozinho.
+    val canNext = req.hasNext && onNext != null && !req.live
+    val creditsWindow = if (shownDur > 0) (shownDur * 0.03f).toLong().coerceIn(25_000L, 60_000L) else 0L
+    val remaining = if (shownDur > 0) shownDur - shownPos else Long.MAX_VALUE
+    val inCredits = canNext && shownDur >= 240_000L && started && remaining in 1_000L..creditsWindow
+    var creditsDismissed by remember(req) { mutableStateOf(false) }
+    // Já pediu o próximo episódio: evita pedir duas vezes (botão + fim do vídeo).
+    var advancing by remember(req) { mutableStateOf(false) }
+    val creditsVisible = inCredits && !creditsDismissed && !visible && panel == null && !locked && error == null
+    val nextFocus = remember { FocusRequester() }
     var remote by remember(req) { mutableStateOf(false) }
     var rootFocused by remember { mutableStateOf(false) }
     val rootFocus = remember { FocusRequester() }
@@ -500,7 +522,9 @@ fun PlayerOverlay(
                 if (state == Player.STATE_ENDED) {
                     val endDur = exo.duration.takeIf { it > 0L } ?: dur.takeIf { it > 0L } ?: req.durMs
                     if (endDur > 0L) onProgress(req.key, endDur, endDur)
-                    if (onNext != null && autoNext) onNext() else onClose()
+                    if (advancing) visible = true
+                    else if (onNext != null && autoNext) { advancing = true; onNext() }
+                    else onClose()
                 }
             }
 
@@ -583,6 +607,51 @@ fun PlayerOverlay(
     }
     DisposableEffect(Unit) {
         onDispose { if (Cast.connected) Cast.stop() }
+    }
+
+    // Perto do fim, já busca as fontes do próximo episódio: ao passar, ele abre na hora.
+    LaunchedEffect(req, canNext) {
+        if (!canNext) return@LaunchedEffect
+        var asked = false
+        while (!asked) {
+            val d = if (dur > 0) dur else req.durMs
+            if (d > 0L && started && d - pos <= 150_000L) {
+                asked = true
+                onPrefetchNext()
+            }
+            delay(2_000)
+        }
+    }
+
+    // Classificação indicativa no começo do episódio (como na Netflix).
+    var ratingOn by remember(req) { mutableStateOf(false) }
+    LaunchedEffect(req, started) {
+        if (started && !req.live && req.startMs < 30_000L && !req.ageRating.isNullOrBlank()) {
+            ratingOn = true
+            delay(5_500)
+            ratingOn = false
+        }
+    }
+
+    // Episódio da série: o painel de episódios pausa a reprodução e ela volta ao fechar.
+    var pausedByEps by remember(req) { mutableStateOf(false) }
+    LaunchedEffect(panel) {
+        if (panel == "eps") {
+            if (exo.playWhenReady) {
+                pausedByEps = true
+                exo.pause()
+            }
+        } else if (pausedByEps) {
+            pausedByEps = false
+            exo.play()
+        }
+    }
+    // O painel de velocidade não é modal: some sozinho depois de alguns segundos.
+    LaunchedEffect(panel, speed) {
+        if (panel == "speed") {
+            delay(4_000)
+            if (panel == "speed") panel = null
+        }
     }
 
     // Posição e progresso, duas vezes por segundo.
@@ -743,11 +812,13 @@ fun PlayerOverlay(
     // Na TV, com os controles na tela o foco fica no botão central (assim o contorno
     // branco aparece logo ao abrir o player); quando os controles somem ou um painel
     // fecha, o foco volta para a base do vídeo, onde as setas avançam e voltam.
-    LaunchedEffect(visible, panel, locked, error) {
+    LaunchedEffect(visible, panel, locked, error, creditsVisible) {
         if (BuildConfig.TV && panel == null && error == null && !locked) {
             delay(80)
             runCatching {
-                if (visible) playFocus.requestFocus() else rootFocus.requestFocus()
+                if (visible) playFocus.requestFocus()
+                else if (creditsVisible) nextFocus.requestFocus()
+                else rootFocus.requestFocus()
             }
         }
     }
@@ -820,6 +891,7 @@ fun PlayerOverlay(
                         when {
                             panel != null -> panel = null
                             locked -> Unit
+                            creditsVisible -> creditsDismissed = true
                             else -> visible = !visible
                         }
                     },
@@ -846,6 +918,24 @@ fun PlayerOverlay(
 
         if (buffering && error == null) {
             androidx.compose.material3.CircularProgressIndicator(color = Gold, modifier = Modifier.align(Alignment.Center).size(44.dp))
+        }
+
+        if (!req.ageRating.isNullOrBlank()) {
+            AnimatedVisibility(
+                visible = ratingOn && !locked && panel == null && !creditsVisible,
+                modifier = Modifier.align(Alignment.TopStart),
+            ) {
+                RatingCard(req.ageRating!!, Modifier.windowInsetsPadding(WindowInsets.displayCutout).padding(start = 28.dp, top = 24.dp))
+            }
+        }
+
+        if (creditsVisible) {
+            CreditsButtons(
+                autoFill = autoNext,
+                nextFocus = nextFocus,
+                onCredits = { creditsDismissed = true },
+                onNext = { if (!advancing) { advancing = true; onNext?.invoke() } },
+            )
         }
 
         val chrome by animateFloatAsState(if (seeking) 0f else 1f, tween(160), label = "chrome")
@@ -1024,6 +1114,8 @@ fun PlayerOverlay(
                     seasonName = { s, eps -> episodeSeasonName(s, eps.ifEmpty { req.episodes }) },
                     translate = translate,
                     onPlay = { id ->
+                        // Trocar de episódio solta este player: não retoma o som por um instante.
+                        if (id != req.currentVideoId) pausedByEps = false
                         panel = null
                         touch++
                         if (id != req.currentVideoId) onEpisode(id)
@@ -1052,7 +1144,7 @@ fun PlayerOverlay(
         // em uma pílula e o segundo desbloqueia os controles.
         if (locked) {
             LockScreen(
-                title = req.title,
+                rating = req.ageRating,
                 expanded = lockExpanded,
                 onTap = {
                     touch++
@@ -1152,81 +1244,178 @@ private fun BottomBtn(icon: String, text: String, onFocus: () -> Unit = {}, onCl
     }
 }
 
-/** Tela de bloqueio do player: círculo branco que vira pílula no primeiro toque. */
+/** Cor da faixa etária brasileira para o selo de classificação. */
+private fun ratingColor(label: String): Color = when (label) {
+    "L" -> Color(0xFF1FA64A)
+    "10" -> Color(0xFF1B7CC4)
+    "12" -> Color(0xFFE9B800)
+    "14" -> Color(0xFFEA7B1A)
+    "16" -> Color(0xFFD8241F)
+    "18" -> Color(0xFF111111)
+    else -> Color(0xFF55555C)
+}
+
+private fun ratingLabel(raw: String): String {
+    val t = raw.trim()
+    val digits = Regex("\\d{1,2}").find(t)?.value
+    return when {
+        digits != null && digits in listOf("10", "12", "14", "16", "18") -> digits
+        t.equals("L", true) || t.equals("Livre", true) || t.equals("G", true) || t.equals("TV-G", true) -> "L"
+        t.equals("PG-13", true) || t.equals("TV-14", true) -> "14"
+        t.equals("R", true) || t.equals("TV-MA", true) || t.equals("NC-17", true) -> "18"
+        t.equals("PG", true) || t.equals("TV-PG", true) -> "10"
+        else -> t.take(5)
+    }
+}
+
+/** Selo "Classificação" do canto superior esquerdo (começo do episódio e tela bloqueada). */
 @Composable
-private fun LockScreen(title: String, expanded: Boolean, onTap: () -> Unit) {
+private fun RatingCard(rating: String, modifier: Modifier = Modifier) {
+    val label = ratingLabel(rating)
+    Row(modifier.height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.9f)))
+        Text(
+            "Classificação",
+            color = Color.White.copy(alpha = 0.92f),
+            fontSize = if (BuildConfig.TV) 17.sp else 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(start = 10.dp),
+        )
+        Box(
+            Modifier.padding(start = 10.dp).defaultMinSize(minWidth = 28.dp).height(28.dp)
+                .clip(RoundedCornerShape(5.dp)).background(ratingColor(label)).padding(horizontal = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+        }
+    }
+}
+
+/**
+ * "Créditos" e "Próximo episódio" no canto inferior direito, como na referência.
+ * O segundo botão se enche da esquerda para a direita (texto branco sobre o cinza,
+ * preto sobre o branco) e, ao completar, passa para o próximo episódio.
+ */
+@Composable
+private fun BoxScope.CreditsButtons(
+    autoFill: Boolean,
+    nextFocus: FocusRequester,
+    onCredits: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val nextState = rememberUpdatedState(onNext)
+    val fill = remember { Animatable(0f) }
+    LaunchedEffect(autoFill) {
+        fill.snapTo(0f)
+        if (autoFill) {
+            fill.animateTo(1f, tween(5_500, easing = LinearEasing))
+            nextState.value()
+        }
+    }
+    val tv = BuildConfig.TV
+    val h = if (tv) 58.dp else 46.dp
+    val fs = if (tv) 20.sp else 15.sp
+    val shape = RoundedCornerShape(if (tv) 8.dp else 6.dp)
+    Row(
+        Modifier.align(Alignment.BottomEnd)
+            .windowInsetsPadding(WindowInsets.displayCutout)
+            .padding(end = if (tv) 56.dp else 28.dp, bottom = if (tv) 44.dp else 26.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.height(h).clip(shape).background(Color(0xFF2E2E2E))
+                .tvFocusRing(shape)
+                .clickable { onCredits() }
+                .padding(horizontal = if (tv) 26.dp else 20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("Créditos", color = Color.White, fontSize = fs, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+        Box(
+            Modifier.height(h).clip(shape).background(Color(0xFF5A5A5A))
+                .focusRequester(nextFocus)
+                .tvFocusRing(shape)
+                .clickable { nextState.value() },
+            contentAlignment = Alignment.Center,
+        ) {
+            val pad = Modifier.padding(horizontal = if (tv) 26.dp else 20.dp)
+            Text("Próximo episódio", color = Color.White, fontSize = fs, fontWeight = FontWeight.Bold, maxLines = 1, modifier = pad)
+            Box(
+                Modifier.matchParentSize()
+                    .drawWithContent { clipRect(right = size.width * fill.value) { this@drawWithContent.drawContent() } }
+                    .background(Color.White),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Próximo episódio", color = Color.Black, fontSize = fs, fontWeight = FontWeight.Bold, maxLines = 1, modifier = pad)
+            }
+        }
+    }
+}
+
+/**
+ * Tela bloqueada como na referência: fundo preto (o vídeo segue tocando por trás), selo de
+ * classificação no canto e, embaixo, um círculo branco que no primeiro toque se expande
+ * numa pílula "Desbloquear controles?". O segundo toque desbloqueia.
+ */
+@Composable
+private fun LockScreen(rating: String?, expanded: Boolean, onTap: () -> Unit) {
     val tapState = rememberUpdatedState(onTap)
-    val pillWidth by animateDpAsState(if (expanded) 294.dp else 76.dp, tween(260), label = "pillWidth")
+    val pillWidth by animateDpAsState(
+        if (expanded) 246.dp else 60.dp,
+        spring(dampingRatio = 0.82f, stiffness = 320f),
+        label = "pillWidth",
+    )
+    val textAlpha by animateFloatAsState(
+        if (expanded) 1f else 0f,
+        tween(if (expanded) 220 else 90, delayMillis = if (expanded) 110 else 0),
+        label = "pillText",
+    )
     Box(
         Modifier.fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.82f), Color.Black.copy(alpha = 0.90f))))
+            .background(Color.Black.copy(alpha = 0.97f))
             .pointerInput(Unit) { detectTapGestures(onTap = { tapState.value() }) }
             .windowInsetsPadding(WindowInsets.displayCutout),
-        contentAlignment = Alignment.Center,
     ) {
+        if (!rating.isNullOrBlank()) {
+            RatingCard(rating, Modifier.align(Alignment.TopStart).padding(start = 28.dp, top = 24.dp))
+        }
         Column(
-            Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 56.dp),
+            Modifier.align(Alignment.BottomCenter).padding(bottom = if (BuildConfig.TV) 72.dp else 40.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                title,
-                color = Color.White.copy(alpha = 0.10f),
-                fontSize = if (BuildConfig.TV) 46.sp else 34.sp,
-                lineHeight = if (BuildConfig.TV) 52.sp else 40.sp,
-                fontWeight = FontWeight.ExtraBold,
-                textAlign = TextAlign.Center,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                "Reprodução em andamento",
-                color = Color.White.copy(alpha = 0.08f),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = 10.dp),
-            )
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
-                Modifier.height(76.dp).width(pillWidth).clip(RoundedCornerShape(50)).background(Color.White),
+                Modifier.height(60.dp).width(pillWidth).clip(RoundedCornerShape(50)).background(Color.White),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    LIcon("lock", Color.Black, 30.dp, stroke = 2.2f)
-                    if (expanded) {
+                    LIcon(if (expanded) "unlock" else "lock", Color.Black, 28.dp, stroke = 2.2f)
+                    if (pillWidth > 130.dp) {
                         Text(
                             "Desbloquear controles?",
-                            color = Color.Black,
+                            color = Color.Black.copy(alpha = textAlpha),
                             fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
+                            fontSize = 16.sp,
                             maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(start = 10.dp),
                         )
                     }
                 }
             }
-            if (expanded) {
-                Text(
-                    "Toque novamente para desbloquear",
-                    color = Color.White.copy(alpha = 0.75f),
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(top = 22.dp),
-                )
-            } else {
-                Text(
-                    "Tela bloqueada",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 21.sp,
-                    modifier = Modifier.padding(top = 22.dp),
-                )
-                Text(
-                    "Toque para desbloquear",
-                    color = Color.White.copy(alpha = 0.75f),
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-            }
+            Text(
+                "Tela bloqueada",
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                modifier = Modifier.padding(top = 16.dp),
+            )
+            Text(
+                "Toque para desbloquear",
+                color = Color.White.copy(alpha = 0.7f),
+                fontSize = 13.sp,
+                modifier = Modifier.padding(top = 4.dp),
+            )
         }
     }
 }
@@ -1234,9 +1423,10 @@ private fun LockScreen(title: String, expanded: Boolean, onTap: () -> Unit) {
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f)
 
 /**
- * Painel de velocidade no estilo da referência: fundo escuro sobre o vídeo que continua
- * tocando, barra branca até a escolha, marcador vertical, opções com toque direto e
- * arrasto com encaixe na opção mais próxima. A velocidade muda na hora.
+ * Painel de velocidade compacto, embaixo na tela como na referência: o vídeo segue
+ * tocando por trás, sem fundo escuro cobrindo tudo. Escala com 0,5x a 1,5x, barra
+ * branca até a escolha, marcador vertical e a descrição em negrito embaixo.
+ * Toque ou arraste escolhe; a velocidade muda na hora.
  */
 @Composable
 private fun BoxScope.SpeedPanel(
@@ -1261,156 +1451,127 @@ private fun BoxScope.SpeedPanel(
             runCatching { focus.requestFocus() }
         }
     }
+    // Só uma sombra suave na base para a escala ficar legível sobre o vídeo.
     Box(
-        Modifier.fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.84f), Color.Black.copy(alpha = 0.80f))))
-            .pointerInput(Unit) { detectTapGestures(onTap = { closeState.value() }) }
+        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(190.dp)
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)))),
+    )
+    Column(
+        Modifier.align(Alignment.BottomCenter)
+            .windowInsetsPadding(WindowInsets.displayCutout)
+            .fillMaxWidth(if (BuildConfig.TV) 0.5f else 0.58f)
+            .padding(bottom = if (BuildConfig.TV) 40.dp else 26.dp)
             .then(
                 if (BuildConfig.TV) {
                     Modifier.focusRequester(focus).focusable().onKeyEvent { ev ->
                         if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
                         val cur = nearest(speedState.value)
                         when (ev.key) {
-                            Key.DirectionLeft -> {
-                                if (cur > 0) changeState.value(options[cur - 1])
-                                true
-                            }
-                            Key.DirectionRight -> {
-                                if (cur < options.lastIndex) changeState.value(options[cur + 1])
-                                true
-                            }
+                            Key.DirectionLeft -> { if (cur > 0) changeState.value(options[cur - 1]); true }
+                            Key.DirectionRight -> { if (cur < options.lastIndex) changeState.value(options[cur + 1]); true }
                             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { closeState.value(); true }
                             else -> false
                         }
                     }
                 } else Modifier,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = if (BuildConfig.TV) 140.dp else 40.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                "Velocidade de reprodução",
-                color = Color.White,
-                fontSize = if (BuildConfig.TV) 28.sp else 21.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
             )
-            Spacer(Modifier.height(if (BuildConfig.TV) 34.dp else 22.dp))
-            BoxWithConstraints(
-                Modifier.fillMaxWidth().height(124.dp)
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            fun pick(x: Float): Int {
-                                val f = (x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-                                return (f * options.lastIndex).roundToInt().coerceIn(0, options.lastIndex)
-                            }
-                            var last = pick(down.position.x)
-                            changeState.value(options[last])
-                            down.consume()
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                val c = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!c.pressed) { c.consume(); break }
-                                val ni = pick(c.position.x)
-                                if (ni != last) {
-                                    last = ni
-                                    changeState.value(options[ni])
-                                }
-                                c.consume()
-                            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    fun pick(x: Float): Int {
+                        val f = (x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                        return (f * options.lastIndex).roundToInt().coerceIn(0, options.lastIndex)
+                    }
+                    var last = pick(down.position.x)
+                    changeState.value(options[last])
+                    down.consume()
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!c.pressed) { c.consume(); break }
+                        val ni = pick(c.position.x)
+                        if (ni != last) {
+                            last = ni
+                            changeState.value(options[ni])
                         }
-                    },
-            ) {
-                Canvas(Modifier.fillMaxSize()) {
-                    val y = 36.dp.toPx()
-                    val trackH = 8.dp.toPx()
-                    val radius = trackH / 2f
-                    val w = size.width
-                    drawRoundRect(
-                        color = Color(0xFF63636B),
-                        topLeft = Offset(0f, y - radius),
-                        size = Size(w, trackH),
-                        cornerRadius = CornerRadius(radius, radius),
-                    )
-                    drawCircle(Color(0xFFD8D8E0), radius = 5.dp.toPx(), center = Offset(w, y))
-                    val fill = (w * frac).coerceIn(radius, w)
-                    drawRoundRect(
-                        color = Color.White,
-                        topLeft = Offset(0f, y - radius),
-                        size = Size(fill, trackH),
-                        cornerRadius = CornerRadius(radius, radius),
-                    )
-                    val mh = 30.dp.toPx()
-                    val mw = 4.dp.toPx()
-                    drawRoundRect(
-                        color = Color.White,
-                        topLeft = Offset(w * frac - mw / 2f, y - mh / 2f),
-                        size = Size(mw, mh),
-                        cornerRadius = CornerRadius(mw / 2f, mw / 2f),
-                    )
+                        c.consume()
+                    }
                 }
-                SpeedLabels(
-                    labels = labels,
-                    selected = selected,
-                    description = descriptions.getOrElse(selected) { "Normal" },
-                    modifier = Modifier.fillMaxWidth().align(Alignment.TopStart).offset(y = 60.dp),
-                )
-            }
-            if (BuildConfig.TV) {
-                Text(
-                    "Use as setas ← → para ajustar",
-                    color = Color.White.copy(alpha = 0.48f),
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 14.dp),
-                )
-            }
-        }
+            },
+    ) {
+        SpeedLabels(
+            labels = labels,
+            selected = selected,
+            description = descriptions.getOrElse(selected) { "Normal" },
+            modifier = Modifier.fillMaxWidth(),
+            barFraction = frac,
+        )
     }
 }
 
+/**
+ * Escala completa: números em cima, barra com marcador no meio e a descrição
+ * embaixo, centralizada no ponto escolhido.
+ */
 @Composable
-private fun SpeedLabels(labels: List<String>, selected: Int, description: String, modifier: Modifier = Modifier) {
+private fun SpeedLabels(
+    labels: List<String>,
+    selected: Int,
+    description: String,
+    modifier: Modifier = Modifier,
+    barFraction: Float,
+) {
     Layout(
         modifier = modifier,
         content = {
             labels.forEachIndexed { i, label ->
                 Text(
                     label,
-                    color = if (i == selected) Color.White else Color.White.copy(alpha = 0.55f),
-                    fontSize = if (BuildConfig.TV) 18.sp else 15.sp,
+                    color = if (i == selected) Color.White else Color.White.copy(alpha = 0.6f),
+                    fontSize = if (BuildConfig.TV) 17.sp else 13.sp,
                     fontWeight = if (i == selected) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                 )
             }
             Text(
                 description,
-                color = Color.White.copy(alpha = 0.82f),
-                fontSize = if (BuildConfig.TV) 16.sp else 14.sp,
-                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                fontSize = if (BuildConfig.TV) 18.sp else 15.sp,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1,
             )
+            Canvas(Modifier.fillMaxWidth()) {
+                val trackH = 6.dp.toPx()
+                val r = trackH / 2f
+                val w = size.width
+                val y = size.height / 2f
+                drawRoundRect(Color(0xFF6A6A70), Offset(0f, y - r), Size(w, trackH), CornerRadius(r, r))
+                drawRoundRect(Color.White, Offset(0f, y - r), Size((w * barFraction).coerceIn(r, w), trackH), CornerRadius(r, r))
+                val mh = 24.dp.toPx()
+                val mw = 4.dp.toPx()
+                drawRoundRect(Color.White, Offset(w * barFraction - mw / 2f, y - mh / 2f), Size(mw, mh), CornerRadius(mw / 2f, mw / 2f))
+            }
         },
     ) { measurables, constraints ->
-        val placeables = measurables.map { it.measure(Constraints()) }
-        val ticks = placeables.dropLast(1)
-        val desc = placeables.last()
-        val labelH = ticks.maxOfOrNull { it.height } ?: 0
-        val gap = 14.dp.roundToPx()
         val w = constraints.maxWidth
-        val totalH = labelH + gap + desc.height
+        val n = labels.size
+        val ticks = measurables.take(n).map { it.measure(Constraints()) }
+        val desc = measurables[n].measure(Constraints())
+        val barH = 26.dp.roundToPx()
+        val bar = measurables[n + 1].measure(Constraints.fixed(w, barH))
+        val labelH = ticks.maxOfOrNull { it.height } ?: 0
+        val gap = 6.dp.roundToPx()
+        val totalH = labelH + gap + barH + gap + desc.height
         layout(w, totalH) {
-            val n = ticks.size
             ticks.forEachIndexed { i, p ->
                 val center = if (n <= 1) w / 2f else w * i / (n - 1f)
-                p.placeRelative((center - p.width / 2f).roundToInt(), 0)
+                val x = (center - p.width / 2f).roundToInt().coerceIn(0, (w - p.width).coerceAtLeast(0))
+                p.placeRelative(x, 0)
             }
+            bar.placeRelative(0, labelH + gap)
             val selCenter = if (n <= 1) w / 2f else w * selected.coerceIn(0, n - 1) / (n - 1f)
             val dx = (selCenter - desc.width / 2f).roundToInt().coerceIn(0, (w - desc.width).coerceAtLeast(0))
-            desc.placeRelative(dx, labelH + gap)
+            desc.placeRelative(dx, labelH + gap + barH + gap)
         }
     }
 }
@@ -1453,7 +1614,7 @@ private fun BoxScope.EpisodesPanel(
     val side = if (BuildConfig.TV) 54.dp else 22.dp
     Box(
         Modifier.fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color(0xFF111116), Color(0xFF070709))))
+            .background(Color(0xFF050505))
             .pointerInput(Unit) { detectTapGestures(onTap = {}) }
             .windowInsetsPadding(WindowInsets.displayCutout),
     ) {
@@ -1547,45 +1708,44 @@ private fun EpisodePager(
     onDownload: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val pagerState = rememberPagerState(
-        initialPage = initialPage.coerceIn(0, (eps.size - 1).coerceAtLeast(0)),
-        pageCount = { eps.size },
+    val start = initialPage.coerceIn(0, (eps.size - 1).coerceAtLeast(0))
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    // Abre já no episódio que está tocando, com um pedacinho do anterior cortado à esquerda
+    // (como na referência); os de antes e os de depois ficam a um deslize de distância.
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = start,
+        initialFirstVisibleItemScrollOffset = if (start > 0) with(density) { 36.dp.roundToPx() } else 0,
     )
     val scope = rememberCoroutineScope()
     val focusers = remember(eps) { List(eps.size) { FocusRequester() } }
     if (BuildConfig.TV) {
         LaunchedEffect(eps) {
             delay(140)
-            runCatching { focusers.getOrNull(pagerState.currentPage)?.requestFocus() }
+            runCatching { focusers.getOrNull(start)?.requestFocus() }
         }
     }
     BoxWithConstraints(modifier) {
         val compact = maxHeight < 460.dp
-        val topEstimate = if (BuildConfig.TV) 104.dp else 66.dp
+        val side = if (BuildConfig.TV) 54.dp else 22.dp
         val textEstimate = when {
-            compact -> 132.dp
-            BuildConfig.TV -> 206.dp
-            else -> 184.dp
+            compact -> 150.dp
+            BuildConfig.TV -> 190.dp
+            else -> 176.dp
         }
-        val byHeight = ((maxHeight - topEstimate - textEstimate).coerceAtLeast(140.dp)) * (16f / 9f)
-        val preferred = if (BuildConfig.TV) maxWidth * 0.52f else maxWidth * 0.46f
-        val cap = if (BuildConfig.TV) 640.dp else 430.dp
-        val cardW = minOf(preferred.coerceAtMost(cap), byHeight).coerceAtLeast(220.dp)
-        val sidePad = ((maxWidth - cardW) / 2f).coerceAtLeast(12.dp)
-        val centered = maxHeight > 520.dp
-        HorizontalPager(
-            state = pagerState,
+        val byHeight = ((maxHeight - textEstimate - 16.dp).coerceAtLeast(120.dp)) * (16f / 9f)
+        val preferred = if (BuildConfig.TV) maxWidth * 0.30f else maxWidth * 0.34f
+        val cardW = minOf(preferred, byHeight).coerceIn(190.dp, 420.dp)
+        LazyRow(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = sidePad),
-            pageSpacing = if (BuildConfig.TV) 24.dp else 14.dp,
-        ) { page ->
-            val ep = eps.getOrNull(page) ?: return@HorizontalPager
-            val isCurrent = ep.id == currentVideoId
-            val frac = if (isCurrent) currentFraction else episodeProgress(ep.id)
-            Box(
-                Modifier.fillMaxSize(),
-                contentAlignment = if (centered) Alignment.Center else Alignment.TopCenter,
-            ) {
+            contentPadding = PaddingValues(start = side, end = side, top = 8.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 22.dp else 14.dp),
+            flingBehavior = rememberSnapFlingBehavior(listState),
+        ) {
+            items(eps.size, key = { "${eps[it].id}#$it" }) { page ->
+                val ep = eps[page]
+                val isCurrent = ep.id == currentVideoId
+                val frac = if (isCurrent) currentFraction else episodeProgress(ep.id)
                 EpisodeCard(
                     ep = ep,
                     current = isCurrent,
@@ -1599,7 +1759,7 @@ private fun EpisodePager(
                         val target = (page + step).coerceIn(0, eps.lastIndex)
                         if (target != page) {
                             scope.launch {
-                                pagerState.animateScrollToPage(target)
+                                listState.animateScrollToItem(target)
                                 delay(50)
                                 runCatching { focusers.getOrNull(target)?.requestFocus() }
                             }
@@ -1607,7 +1767,7 @@ private fun EpisodePager(
                     },
                     onPlay = { onPlay(ep.id) },
                     onDownload = { onDownload(ep.id) },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.width(cardW)
                         .then(if (BuildConfig.TV) Modifier.focusRequester(focusers[page]) else Modifier),
                 )
             }
@@ -1639,10 +1799,8 @@ private fun EpisodeCard(
     val radius = RoundedCornerShape(14.dp)
     Column(
         modifier
-            .clip(radius)
-            .background(Color(0xFF17171C))
             .onFocusChanged { focused = it.isFocused }
-            .then(if (BuildConfig.TV && focused) Modifier.border(2.dp, Color.White, radius) else Modifier)
+            .then(if (BuildConfig.TV && focused) Modifier.border(2.dp, Color.White, RoundedCornerShape(10.dp)) else Modifier)
             .then(
                 if (BuildConfig.TV) Modifier.onKeyEvent { ev ->
                     if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
@@ -1654,9 +1812,9 @@ private fun EpisodeCard(
                     }
                 } else Modifier,
             )
-            .clickable { playState.value() },
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { playState.value() },
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color(0xFF222229))) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)).background(Color(0xFF222229))) {
             Cover(
                 ep.thumbnail ?: fallbackArt,
                 title,
@@ -1664,27 +1822,13 @@ private fun EpisodeCard(
                 id = ep.id,
                 kind = "background",
             )
-            Box(
-                Modifier.align(Alignment.Center).size(if (compact) 46.dp else 56.dp)
-                    .clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
-                contentAlignment = Alignment.Center,
-            ) { LIcon("play", Color.White, if (compact) 25.dp else 31.dp) }
-            if (current) {
-                Box(
-                    Modifier.align(Alignment.TopStart).padding(10.dp)
-                        .clip(RoundedCornerShape(50)).background(Gold)
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                ) {
-                    Text("Assistindo", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-            }
             if (fraction > 0f) {
                 Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(4.dp).background(Color.White.copy(alpha = 0.28f))) {
                     Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.coerceIn(0f, 1f)).background(Gold))
                 }
             }
         }
-        Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 13.dp else 16.dp, vertical = if (compact) 10.dp else 14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = if (compact) 8.dp else 12.dp)) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
                     val line = if (ep.episode > 0) "${ep.episode}. $title" else title

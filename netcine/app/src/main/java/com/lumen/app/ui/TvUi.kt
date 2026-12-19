@@ -654,7 +654,7 @@ fun TvPreferences(vm: AppViewModel) {
     Box(Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize()
-                .then(if (BuildConfig.TV) Modifier.focusProperties { canFocus = !editProfile } else Modifier)
+                .then(if (BuildConfig.TV) Modifier.tvFocusGate(editProfile) else Modifier)
                 .padding(horizontal = 120.dp, vertical = 22.dp),
         ) {
             Text("Preferências", color = TvSoft, fontSize = 18.sp, modifier = Modifier.padding(bottom = 8.dp))

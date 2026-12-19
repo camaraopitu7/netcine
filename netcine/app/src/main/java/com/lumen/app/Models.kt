@@ -155,6 +155,8 @@ data class PlayRequest(
     val adOn: Boolean = false,
     /** Canal ao vivo: sem barra de tempo, indicador AO VIVO e buffer curto. */
     val live: Boolean = false,
+    /** Classificação indicativa (para o selo do começo do episódio e da tela bloqueada). */
+    val ageRating: String? = null,
 )
 
 /** Add-on listado no catálogo público do Stremio. */

@@ -62,8 +62,10 @@ import androidx.compose.ui.unit.sp
 import com.lumen.app.AppUpdate
 import com.lumen.app.AppUpdateChecker
 import com.lumen.app.AppViewModel
+import com.lumen.app.AutoUpdate
 import com.lumen.app.BuildConfig
 import com.lumen.app.Http
+import com.lumen.app.UpdateCheck
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -85,16 +87,14 @@ fun SettingsScreen(vm: AppViewModel) {
     var dialog by remember { mutableStateOf<Pair<String, String>?>(null) }
     var dataPick by remember { mutableStateOf(false) }
     var autoUpdate by remember { mutableStateOf(AppUpdateChecker.autoUpdateEnabled(ctx)) }
-    var updateInfo by remember { mutableStateOf<AppUpdate?>(null) }
-    var updateChecked by remember { mutableStateOf(false) }
+    var updateState by remember { mutableStateOf<UpdateCheck?>(null) }
     var updateRecheck by remember { mutableIntStateOf(0) }
     var showUpdate by remember { mutableStateOf<AppUpdate?>(null) }
 
     LaunchedEffect(updateRecheck) {
-        updateChecked = false
-        val found = AppUpdateChecker.check(ctx, respectIgnored = false)
-        updateInfo = found
-        updateChecked = true
+        updateState = null
+        // Verificação manual: ignora o cache curto e consulta a versão mais recente agora.
+        updateState = AppUpdateChecker.checkDetailed(ctx, respectIgnored = false, force = true)
     }
 
     val backFocus = remember { FocusRequester() }
@@ -175,13 +175,14 @@ fun SettingsScreen(vm: AppViewModel) {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                val up = updateInfo
+                val state = updateState
                 when {
-                    !updateChecked -> Text("Verificando atualizações…", color = SubGray, fontSize = 14.sp)
-                    up != null -> {
+                    state == null -> Text("Verificando atualizações…", color = SubGray, fontSize = 14.sp)
+                    state is UpdateCheck.Found -> {
+                        val up = state.update
                         Text("Nova versão disponível: V${up.version}", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            "Uma nova versão do NetCine está disponível, com melhorias e correções de bugs.",
+                            "Uma nova versão do NetCine está disponível, com melhorias e ajustes gerais.",
                             color = SubGray, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 3.dp),
                         )
                         Spacer(Modifier.height(10.dp))
@@ -197,6 +198,13 @@ fun SettingsScreen(vm: AppViewModel) {
                             Spacer(Modifier.width(8.dp))
                             Text("Atualizar agora", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         }
+                    }
+                    state is UpdateCheck.Failed -> {
+                        Text("Não foi possível verificar agora", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Confira sua conexão e tente novamente em instantes.",
+                            color = SubGray, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 3.dp),
+                        )
                     }
                     else -> Text("Você está na versão mais recente.", color = SubGray, fontSize = 14.sp)
                 }
@@ -214,6 +222,7 @@ fun SettingsScreen(vm: AppViewModel) {
                     SwitchBlue(autoUpdate) {
                         autoUpdate = it
                         AppUpdateChecker.setAutoUpdate(ctx, it)
+                        if (it) AutoUpdate.schedule(ctx)
                     }
                 },
             )
@@ -310,8 +319,7 @@ fun SettingsScreen(vm: AppViewModel) {
             autoStart = true,
             onClose = {
                 showUpdate = null
-                updateInfo = null
-                updateChecked = false
+                updateState = null
                 updateRecheck++
             },
         )

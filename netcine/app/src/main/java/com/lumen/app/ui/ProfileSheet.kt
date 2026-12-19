@@ -112,7 +112,7 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .fillMaxHeight(0.95f)
-                .then(if (BuildConfig.TV) Modifier.focusProperties { canFocus = editName == null && !createNew } else Modifier)
+                .then(if (BuildConfig.TV) Modifier.tvFocusGate(editName != null || createNew) else Modifier)
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(SheetBg)
                 .navigationBarsPadding()

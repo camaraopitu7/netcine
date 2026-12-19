@@ -39,10 +39,12 @@ Não é preciso criar conta.
 - **Início** — destaque principal, filtros de filmes e séries, "Continuar assistindo", recomendações e catálogos.
 - **Clipes** — feed vertical com os trailers dos destaques, tocando automaticamente.
 - **Busca** — pesquisa em todos os add-ons instalados ao mesmo tempo, com resultados por relevância, tolerância a acentos e pequenos erros de digitação.
-- **Detalhes** — sinopse com tradução automática para português, elenco, temporadas, episódios, trailer com controles de pausa, progresso, tempo e som (a escolha de som vale para os próximos títulos), faixa preta no topo com voltar e transmitir, e títulos parecidos.
+- **Detalhes** — sinopse com tradução automática para português, elenco, temporadas, episódios, trailer com controles de pausa, progresso, tempo e som (a escolha de som vale para os próximos títulos e volta desligada ao reabrir o app), faixa preta no topo com voltar e transmitir, e títulos parecidos. Os trailers são filtrados para descartar cartelas de estreia, anúncios e chamadas, priorizando trailers oficiais, dublados e em alta qualidade.
 - **Player próprio** — abre no primeiro add-on que responde, com HLS, MP4, MKV e WebM, escolha de fonte, áudio e legendas, retomada de onde parou, brilho ajustável e troca automática de servidor.
+- **Edição para Android TV** — interface própria navegável pelo controle remoto, com foco preso à tela ativa (detalhes, player, downloads e pop-ups não deixam as setas escapar para o que está atrás).
 - **Transmitir para a TV** — encontra Chromecast e TVs com Google Cast na mesma rede Wi-Fi e envia o vídeo para a tela grande.
 - **Downloads** — baixe títulos para assistir sem internet, com opções de Wi-Fi e economia de espaço.
+- **Atualizações** — verifica a versão mais recente pelo feed oficial de releases, atualiza direto de qualquer versão antiga para a última, verifica em segundo plano e instala o APK baixado automaticamente (sem root o Android ainda pede confirmação).
 - **Perfis** — até 5 perfis por aparelho, cada um com lista, histórico, avaliações e preferências próprias.
 - **Minha Netcine** — um só lugar para continuar assistindo, curtidos, sua lista, trailers vistos e o histórico completo.
 - **Configurações** — reprodução, acessibilidade (com audiodescrição), notificações, downloads, diagnóstico do aparelho e, no topo, o crédito do desenvolvedor com link para o GitHub.
@@ -62,7 +64,7 @@ Os add-ons de torrent só reproduzem com um serviço de debrid configurado.
 ## Compatibilidade
 
 - Android **8.0** ou superior.
-- Celulares e tablets.
+- Celulares, tablets e Android TV (edição própria do app).
 - Interface em português.
 
 ## Perguntas frequentes
@@ -78,6 +80,9 @@ Não. O conteúdo vem dos add-ons que você instala.
 
 **Por que um título não abre?**
 A disponibilidade depende dos add-ons. Tente outra fonte na tela de detalhes ou instale mais add-ons.
+
+**Como o aplicativo é atualizado?**
+Ao abrir, o Netcine consulta a versão mais recente e baixa a atualização em segundo plano. Quando o APK termina de baixar, o instalador abre sozinho; sem root, o Android pede a confirmação final. Também dá para verificar manualmente em Configurações → Atualizações.
 
 ## Apoie o Netcine
 
