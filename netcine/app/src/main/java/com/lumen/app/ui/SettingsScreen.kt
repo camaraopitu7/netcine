@@ -132,12 +132,12 @@ fun SettingsScreen(vm: AppViewModel) {
             Section("Acessibilidade")
             SRow(
                 "access", "Acessibilidade",
-                "Audiodescrição e outros recursos de acessibilidade.",
+                "Recursos de acessibilidade",
                 chevron = true,
             ) { vm.openPage("acessibilidade") }
 
             Section("Notificações")
-            SRow("bell", "Permitir notificações", "Avisa quando um download termina.", trailing = {
+            SRow("bell", "Permitir notificações", "", trailing = {
                 SwitchBlue(vm.notificationsOn) { vm.changeNotifications(it) }
             })
 

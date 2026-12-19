@@ -70,14 +70,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun plain(t: String): String =
         java.text.Normalizer.normalize(t.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
 
-    /** Outros títulos da mesma coleção/franquia (o nome base aparece no nome do título). */
+    /** Outros títulos da mesma coleção/franquia (universo real pelo Wikidata, sem nomes parecidos). */
+    private val collectionCache = ConcurrentHashMap<String, List<Meta>>()
+
     suspend fun collectionOf(m: Meta): List<Meta> {
-        val base = m.name.substringBefore(":").replace(Regex("\\s+(\\d+|[IVX]+)$"), "").trim()
-        if (base.length < 3) return emptyList()
-        val n = plain(base)
-        return runCatching { repo.search(addons, base) }.getOrDefault(emptyList())
-            .filter { it.id != m.id && plain(it.name).contains(n) }
+        collectionCache[m.id]?.let { return it }
+        val out = runCatching { Collections.load(m, addons, repo) }.getOrDefault(emptyList())
+            .filter { it.id != m.id }
             .distinctBy { it.id }
+        if (out.isNotEmpty()) collectionCache[m.id] = out
+        return out
     }
 
     // ---------------------------------------------------------------- estado geral
@@ -255,6 +257,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // tradução automática para português (texto original -> texto traduzido)
     private val trMap = mutableStateMapOf<String, String>()
     private val trAsked = HashSet<String>()
+    private val trFailed = mutableStateMapOf<String, Boolean>()
     private val trGate = Semaphore(4)
 
     // trailers: id do título -> id do clipe principal encontrado ("" quando não existe)
@@ -309,17 +312,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Devolve o texto em português. Se estiver em inglês, mostra o original por um instante,
-     * traduz em segundo plano e a tela se atualiza sozinha quando a tradução chega.
+     * Devolve o texto em português. Se estiver em inglês e a tradução ainda não
+     * chegou, devolve null (a tela segura o texto em vez de piscar em inglês) e
+     * traduz em segundo plano; quando a tradução falha, mostra o original.
      */
     fun pt(text: String?): String? {
         if (text.isNullOrBlank()) return text
         trMap[text]?.let { return it }
         if (!Translator.looksEnglish(text)) return text
         Translator.cached(text)?.let { trMap[text] = it; return it }
+        if (text in trFailed) return text
         if (text !in trAsked) viewModelScope.launch { ensurePt(text) }
-        return text
+        return null
     }
+
+    /** Título do título/série já em português (string vazia enquanto traduz). */
+    fun title(name: String?): String = pt(name) ?: ""
 
     private suspend fun ensurePt(text: String?) {
         if (text.isNullOrBlank()) return
@@ -328,18 +336,41 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         Translator.cached(text)?.let { trMap[text] = it; return }
         if (!trAsked.add(text)) return
         val out = trGate.withPermit { Translator.translate(text) }
-        if (out != null) trMap[text] = out else trAsked.remove(text)
+        if (out != null) {
+            trMap[text] = out
+            trFailed.remove(text)
+        } else {
+            trAsked.remove(text)
+            trFailed[text] = true
+        }
     }
 
-    /** Traduz em segundo plano a sinopse e os primeiros episódios do título aberto. */
+    /** Traduz em segundo plano o nome, a sinopse e os primeiros episódios do título aberto. */
     private fun warmTranslations(m: Meta) {
         val texts = ArrayList<String>()
+        m.name.takeIf { it.isNotBlank() }?.let { texts += it }
         Synopsis.short(m.description, 210)?.let { texts += it }
         m.videos.sortedWith(compareBy({ it.season }, { it.episode })).take(12).forEach { v ->
             v.title.takeIf { it.isNotBlank() && it != "Episódio" }?.let { texts += it }
             Synopsis.short(v.overview, 156)?.let { texts += it }
         }
-        val todo = texts.distinct().filter { it !in trAsked && trMap[it] == null }
+        val todo = texts.distinct().filter { it !in trAsked && it !in trFailed && trMap[it] == null && Translator.cached(it) == null }
+        if (todo.isEmpty()) return
+        viewModelScope.launch {
+            todo.chunked(4).forEach { chunk ->
+                coroutineScope { chunk.forEach { async { ensurePt(it) } } }
+            }
+        }
+    }
+
+    /** Aquece os títulos (e sinopses) de uma lista que acabou de chegar do catálogo. */
+    private fun warmCatalogTranslations(items: List<Meta>) {
+        val texts = ArrayList<String>()
+        items.take(36).forEach { m ->
+            if (m.name.isNotBlank()) texts += m.name
+            Synopsis.short(m.description, 180)?.let { if (texts.size < 90) texts += it }
+        }
+        val todo = texts.distinct().filter { it !in trAsked && it !in trFailed && trMap[it] == null && Translator.cached(it) == null && Translator.looksEnglish(it) }
         if (todo.isEmpty()) return
         viewModelScope.launch {
             todo.chunked(4).forEach { chunk ->
@@ -1361,6 +1392,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } ?: return@launch
             recs = ranked.take(80)
             recsBuiltFor = cur.name
+            warmCatalogTranslations(recs)
             // Deixa o começo do feed de clipes pronto em segundo plano: ao tocar na aba,
             // o primeiro trailer já abre tocando em vez de esperar a busca na internet.
             launch {
@@ -1419,6 +1451,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 launch {
                     val items = runCatching { repo.fetchCatalog(ref) }.getOrDefault(emptyList())
                     if (items.isNotEmpty()) {
+                        warmCatalogTranslations(items)
                         done[i] = HomeRow(repo.rowTitle(ref), items)
                         // Várias linhas chegando juntas recompunham o Início a cada uma e
                         // engasgavam a rolagem: agrupa as atualizações (no máx. ~6 por segundo).
@@ -1554,6 +1587,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val initial = mergeMetas(local, cached)
         val u = user
         results = SearchRank.rank(initial, text, u)
+        warmCatalogTranslations(initial)
         searched = initial.isNotEmpty()
         searching = true
         val sources = addons
@@ -1575,6 +1609,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             if (got.isNotEmpty()) received = true
                             acc = mergeMetas(acc, got)
                             learnVocab(got)
+                            warmCatalogTranslations(got)
                             if (seq == searchSeq) {
                                 results = SearchRank.rank(acc, text, u)
                                 searched = true
@@ -2284,8 +2319,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Sinopse curta do episódio já em português, com uma linha de reserva quando falta. */
     fun episodeOverview(v: Video, max: Int = 220): String {
-        val t = pt(Synopsis.short(v.overview, max))?.takeIf { it.isNotBlank() }
+        val raw = Synopsis.short(v.overview, max)
+        val t = pt(raw)?.takeIf { it.isNotBlank() }
         if (t != null) return t
+        if (!raw.isNullOrBlank()) return ""
         val m = curMeta ?: return ""
         return Synopsis.fallbackEpisode(m, v.season, v.episode)
     }

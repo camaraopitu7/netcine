@@ -175,12 +175,12 @@ private fun ColumnScope.SavedDownloads(
                 ) {
                     Box(Modifier.width(126.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp))) {
                         Cover(
-                            e.background, e.name, Modifier.fillMaxSize(),
+                            e.background, vm.title(e.name), Modifier.fillMaxSize(),
                             fallbackUrl = e.poster, id = e.id, kind = "background",
                         )
                     }
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        Text(e.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(vm.title(e.name), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("Baixado · disponível sem internet", color = Muted, fontSize = 12.5.sp)
                     }
                     LIcon("play", Color.White, 26.dp)

@@ -144,9 +144,6 @@ fun AddonsScreen(vm: AppViewModel) {
         }
 
         if (!isUrl) {
-            item { SectionLabel("Preferências") }
-            item { AdSwitch(vm) }
-
             item { SectionLabel("Instalados") }
             items(installed, key = { it.transportUrl }) { a ->
                 AddonCard(
@@ -182,36 +179,6 @@ fun AddonsScreen(vm: AppViewModel) {
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun AdSwitch(vm: AppViewModel) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel).padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text("Audiodescrição", style = MaterialTheme.typography.titleSmall)
-            Text(
-                "Ligar automaticamente quando o filme ou a série tiver faixa de audiodescrição. " +
-                    "Também dá para ligar e desligar dentro do player.",
-                color = Muted,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        Switch(
-            checked = vm.adPreferred,
-            onCheckedChange = vm::setAdPreferred,
-            modifier = Modifier.tvFocusRing(RoundedCornerShape(50)),
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = Gold,
-                uncheckedThumbColor = Muted,
-                uncheckedTrackColor = Panel2,
-                uncheckedBorderColor = Panel2,
-            ),
-        )
     }
 }
 

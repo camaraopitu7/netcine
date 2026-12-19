@@ -301,12 +301,12 @@ private fun ListPage(vm: AppViewModel) {
                         ) {
                             Box(Modifier.width(thumbW).aspectRatio(16f / 9f).clip(RoundedCornerShape(4.dp)).background(Color(0xFF1C1C1C))) {
                                 Cover(
-                                    sv.background ?: sv.poster, sv.name, Modifier.fillMaxSize(),
+                                    sv.background ?: sv.poster, vm.title(sv.name), Modifier.fillMaxSize(),
                                     fallbackUrl = Artwork.poster(sv.poster), id = sv.id, kind = "background",
                                 )
                             }
                             Text(
-                                sv.name, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                vm.title(sv.name), fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).padding(horizontal = 14.dp),
                             )
                             Box(
@@ -339,13 +339,13 @@ private fun HistoryPage(vm: AppViewModel) {
             ) {
                 Box(Modifier.width(120.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp))) {
                     Cover(
-                        e.background, e.name, Modifier.fillMaxSize(),
+                        e.background, vm.title(e.name), Modifier.fillMaxSize(),
                         fallbackUrl = Artwork.poster(e.poster), id = e.id, kind = "background",
                     )
                     ProgressLine(if (e.done) 1f else frac, Modifier.align(Alignment.BottomCenter))
                 }
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text(e.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(vm.title(e.name), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val sub = (if (e.type == "series" && e.season > 0) "T${e.season}:E${e.episode} · " else "") +
                         (if (e.done) "Assistido" else "${(frac * 100).toInt()}% assistido")
                     Text(sub, color = Muted, fontSize = 12.5.sp)
@@ -423,7 +423,7 @@ private fun HelpPage(vm: AppViewModel) {
         )
         HelpBlock(
             "Downloads",
-            "Os downloads aparecem na notificação do Android e ficam disponíveis mesmo sem internet.",
+            "Os downloads ficam guardados no armazenamento interno do aplicativo, longe da galeria e dos arquivos do aparelho, e funcionam mesmo sem internet.",
         )
         HelpBlock(
             "Perfis",

@@ -270,7 +270,7 @@ fun ProgressLine(frac: Float, modifier: Modifier = Modifier) {
  * botão de play redondo à direita. Medidas em proporção da largura da tela, para ficar igual ao print.
  */
 @Composable
-fun TitleRow(meta: Meta, onOpen: () -> Unit, onPlay: () -> Unit) {
+fun TitleRow(meta: Meta, onOpen: () -> Unit, onPlay: () -> Unit, title: String = meta.name) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Na televisão a largura é enorme: capa e botão têm tamanho fixo, senão
         // a fileira inteira vira uma capa gigante por linha.
@@ -283,14 +283,14 @@ fun TitleRow(meta: Meta, onOpen: () -> Unit, onPlay: () -> Unit) {
         ) {
             Box(Modifier.width(cover).aspectRatio(16f / 9f).clip(RoundedCornerShape(4.dp))) {
                 Cover(
-                    meta.background ?: meta.poster, meta.name, Modifier.fillMaxSize(),
+                    meta.background ?: meta.poster, title, Modifier.fillMaxSize(),
                     id = meta.id, kind = "background",
                     fit = channel || meta.background.isNullOrBlank(),
                     plainDark = channel,
                 )
             }
             Text(
-                meta.name,
+                title,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = if (BuildConfig.TV) 21.sp else 15.sp,
                 lineHeight = if (BuildConfig.TV) 27.sp else 19.sp,

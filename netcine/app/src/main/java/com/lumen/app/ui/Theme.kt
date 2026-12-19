@@ -112,6 +112,7 @@ fun PosterCard(
     fixedLandscape: Boolean? = null,
     focusMemory: TvFocusMemory? = null,
     focusKey: String? = null,
+    title: String = meta.name,
     onClick: () -> Unit,
 ) {
     val channel = Artwork.isChannel(meta)
@@ -140,7 +141,7 @@ fun PosterCard(
             .background(Color(0xFF17171C)),
     ) {
         Cover(
-            meta.poster ?: meta.background, meta.name, Modifier.fillMaxSize(),
+            meta.poster ?: meta.background, title, Modifier.fillMaxSize(),
             id = meta.id, kind = if (channel || landscape) "background" else "poster",
             fit = channel, plainDark = channel,
         )
@@ -152,7 +153,7 @@ fun PosterCard(
                     .padding(start = 6.dp, end = 6.dp, top = 14.dp, bottom = 5.dp),
             ) {
                 Text(
-                    meta.name, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                    title, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -173,7 +174,7 @@ fun PosterCard(
             ) {
                 Column {
                     Text(
-                        meta.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     val info = meta.genres.take(2).joinToString(" • ") { genrePt(it) }

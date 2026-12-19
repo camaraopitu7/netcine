@@ -210,7 +210,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                             .onGloballyPositioned { headerPx = it.size.height },
                     ) {
                         Cover(
-                            m.background ?: m.poster, m.name, Modifier.fillMaxSize(),
+                            m.background ?: m.poster, vm.title(m.name), Modifier.fillMaxSize(),
                             fallbackUrl = if (Artwork.isChannel(m)) Artwork.background(m.background) else Artwork.poster(m.poster),
                             id = m.id, kind = "background",
                             fit = Artwork.isChannel(m) || m.background.isNullOrBlank(),
@@ -263,7 +263,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        m.name,
+                        vm.title(m.name),
                         fontSize = if (BuildConfig.TV) 36.sp else 26.sp,
                         lineHeight = if (BuildConfig.TV) 40.sp else 30.sp,
                         fontWeight = FontWeight.Black,
@@ -292,7 +292,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                         val e = t.entry
                         val frac = if (e != null && e.dur > 0) e.pos.toFloat() / e.dur else 0f
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("T${t.video.season}:E${t.video.episode} \"${vm.pt(t.video.title)}\"", fontWeight = FontWeight.Bold)
+                            Text("T${t.video.season}:E${t.video.episode} \"${vm.pt(t.video.title) ?: ""}\"", fontWeight = FontWeight.Bold)
                             ProgressLine(if (t.isNext) 0f else frac)
                             Text(
                                 if (t.isNext) "Próximo episódio" else if (e != null) "Tempo restante: ${remaining(e.pos, e.dur)}" else "",
@@ -307,9 +307,9 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                         }
                     }
 
-                    val synopsis = vm.pt(Synopsis.short(m.description, 210))
-                        ?.takeIf { it.isNotBlank() } ?: Synopsis.fallbackTitle(m)
-                    Text(
+                    val shortDesc = Synopsis.short(m.description, 210)
+                    val synopsis = vm.pt(shortDesc) ?: if (shortDesc.isNullOrBlank()) Synopsis.fallbackTitle(m) else ""
+                    if (synopsis.isNotBlank()) Text(
                         synopsis, color = Color(0xFFD4D4D8), fontSize = 13.5.sp, lineHeight = 19.sp,
                         maxLines = 4, overflow = TextOverflow.Ellipsis,
                     )
@@ -388,7 +388,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                             .padding(horizontal = if (BuildConfig.TV) 48.dp else 16.dp, vertical = 5.dp),
                         horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 16.dp else 10.dp),
                     ) {
-                        rows[i].forEach { s -> PosterCard(s, Modifier.weight(1f), fixedLandscape = land) { vm.openDetail(s) } }
+                        rows[i].forEach { s -> PosterCard(s, Modifier.weight(1f), fixedLandscape = land, title = vm.title(s.name)) { vm.openDetail(s) } }
                         repeat(cols - rows[i].size) { Box(Modifier.weight(1f)) }
                     }
                 }
@@ -403,7 +403,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                             .padding(horizontal = if (BuildConfig.TV) 48.dp else 16.dp, vertical = 5.dp),
                         horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 16.dp else 10.dp),
                     ) {
-                        rows[i].forEach { s -> PosterCard(s, Modifier.weight(1f), fixedLandscape = land) { vm.openDetail(s) } }
+                        rows[i].forEach { s -> PosterCard(s, Modifier.weight(1f), fixedLandscape = land, title = vm.title(s.name)) { vm.openDetail(s) } }
                         repeat(cols - rows[i].size) { Box(Modifier.weight(1f)) }
                     }
                 }
@@ -729,15 +729,15 @@ private fun EpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
                 if (frac > 0f) ProgressLine(frac, Modifier.align(Alignment.BottomCenter))
             }
             Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("${if (v.episode > 0) v.episode else n}. ${vm.pt(v.title)}", fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("${if (v.episode > 0) v.episode else n}. ${vm.pt(v.title) ?: ""}", fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 // Só a duração real do episódio (nunca a duração média da série).
                 runtimeShort(v.runtime)?.let { Text(it, color = Muted, fontSize = 13.sp) }
             }
             Box(Modifier.bounceClick { vm.download(m, v) }.padding(12.dp)) { LIcon("download", Color.White, 24.dp, stroke = 1.8f) }
         }
-        val overview = vm.pt(Synopsis.short(v.overview, 156))
-            ?.takeIf { it.isNotBlank() } ?: Synopsis.fallbackEpisode(m, v.season, v.episode)
-        Text(
+        val shortOv = Synopsis.short(v.overview, 156)
+        val overview = vm.pt(shortOv) ?: if (shortOv.isNullOrBlank()) Synopsis.fallbackEpisode(m, v.season, v.episode) else ""
+        if (overview.isNotBlank()) Text(
             overview, color = Color(0xFFB5B5BC), fontSize = 12.5.sp, lineHeight = 18.sp,
             maxLines = 4, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = 16.dp, end = 64.dp, top = 6.dp, bottom = 10.dp),

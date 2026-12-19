@@ -504,7 +504,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                             )
                         } else {
                             Text(
-                                m.name, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
+                                vm.title(m.name), color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
                                 textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             )
                         }

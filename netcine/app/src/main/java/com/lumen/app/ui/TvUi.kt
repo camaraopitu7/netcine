@@ -358,7 +358,7 @@ private fun TvPosterRow(list: List<Meta>, vm: AppViewModel, memory: TvFocusMemor
         items(distinct, key = { it.id }, contentType = { "poster" }) { m ->
             PosterCard(
                 m, Modifier.width(if (channels) 230.dp else 150.dp), fixedLandscape = channels,
-                focusMemory = memory, focusKey = "$rowKey:${m.id}",
+                focusMemory = memory, focusKey = "$rowKey:${m.id}", title = vm.title(m.name),
             ) { vm.openDetail(m) }
         }
     }
@@ -382,14 +382,14 @@ private fun TvContinueCard(e: com.lumen.app.WatchEntry, vm: AppViewModel, memory
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))) {
             Cover(
-                Artwork.background(e.background) ?: Artwork.poster(e.poster), e.name, Modifier.fillMaxSize(),
+                Artwork.background(e.background) ?: Artwork.poster(e.poster), vm.title(e.name), Modifier.fillMaxSize(),
                 fallbackUrl = Artwork.poster(e.poster), id = e.id, kind = "background",
             )
             Box(Modifier.align(Alignment.Center)) { PlayCircle(38.dp) }
             ProgressLine(frac, Modifier.align(Alignment.BottomCenter))
         }
         Text(
-            if (e.type == "series" && e.season > 0) "${e.name} · T${e.season}:E${e.episode}" else e.name,
+            if (e.type == "series" && e.season > 0) "${vm.title(e.name)} · T${e.season}:E${e.episode}" else vm.title(e.name),
             color = TvSoft, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 6.dp),
         )
@@ -405,7 +405,7 @@ private fun TvHero(m: Meta, vm: AppViewModel, focus: FocusRequester) {
         Modifier.fillMaxWidth().padding(horizontal = TV_SIDE.dp).height(330.dp)
             .clip(RoundedCornerShape(20.dp)),
     ) {
-        Cover(m.background ?: m.poster, m.name, Modifier.fillMaxSize(), fallbackUrl = m.poster, id = m.id, kind = "background")
+        Cover(m.background ?: m.poster, vm.title(m.name), Modifier.fillMaxSize(), fallbackUrl = m.poster, id = m.id, kind = "background")
         Box(
             Modifier.fillMaxSize().background(
                 Brush.horizontalGradient(
@@ -428,14 +428,14 @@ private fun TvHero(m: Meta, vm: AppViewModel, focus: FocusRequester) {
             if (logoOk) {
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current).data(Artwork.logo(m.logo)).crossfade(300).build(),
-                    contentDescription = m.name,
+                    contentDescription = vm.title(m.name),
                     contentScale = ContentScale.Fit,
                     alignment = Alignment.CenterStart,
                     onError = { logoOk = false },
                     modifier = Modifier.width(300.dp).height(70.dp),
                 )
             } else {
-                Text(m.name, color = Color.White, fontSize = 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(vm.title(m.name), color = Color.White, fontSize = 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Text(metaLine(m), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             val synopsis = vm.pt(Synopsis.short(m.description, 200))?.takeIf { it.isNotBlank() }
@@ -533,7 +533,7 @@ fun TvSearchScreen(vm: AppViewModel) {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     gridItems(shown, key = { it.id }) { m ->
-                        PosterCard(m, Modifier.fillMaxWidth(), focusMemory = memory, focusKey = "s:${m.id}") { vm.openDetail(m) }
+                        PosterCard(m, Modifier.fillMaxWidth(), focusMemory = memory, focusKey = "s:${m.id}", title = vm.title(m.name)) { vm.openDetail(m) }
                     }
                 }
             }
@@ -617,8 +617,8 @@ fun TvMyNetcine(vm: AppViewModel) {
                     LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         items(list, key = { it.id }) { s ->
                             val m = s.toMeta()
-                            if (s.id == list.first().id) PosterCard(m, Modifier.width(400.dp), fixedLandscape = true, focusMemory = memory, focusKey = "l:${s.id}") { vm.openDetail(m) }
-                            else PosterCard(m, Modifier.width(150.dp), focusMemory = memory, focusKey = "l:${s.id}") { vm.openDetail(m) }
+                            if (s.id == list.first().id) PosterCard(m, Modifier.width(400.dp), fixedLandscape = true, focusMemory = memory, focusKey = "l:${s.id}", title = vm.title(m.name)) { vm.openDetail(m) }
+                            else PosterCard(m, Modifier.width(150.dp), focusMemory = memory, focusKey = "l:${s.id}", title = vm.title(m.name)) { vm.openDetail(m) }
                         }
                     }
                     val f = list.first()
@@ -660,7 +660,7 @@ fun TvMyNetcine(vm: AppViewModel) {
                 LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(hist, key = { it.key }) { e ->
                         val m = e.toMeta()
-                        PosterCard(m, Modifier.width(230.dp), fixedLandscape = true, focusMemory = memory, focusKey = "h:${e.key}") { vm.openDetail(m) }
+                        PosterCard(m, Modifier.width(230.dp), fixedLandscape = true, focusMemory = memory, focusKey = "h:${e.key}", title = vm.title(m.name)) { vm.openDetail(m) }
                     }
                 }
             }
@@ -679,8 +679,8 @@ fun TvPreferences(vm: AppViewModel) {
     val items = remember(vm.addons.size, vm.profiles.size) {
         listOf(
             PrefItem("lang", "Idiomas e legendas", "Áudio, legendas e aparência das legendas") { editProfile = true },
-            PrefItem("access", "Acessibilidade", "Audiodescrição e recursos de acessibilidade") { vm.openPage("acessibilidade") },
-            PrefItem("cog", "Configurações de reprodução", "Reprodução, downloads, notificações e atualizações") { vm.openPage("settings") },
+            PrefItem("access", "Acessibilidade", "Recursos de acessibilidade") { vm.openPage("acessibilidade") },
+            PrefItem("cog", "Configurações de reprodução", "Reprodução, downloads e atualizações") { vm.openPage("settings") },
             PrefItem("puzzle", "Add-ons", "${(vm.addons.size - 1).coerceAtLeast(0)} instalado(s), além do acervo livre") { vm.openPage("addons") },
             PrefItem("download", "Downloads", "Títulos baixados neste aparelho") { vm.openPage("downloads") },
             PrefItem("clock", "Histórico", "Tudo o que você já assistiu") { vm.openPage("hist") },
@@ -816,7 +816,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
             item {
                 Box(Modifier.fillMaxWidth().height(400.dp).background(Color.Black).clipToBounds()) {
                     Cover(
-                        m.background ?: m.poster, m.name, Modifier.fillMaxSize(),
+                        m.background ?: m.poster, vm.title(m.name), Modifier.fillMaxSize(),
                         fallbackUrl = Artwork.poster(m.poster), id = m.id, kind = "background",
                         fit = Artwork.isChannel(m) || m.background.isNullOrBlank(),
                         plainDark = Artwork.isChannel(m),
@@ -862,14 +862,14 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                         if (logoOk) {
                             AsyncImage(
                                 model = ImageRequest.Builder(LocalContext.current).data(Artwork.logo(m.logo)).crossfade(300).build(),
-                                contentDescription = m.name,
+                                contentDescription = vm.title(m.name),
                                 contentScale = ContentScale.Fit,
                                 alignment = Alignment.CenterStart,
                                 onError = { logoOk = false },
                                 modifier = Modifier.width(320.dp).height(84.dp),
                             )
                         } else {
-                            Text(m.name, color = Color.White, fontSize = 36.sp, lineHeight = 40.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(vm.title(m.name), color = Color.White, fontSize = 36.sp, lineHeight = 40.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             TvButton(if (t.resume) "Continuar" else "Assistir", "play", true, focusRequester = play) { playMain() }
@@ -900,8 +900,9 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                             }
                             if (!isSeries) runtimeShort(m.runtime)?.let { Text(it, color = Color.White, fontSize = 14.sp) }
                         }
-                        val synopsis = vm.pt(Synopsis.short(m.description, 320))?.takeIf { it.isNotBlank() } ?: Synopsis.fallbackTitle(m)
-                        Text(synopsis, color = Color.White, fontSize = 15.sp, lineHeight = 22.sp, maxLines = 5, overflow = TextOverflow.Ellipsis)
+                        val tvDesc = Synopsis.short(m.description, 320)
+                        val synopsis = vm.pt(tvDesc) ?: if (tvDesc.isNullOrBlank()) Synopsis.fallbackTitle(m) else ""
+                        if (synopsis.isNotBlank()) Text(synopsis, color = Color.White, fontSize = 15.sp, lineHeight = 22.sp, maxLines = 5, overflow = TextOverflow.Ellipsis)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (m.cast.isNotEmpty()) TvLabeled("Elenco", m.cast.take(4).joinToString(", ") + if (m.cast.size > 4) ", mais" else "")
@@ -1003,13 +1004,14 @@ private fun TvEpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int, memory: Tv
             Column(Modifier.weight(1f).padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        vm.pt(v.title) ?: v.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        vm.pt(v.title) ?: "", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                     )
                     runtimeShort(v.runtime)?.let { Text(it, color = Color.White, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp)) }
                 }
-                val overview = vm.pt(Synopsis.short(v.overview, 190))?.takeIf { it.isNotBlank() } ?: Synopsis.fallbackEpisode(m, v.season, v.episode)
-                Text(overview, color = TvSoft, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                val tvOv = Synopsis.short(v.overview, 190)
+                val overview = vm.pt(tvOv) ?: if (tvOv.isNullOrBlank()) Synopsis.fallbackEpisode(m, v.season, v.episode) else ""
+                if (overview.isNotBlank()) Text(overview, color = TvSoft, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         }
     }

@@ -311,7 +311,7 @@ private fun ContinueTile(vm: AppViewModel, e: WatchEntry, w: Dp) {
     Column(Modifier.width(w).clip(RoundedCornerShape(6.dp)).background(Color(0xFF1B1B1E))) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f / CONTINUE_RATIO).bounceClick { vm.quickPlay(e.toMeta()) }) {
             Cover(
-                e.poster, e.name, Modifier.fillMaxSize(),
+                e.poster, vm.title(e.name), Modifier.fillMaxSize(),
                 fallbackUrl = e.background, id = e.id, kind = "poster",
             )
             // Sem capa de verdade, a bolinha de play solta no vazio parecia um erro.
@@ -341,11 +341,11 @@ private fun ContinueTile(vm: AppViewModel, e: WatchEntry, w: Dp) {
 @Composable
 private fun RecentTile(vm: AppViewModel, e: WatchEntry, w: Dp) {
     var menu by remember { mutableStateOf(false) }
-    val caption = if (e.type == "series" && e.season > 0) "T${e.season}:E${e.episode} ${vm.pt(e.epTitle) ?: e.epTitle}".trim() else e.name
+    val caption = if (e.type == "series" && e.season > 0) "T${e.season}:E${e.episode} ${vm.pt(e.epTitle) ?: ""}".trim() else vm.title(e.name)
     Column(Modifier.width(w)) {
         Box(Modifier.fillMaxWidth().aspectRatio(RECENT_RATIO).clip(RoundedCornerShape(4.dp)).bounceClick { vm.openDetail(e.toMeta()) }) {
             Cover(
-                e.background, e.name, Modifier.fillMaxSize(),
+                e.background, vm.title(e.name), Modifier.fillMaxSize(),
                 fallbackUrl = e.poster, id = e.id, kind = "background",
             )
             Row(Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {

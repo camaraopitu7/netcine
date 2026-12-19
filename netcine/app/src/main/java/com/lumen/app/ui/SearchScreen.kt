@@ -333,7 +333,7 @@ fun SearchScreen(vm: AppViewModel) {
                     }
                     if (suggestions.isEmpty()) item { Text("Carregando sugestões…", color = Muted, modifier = Modifier.padding(13.dp)) }
                     items(suggestions, key = { "g_" + it.id }) { m ->
-                        Box(Modifier.padding(horizontal = 13.dp)) { TitleRow(m, { vm.openDetail(m) }, { vm.quickPlay(m) }) }
+                        Box(Modifier.padding(horizontal = 13.dp)) { TitleRow(m, { vm.openDetail(m) }, { vm.quickPlay(m) }, title = vm.title(m.name)) }
                     }
                 }
             } else {
@@ -382,7 +382,7 @@ private fun CategoryRow(row: SearchRow, vm: AppViewModel) {
                             .clip(RoundedCornerShape(4.dp)).bounceClick { vm.openDetail(m) },
                     ) {
                         Cover(
-                            m.poster ?: m.background, m.name, Modifier.fillMaxSize(),
+                            m.poster ?: m.background, vm.title(m.name), Modifier.fillMaxSize(),
                             fallbackUrl = m.background, id = m.id,
                             kind = if (ch || landscape) "background" else "poster",
                             fit = ch, plainDark = ch,

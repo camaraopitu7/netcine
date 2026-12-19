@@ -204,7 +204,7 @@ fun ClipsScreen(vm: AppViewModel) {
                 },
             ) {
                 Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (clip == null) 1f else cover }) {
-                    MovingCover(m.poster ?: m.background, m.name, m.id, Modifier.fillMaxSize())
+                    MovingCover(m.poster ?: m.background, vm.title(m.name), m.id, Modifier.fillMaxSize())
                 }
                 if (clip != null && near) {
                     TrailerPlayer(
@@ -237,7 +237,7 @@ fun ClipsScreen(vm: AppViewModel) {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        m.name,
+                        vm.title(m.name),
                         fontSize = if (com.lumen.app.BuildConfig.TV) 38.sp else 28.sp,
                         lineHeight = if (com.lumen.app.BuildConfig.TV) 42.sp else 32.sp,
                         fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis,
