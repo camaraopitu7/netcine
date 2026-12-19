@@ -1490,7 +1490,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 TrailerSources.cachedList(it.id) != null || trailerCache[it.id] != null ||
                     trailerLists[it.id]?.isNotEmpty() == true
             }
-            val slow = candidates.filter { m -> fast.none { it.id == m.id } }.take(10)
+            val slow = candidates.filter { m -> fast.none { it.id == m.id } }.take(12)
             val toProbe = (fast + slow).distinctBy { it.id }
             val confirmed = ConcurrentHashMap<String, Int>()
             val sem = Semaphore(6)

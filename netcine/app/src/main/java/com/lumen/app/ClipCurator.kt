@@ -62,7 +62,7 @@ object ClipCurator {
     private fun hits(t: String, phrase: String): Boolean {
         // Frases curtas precisam bater como palavra inteira para "dark" não casar com "darkness".
         val p = norm(phrase)
-        if (p.length <= 4) return Regex("\\b${Regex.escape(p)}\\b").containsMatchIn(t) else t.contains(p)
+        return if (p.length <= 4) Regex("\\b${Regex.escape(p)}\\b").containsMatchIn(t) else t.contains(p)
     }
 
     /**

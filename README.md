@@ -25,11 +25,11 @@ O código do aplicativo está nesta página, pronto para baixar e analisar:
 
 Baixe a versão mais recente em **[Releases](../../releases/latest)**.
 
-O arquivo se chama `Netcine-<versão>.apk`.
+O arquivo do celular se chama `Netcine-Android-<versão>.apk` e o da TV se chama `Netcine-TV-<versão>.apk`.
 
 ### Como instalar
 
-1. Baixe o `Netcine-<versão>.apk` pelo celular.
+1. Baixe o `Netcine-Android-<versão>.apk` (celular) ou o `Netcine-TV-<versão>.apk` (TV) em Releases.
 2. Abra o arquivo e permita a instalação de fontes desconhecidas quando o Android pedir.
 
 Não é preciso criar conta.
@@ -37,13 +37,13 @@ Não é preciso criar conta.
 ## O que o aplicativo oferece
 
 - **Início** — destaque principal, filtros de filmes e séries, "Continuar assistindo", recomendações e catálogos.
-- **Clipes** — feed vertical com os trailers dos destaques, tocando automaticamente.
+- **Clipes** — feed vertical com os trailers dos destaques, tocando automaticamente. A curadoria dá prioridade aos trailers dublados em português (outros idiomas só no final), destaca títulos famosos e lançamentos e sugere obras parecidas com o que você está assistindo agora, sem repetir o que você já assistiu.
 - **Busca** — pesquisa em todos os add-ons instalados ao mesmo tempo, com resultados por relevância, tolerância a acentos e pequenos erros de digitação.
-- **Detalhes** — sinopse com tradução automática para português, elenco, temporadas, episódios, trailer com controles de pausa, progresso, tempo e som (a escolha de som vale para os próximos títulos e volta desligada ao reabrir o app), faixa preta no topo com voltar e transmitir, e títulos parecidos. Os trailers são filtrados para descartar cartelas de estreia, anúncios e chamadas, priorizando trailers oficiais, dublados e em alta qualidade.
+- **Detalhes** — títulos, sinopses e episódios aparecem já em português quando há versão em pt-BR, sem piscar em inglês; elenco, temporadas, trailer com controles de pausa, progresso, tempo e som (a escolha de som vale para os próximos títulos e volta desligada ao reabrir o app), faixa preta no topo com voltar e transmitir, e a coleção certa: só obras da mesma franquia, universo ou continuação real (por exemplo, Breaking Bad, Better Call Saul e El Camino). Os trailers são filtrados para descartar cartelas de estreia, anúncios e chamadas, priorizando trailers oficiais, dublados e em alta qualidade.
 - **Player próprio** — abre no primeiro add-on que responde, com HLS, MP4, MKV e WebM, escolha de fonte, áudio e legendas, retomada de onde parou, brilho ajustável e troca automática de servidor. Um toque na tela mostra ou esconde os controles na hora, e ao voltar de outro aplicativo o episódio retoma do mesmo ponto sem recarregar. Na tela bloqueada o vídeo continua visível e tocando, com escurecimento leve enquanto o cadeado aparece; ele some sozinho em dois segundos, e só a bolinha do cadeado expande e desbloqueia os controles em dois toques, deixando a tela limpa até o próximo toque. As fontes e legendas do título e do próximo episódio são pré-carregadas para começar mais rápido.
 - **Edição para TV** — interface própria navegável pelo controle remoto, com foco preso à tela ativa (detalhes, player, downloads e pop-ups não deixam as setas escapar para o que está atrás).
 - **Transmitir para a TV** — encontra Chromecast e TVs com Google Cast na mesma rede Wi-Fi e envia o vídeo para a tela grande.
-- **Downloads** — baixe títulos para assistir sem internet, com opções de Wi-Fi e economia de espaço.
+- **Downloads** — baixe títulos para assistir sem internet, com progresso na tela Downloads e opções de Wi-Fi e economia de espaço. Os arquivos ficam no armazenamento interno e oculto do aplicativo, longe da galeria e dos arquivos do aparelho, e tocam na hora mesmo offline; a notificação de conclusão é opcional.
 - **Atualizações** — verifica a versão mais recente pelo feed oficial de releases, atualiza direto de qualquer versão antiga para a última, verifica em segundo plano e instala o APK baixado automaticamente (sem root o Android ainda pede confirmação).
 - **Perfis** — até 5 perfis por aparelho, cada um com lista, histórico, avaliações e preferências próprias.
 - **Minha Netcine** — um só lugar para continuar assistindo, curtidos, sua lista, trailers vistos e o histórico completo.
@@ -54,7 +54,7 @@ Não é preciso criar conta.
 
 | Add-on | Função |
 | --- | --- |
-| FenixFlix, King Cine, BXStreams | Links de vídeo |
+| FenixFlix | Links de vídeo |
 | Cinemeta, TMDB, Trakt Tv, Streaming Catalogs, AIOMetadata | Catálogos e informações dos títulos |
 | OpenSubtitles | Legendas |
 | Torrentio, Comet, MediaFusion, Brazuca Torrents | Fontes de torrent |
