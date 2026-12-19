@@ -1,7 +1,9 @@
 package com.lumen.app
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -73,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -104,6 +107,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // TV: fica deitado o tempo todo, inclusive ao voltar do player.
+        // Celular: fora do player a interface fica sempre em pé; só o player deita.
+        requestedOrientation = if (BuildConfig.TV) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -238,6 +248,21 @@ fun NetcineRoot(vm: AppViewModel) {
 private fun MainContent(vm: AppViewModel) {
     val detail = vm.detail
     val playing = vm.playing
+
+    // Orientação presa à tela, sem esperar a animação de saída do player:
+    // no celular o player deita e, ao voltar para os detalhes, a tela já volta
+    // a ficar em pé na hora; na TV a tela nunca sai do modo deitado.
+    val activity = LocalContext.current as? Activity
+    LaunchedEffect(playing, activity) {
+        if (activity != null) {
+            val target = if (BuildConfig.TV || playing != null) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
+            if (activity.requestedOrientation != target) activity.requestedOrientation = target
+        }
+    }
 
     // O próximo "abrir perfil" volta a animar normalmente.
     LaunchedEffect(vm.showProfileSheet) {
