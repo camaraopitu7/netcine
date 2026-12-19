@@ -45,9 +45,11 @@ object Recs {
         u.history.values.forEach { e ->
             val frac = if (e.dur > 0) min(1.0, e.pos.toDouble() / e.dur) else 0.0
             val base = when {
-                e.done -> 1.2
+                // O que já foi concluído pesa pouco: as sugestões olham principalmente
+                // para o que a pessoa está assistindo agora.
+                e.done -> 0.45
                 frac < 0.08 && now - e.t > 2 * DAY -> -0.4 // começou e largou
-                else -> frac + 0.2
+                else -> 1.8 * (0.35 + 0.65 * frac)
             }
             add(e.genres, e.type, base * decay(e.t, now))
         }

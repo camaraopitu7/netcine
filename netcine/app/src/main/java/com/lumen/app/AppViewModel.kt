@@ -111,6 +111,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     var recs by mutableStateOf<List<Meta>>(emptyList()); private set
 
+    /**
+     * Feed curado da aba Clipes: destaques famosos/lançamentos e parecidos com o
+     * que está sendo assistido, com os trailers dublados em pt-BR primeiro.
+     */
+    var clipFeed by mutableStateOf<List<Meta>>(emptyList()); private set
+    var clipsLoading by mutableStateOf(false); private set
+    private var clipsJob: Job? = null
+
     // Teclado automático da aba Buscar (primeira abertura ou volta pelo "voltar").
     var searchFocusPending by mutableStateOf(false); private set
     private var searchOpenedOnce = false
@@ -214,6 +222,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         downloadsOpen = false
         detail = null
+    }
+
+    /** Abre direto a página de Downloads, inclusive a partir da notificação de conclusão. */
+    fun openDownloads() {
+        tab = 0
+        page = null
+        pageStack.clear()
+        detail = null
+        downloadsOpen = true
     }
     var playing by mutableStateOf<PlayRequest?>(null); private set
     var preparing by mutableStateOf(false); private set
@@ -973,7 +990,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Deixa os primeiros clipes prontos (trailer + endereço do vídeo) antes de abrir a aba. */
     private fun warmClips(limit: Int = 4) {
-        val picks = recs.filter { it.poster != null || it.background != null }.take(limit)
+        val base = clipFeed.ifEmpty { recs }
+        val picks = base.filter { it.poster != null || it.background != null }.take(limit)
         picks.forEach { m -> warmTrailer(m) }
     }
 
@@ -1105,7 +1123,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         clearStreamCaches()
         streamInfo.clear()
         recsJob?.cancel()
+        clipsJob?.cancel()
+        clipsLoading = false
         recs = emptyList()
+        clipFeed = emptyList()
         recsBuiltFor = null
         recSearchSeed = emptyList()
         searchOpenedOnce = false
@@ -1189,7 +1210,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         clearStreamCaches()
         streamInfo.clear()
         recsJob?.cancel()
+        clipsJob?.cancel()
+        clipsLoading = false
         recs = emptyList()
+        clipFeed = emptyList()
         recsBuiltFor = null
         recSearchSeed = emptyList()
         searchOpenedOnce = false
@@ -1326,8 +1350,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Títulos já baixados neste aparelho, para a página Downloads. */
-    fun downloadsList(): List<WatchEntry> =
-        historyList().filter { downloads.localUri(it.key) != null }
+    fun downloadsList(): List<DlItem> = downloads.completed()
+
+    /** Itens de download observáveis pela tela: baixando, baixados e falhos. */
+    fun downloadItems(): List<DlItem> = downloads.items()
+
+    fun deleteDownload(key: String) {
+        downloads.delete(key)
+        toast("Download removido")
+    }
+
+    /** Toca na hora o arquivo guardado no armazenamento interno, sem precisar de internet. */
+    fun playDownloaded(item: DlItem) {
+        val base = item.toMeta()
+        if (item.isEpisode) {
+            val v = Video(
+                id = item.key,
+                title = item.epTitle.ifBlank { "Episódio" },
+                season = item.season,
+                episode = item.episode,
+                released = null,
+                thumbnail = item.background ?: item.poster,
+            )
+            playVideo(base.copy(videos = listOf(v)), v)
+        } else {
+            playVideo(base, null)
+        }
+    }
 
     fun removeFromHistory(id: String) {
         update { u -> u.copy(history = u.history.filterValues { it.id != id }) }
@@ -1393,13 +1442,85 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             recs = ranked.take(80)
             recsBuiltFor = cur.name
             warmCatalogTranslations(recs)
-            // Deixa o começo do feed de clipes pronto em segundo plano: ao tocar na aba,
-            // o primeiro trailer já abre tocando em vez de esperar a busca na internet.
-            launch {
-                delay(350)
-                warmClips(3)
-            }
+            // Monta em segundo plano o feed de clipes curado (dublados primeiro).
+            refreshClipFeed(ranked, cur)
         }
+    }
+
+    /** Um título tem trailer principal? 2 = dublado em pt-BR, 1 = outro idioma, 0 = sem trailer. */
+    private suspend fun probeClip(m: Meta): Int {
+        try {
+            withTimeoutOrNull(6_000) { loadTrailer(m) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+        }
+        // Se outra tela começou a mesma busca, espera ela terminar um pouco.
+        var wait = 0
+        while (trailerCache[m.id] == null && trailerQuickLoading.contains(m.id) && wait < 15) {
+            delay(100)
+            wait++
+        }
+        val c = trailerClip(m) ?: return 0
+        if (isPromoOrAnnouncement(c)) return 0
+        return if (isDubbed(c)) 2 else 1
+    }
+
+    /**
+     * Curadoria do feed de clipes: famosos/lançamentos e parecidos com o que a
+     * pessoa está assistindo agora. Confirma antes qual trailer cada título tem e
+     * coloca os dublados em pt-BR nas primeiras posições; outros idiomas só no final.
+     */
+    private fun refreshClipFeed(ranked: List<Meta>, u: UserData) {
+        clipsJob?.cancel()
+        clipsLoading = true
+        clipsJob = viewModelScope.launch {
+            delay(200)
+            val candidates = withContext(Dispatchers.Default) {
+                ClipCurator.pick(ranked, u, limit = 36)
+            }
+            if (candidates.isEmpty()) {
+                clipFeed = emptyList()
+                clipsLoading = false
+                return@launch
+            }
+            // Já tem trailer guardado no aparelho: confere na hora. Sem cache, testa
+            // os primeiros candidatos (mais bem colocados) em paralelo, com teto de tempo.
+            val fast = candidates.filter {
+                TrailerSources.cachedList(it.id) != null || trailerCache[it.id] != null ||
+                    trailerLists[it.id]?.isNotEmpty() == true
+            }
+            val slow = candidates.filter { m -> fast.none { it.id == m.id } }.take(10)
+            val toProbe = (fast + slow).distinctBy { it.id }
+            val confirmed = ConcurrentHashMap<String, Int>()
+            val sem = Semaphore(6)
+            coroutineScope {
+                toProbe.map { m ->
+                    async {
+                        sem.withPermit {
+                            val cls = probeClip(m)
+                            if (cls > 0) confirmed[m.id] = cls
+                        }
+                    }
+                }.awaitAll()
+            }
+            val dubbed = candidates.filter { confirmed[it.id] == 2 }.take(24)
+            val others = candidates.filter { confirmed[it.id] == 1 }.take(12)
+            val feed = (dubbed + others).take(30)
+            // Nenhum trailer confirmado (rede fora, por exemplo): ainda mostra as capas.
+            val final = if (feed.isNotEmpty()) feed else candidates.take(12)
+            clipFeed = final
+            clipsLoading = false
+            warmCatalogTranslations(final)
+            warmClips(2)
+        }
+    }
+
+    /** Botão "Tentar de novo" dos clipes: recalcula a curadoria sem recarregar os add-ons. */
+    fun retryClips() {
+        val u = user
+        if (u == null || homeRows.isEmpty()) { reload(); return }
+        refreshRecs(0, force = true)
     }
 
     fun reload() {
@@ -2188,18 +2309,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun download(m: Meta, video: Video?) {
         val key = video?.id ?: m.id
         viewModelScope.launch {
-            if (downloads.localUri(key) != null) { toast("Já está baixado"); return@launch }
-            if (downloads.isStarted(key)) { toast("O download já foi iniciado. Veja a notificação."); return@launch }
+            if (downloads.localUri(key) != null) { toast("Já está baixado. Veja em Downloads."); return@launch }
+            if (downloads.isStarted(key)) { toast("O download já foi iniciado. Acompanhe em Downloads."); return@launch }
             if (!canDownloadNow()) return@launch
             toast("Preparando o download…")
             val list = cachedStreams(m.type, key)
-            val label = if (video != null) "${m.name} T${video.season}:E${video.episode}" else m.name
             // Com "Economizar espaço" ligado, começa pela versão mais leve da fonte.
             val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-            val ok = ordered.firstOrNull { downloads.start(key, label, it) } != null
+            val ok = ordered.firstOrNull { downloads.start(key, m, video, it) } != null
             toast(
                 when {
-                    ok -> "Download iniciado. Acompanhe na notificação."
+                    ok -> "Download iniciado. Acompanhe em Downloads."
                     list.isEmpty() -> noSourceMessage(m.type, key)
                     else -> "Não consegui baixar este título. Esta fonte não permite download."
                 },
@@ -2220,14 +2340,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             for (v in eps) {
                 if (downloads.localUri(v.id) != null || downloads.isStarted(v.id)) { skipped++; continue }
                 val list = runCatching { cachedStreams(m.type, v.id) }.getOrDefault(emptyList())
-                val label = "${m.name} T${v.season}:E${v.episode}"
                 val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-                val ok = ordered.firstOrNull { downloads.start(v.id, label, it) } != null
+                val ok = ordered.firstOrNull { downloads.start(v.id, m, v, it) } != null
                 if (ok) started++ else failed++
             }
             toast(
                 when {
-                    started > 0 && failed == 0 -> "Baixando $started episódios. Acompanhe na notificação."
+                    started > 0 && failed == 0 -> "Baixando $started episódios. Acompanhe em Downloads."
                     started > 0 -> "Baixando $started episódios; $failed sem fonte de download."
                     skipped == eps.size -> "Esta temporada já foi baixada."
                     else -> noSourceMessage(m.type, eps.first().id)
@@ -2433,11 +2552,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val key = video?.id ?: m.id
             val live = Artwork.isLive(m.id, m.type) || (video != null && Artwork.isLive(video.id, m.type))
             // A legenda é buscada junto com as fontes: assim ela não soma
-            // segundos ao início do vídeo. Canal ao vivo não tem legenda.
+            // segundos ao início do vídeo. Canal ao vivo não tem legenda, e o
+            // arquivo baixado no aparelho toca na hora sem esperar rede.
+            val local = downloads.localUri(key)
             val subsKey = streamsKey(m.type, key)
             val subsJob: Deferred<List<SubtitleItem>>? =
-                if (!live && subCache[subsKey] == null) warmSubs(m.type, key) else null
-            if (!reuse && wifiOnlyPlay && downloads.localUri(key) == null && !isOnWifi(getApplication())) {
+                if (!live && local == null && subCache[subsKey] == null) warmSubs(m.type, key) else null
+            if (!reuse && wifiOnlyPlay && local == null && !isOnWifi(getApplication())) {
                 preparing = false
                 toast("A reprodução só no Wi-Fi está ligada. Conecte-se a um Wi-Fi ou mude isso em Configurações do aplicativo.")
                 return
@@ -2445,7 +2566,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (!reuse) {
                 curMeta = m
                 curVideo = video
-                val local = downloads.localUri(key)
                 if (local != null) {
                     candPending = false
                     cand = listOf(StreamItem("local", "Baixado", "", local, "", false, emptyMap()))

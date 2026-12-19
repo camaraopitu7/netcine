@@ -188,6 +188,11 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra("install_update")
             UpdateRuntime.installRequested = installVersion
         }
+        // Toque no aviso de download concluído: abre direto a página de Downloads.
+        if (intent.getBooleanExtra("open_downloads", false)) {
+            intent.removeExtra("open_downloads")
+            vm.openDownloads()
+        }
         val data = intent.data ?: return
         if (data.scheme.equals("stremio", ignoreCase = true)) {
             vm.selectTab(3)

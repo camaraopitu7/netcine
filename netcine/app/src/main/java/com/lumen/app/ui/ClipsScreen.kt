@@ -68,22 +68,23 @@ import kotlinx.coroutines.launch
 @Composable
 fun ClipsScreen(vm: AppViewModel) {
     val u = vm.user ?: return
-    val picks = remember(vm.recs) {
-        vm.recs.filter { it.poster != null || it.background != null }.take(25)
+    val picks = remember(vm.clipFeed) {
+        vm.clipFeed.filter { it.poster != null || it.background != null }.take(30)
     }
+    val loading = vm.homeLoading || vm.clipsLoading
     val retryFocus = remember { FocusRequester() }
 
     if (picks.isEmpty()) {
         if (BuildConfig.TV) {
-            LaunchedEffect(vm.homeLoading) {
-                if (!vm.homeLoading) {
+            LaunchedEffect(loading) {
+                if (!loading) {
                     delay(120)
                     runCatching { retryFocus.requestFocus() }
                 }
             }
         }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (vm.homeLoading) {
+            if (loading) {
                 CircularProgressIndicator(color = Gold)
             } else {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -96,7 +97,7 @@ fun ClipsScreen(vm: AppViewModel) {
                             .then(if (BuildConfig.TV) Modifier.focusRequester(retryFocus) else Modifier)
                             .clip(RoundedCornerShape(22.dp))
                             .background(Color(0xFF2B2B2B))
-                            .bounceClick { vm.reload() }
+                            .bounceClick { vm.retryClips() }
                             .padding(horizontal = 20.dp, vertical = 11.dp),
                     )
                 }

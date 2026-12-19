@@ -51,8 +51,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.lumen.app.AppViewModel
 import com.lumen.app.Artwork
 import com.lumen.app.BuildConfig
+import com.lumen.app.DlItem
 import com.lumen.app.Meta
-import com.lumen.app.WatchEntry
 import com.lumen.app.toMeta
 import kotlinx.coroutines.delay
 
@@ -66,7 +66,7 @@ private val Soft = Color(0xFF2A2A2E)
  */
 @Composable
 fun DownloadsScreen(vm: AppViewModel, onBack: () -> Unit) {
-    val saved = vm.downloadsList()
+    val saved = vm.downloadItems()
     var settings by remember { mutableStateOf(false) }
     val backFocus = remember { FocusRequester() }
     val blocked = vm.detail != null || vm.playing != null || vm.showProfileSheet
@@ -152,11 +152,11 @@ fun DownloadsScreen(vm: AppViewModel, onBack: () -> Unit) {
     if (settings) DownloadSettings(vm) { settings = false }
 }
 
-/** Lista dos títulos que já estão no aparelho. */
+/** Lista dos títulos baixados ou baixando no armazenamento interno do aplicativo. */
 @Composable
 private fun ColumnScope.SavedDownloads(
     vm: AppViewModel,
-    list: List<WatchEntry>,
+    list: List<DlItem>,
     onSmart: () -> Unit,
 ) {
     Column(Modifier.weight(1f)) {
@@ -168,22 +168,44 @@ private fun ColumnScope.SavedDownloads(
             Text("Smart Downloads", fontSize = 19.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 12.dp))
         }
         LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 130.dp)) {
-            items(list, key = { it.key }) { e ->
+            items(list, key = { it.key }) { d ->
+                val done = d.status == "done"
                 Row(
-                    Modifier.fillMaxWidth().clickable { vm.openDetail(e.toMeta()) }.padding(vertical = 8.dp),
+                    Modifier.fillMaxWidth().clickable {
+                        if (done) vm.playDownloaded(d) else if (d.status == "failed") vm.openDetail(d.toMeta())
+                    }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.width(126.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp))) {
+                    Box(Modifier.width(126.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp)).background(Color(0xFF1C1C1C))) {
                         Cover(
-                            e.background, vm.title(e.name), Modifier.fillMaxSize(),
-                            fallbackUrl = e.poster, id = e.id, kind = "background",
+                            d.background ?: d.poster, vm.title(d.name), Modifier.fillMaxSize(),
+                            fallbackUrl = d.poster, id = d.id, kind = "background",
                         )
                     }
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        Text(vm.title(e.name), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("Baixado · disponível sem internet", color = Muted, fontSize = 12.5.sp)
+                        val title = if (d.isEpisode) "${vm.title(d.name)} · T${d.season}:E${d.episode}" else vm.title(d.name)
+                        Text(
+                            title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        )
+                        val sub = when {
+                            done -> "Baixado · disponível sem internet"
+                            d.status == "downloading" -> if (d.progress >= 0) "Baixando… ${d.progress}%" else "Baixando…"
+                            else -> d.message ?: "Download não concluído"
+                        }
+                        Text(sub, color = Muted, fontSize = 12.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (d.status == "downloading") {
+                            Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF2A2A2E))) {
+                                val frac = if (d.progress >= 0) d.progress / 100f else 0.35f
+                                Box(Modifier.fillMaxWidth(frac.coerceIn(0f, 1f)).fillMaxSize().background(Accent))
+                            }
+                        }
                     }
-                    LIcon("play", Color.White, 26.dp)
+                    if (done) {
+                        LIcon("play", Color.White, 26.dp)
+                    }
+                    Box(Modifier.clickable { vm.deleteDownload(d.key) }.padding(8.dp)) {
+                        LIcon("close", Muted, 18.dp)
+                    }
                 }
             }
         }
