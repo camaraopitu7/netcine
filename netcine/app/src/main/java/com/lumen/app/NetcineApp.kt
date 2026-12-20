@@ -51,7 +51,9 @@ class NetcineApp : Application(), ImageLoaderFactory {
             .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.25).build() }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(cacheDir.resolve("capas"))
+                    // Guardadas em filesDir (armazenamento persistente), não em cacheDir:
+                    // limpar o cache do sistema não apaga as capas já baixadas.
+                    .directory(filesDir.resolve("capas"))
                     .maxSizeBytes(300L * 1024 * 1024)
                     .build()
             }

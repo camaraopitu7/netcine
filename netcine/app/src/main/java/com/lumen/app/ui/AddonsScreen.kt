@@ -199,10 +199,8 @@ private fun Avatar(logo: String?, name: String) {
         Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(Panel2),
         contentAlignment = Alignment.Center,
     ) {
-        if (logo != null) {
-            AsyncImage(model = logo, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(6.dp))
-        } else {
-            Text(name.take(1).uppercase(), color = Gold, fontWeight = FontWeight.Bold)
+        Box(Modifier.fillMaxSize().padding(6.dp)) {
+            Cover(logo, name, Modifier.fillMaxSize(), kind = "logo", fit = true)
         }
     }
 }

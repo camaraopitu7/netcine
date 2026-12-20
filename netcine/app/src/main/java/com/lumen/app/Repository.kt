@@ -45,18 +45,28 @@ const val BRAZUCA = "https://94c8cb9f702d-brazuca-torrents.baby-beamup.club/mani
 const val AIOMETADATA = "https://aiometadata.elfhosted.com/manifest.json"
 const val TMDB = "https://94c8cb9f702d-tmdb-addon.baby-beamup.club/manifest.json"
 
+// Fontes adicionadas depois de testar a lista comunitária (outubro/2026):
+// Stravo entrega catálogos e links MP4 diretos; Magnetar, TorrentClaw e NoTorrent
+// ampliam os catálogos de filmes/séries; CNCVerse traz outra rota de stream.
+const val STRAVO = "https://stravo.site/local/manifest.json"
+const val MAGNETAR = "https://7e2a912be9c9-magnetar.baby-beamup.club/manifest.json"
+const val TORRENTCLAW = "https://torrentclaw.com/api/stremio/manifest.json"
+const val NOTORRENT = "https://addon.notorrent2.workers.dev/manifest.json"
+const val CNCVERSE = "https://cncverse.dpdns.org/u/p_0w1h8kl2m1r1eu/manifest.json"
+
+// Os padrões atuais: só fontes que respondem e ajudam de verdade na busca,
+// nos catálogos ou na reprodução. Add-ons de torrent sem debrid e os que
+// respondiam vazio/erro saíram da lista padrão (seguem instaláveis pelo catálogo).
 private val DEFAULT_ADDONS = listOf(
     CINEMETA,
     OPENSUBTITLES,
     FENIXFLIX,
-    TORRENTIO,
-    COMET,
-    MEDIAFUSION,
-    AIOMETADATA,
-    TMDB,
-    TRAKT_TV,
     STREAMING_CATALOGS,
-    BRAZUCA,
+    STRAVO,
+    MAGNETAR,
+    TORRENTCLAW,
+    NOTORRENT,
+    CNCVERSE,
 )
 
 data class CatalogRef(val addon: Addon, val catalog: CatalogDef)
@@ -85,6 +95,20 @@ class Repository(private val context: Context) {
             val kept = urls.filter { it !in dead }
             if (kept.size != urls.size) save(kept)
             prefs.edit().putBoolean("stream_defaults_109", true).apply()
+        }
+        // Lista padrão revisada: troca os add-ons que só mandavam torrent/aviso ou
+        // estavam fora do ar por fontes que respondem com catálogos e MP4 diretos
+        // (Stravo/MovieBox, Magnetar, TorrentClaw, NoTorrent e CNCVerse). Roda uma
+        // vez; quem quiser reinstalar algum dos antigos pode usar o catálogo.
+        if (!prefs.getBoolean("stream_defaults_114", false)) {
+            val retired = setOf(
+                TORRENTIO, COMET, MEDIAFUSION, AIOMETADATA, TMDB, TRAKT_TV, BRAZUCA,
+            )
+            val urls = installedUrls()
+            val kept = urls.filter { it !in retired }
+            val missing = DEFAULT_ADDONS.filter { it !in kept }
+            if (missing.isNotEmpty() || kept.size != urls.size) save(kept + missing)
+            prefs.edit().putBoolean("stream_defaults_114", true).apply()
         }
     }
 
@@ -264,8 +288,12 @@ class Repository(private val context: Context) {
     fun homeCatalogs(addons: List<Addon>): List<CatalogRef> =
         addons.filter { !it.builtin }.flatMap { a ->
             // Até três fileiras por add-on: mais títulos para explorar no Início
-            // sem que um único add-on ocupe todas as fileiras.
-            a.catalogs.filter { it.requiredExtras.isEmpty() }.take(3).map { CatalogRef(a, it) }
+            // sem que um único add-on ocupe todas as fileiras. A tela inicial é de
+            // filmes e séries; catálogos de canais (IPTV) continuam disponíveis na
+            // busca e na área de canais, sem ocupar as fileiras daqui.
+            a.catalogs.filter {
+                it.requiredExtras.isEmpty() && (it.type == "movie" || it.type == "series")
+            }.take(3).map { CatalogRef(a, it) }
         }.take(26)
 
     suspend fun fetchCatalog(ref: CatalogRef, search: String? = null, skip: Int = 0): List<Meta> {
@@ -338,8 +366,10 @@ class Repository(private val context: Context) {
         }
     }
 
-    fun rowTitle(ref: CatalogRef): String =
-        if (ref.addon.builtin) ref.catalog.name else "${ref.catalog.name} · ${typeLabel(ref.catalog.type)}"
+    fun rowTitle(ref: CatalogRef): String {
+        val name = catalogNamePt(ref.catalog.name)
+        return if (ref.addon.builtin) name else "$name · ${typeLabel(ref.catalog.type)}"
+    }
 
     // A busca tem fila própria: não espera a tela inicial terminar de carregar os catálogos.
     private val searchGate = Semaphore(16)

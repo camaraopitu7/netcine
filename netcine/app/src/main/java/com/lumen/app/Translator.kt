@@ -52,6 +52,26 @@ object Translator {
         "mermaid", "beauty", "beast", "aladdin", "mulan", "hercules", "tarzan", "jungle", "book",
         "wreck", "nightmare", "before", "christmas", "corpse", "bride", "princess", "frog", "turning",
         "dinosaur", "onward", "elemental", "wish", "flow", "hunters",
+        // Palavras comuns de sinopses longas (mantêm a detecção de inglês confiável em textos grandes).
+        "about", "after", "all", "also", "any", "be", "because", "been", "before", "can", "could", "did",
+        "do", "does", "each", "even", "every", "find", "get", "go", "had", "has", "have", "her", "here",
+        "him", "how", "if", "just", "like", "made", "make", "many", "may", "more", "most", "not", "now",
+        "other", "our", "over", "own", "said", "same", "see", "she", "should", "so", "some", "such",
+        "take", "than", "their", "them", "then", "there", "these", "those", "through", "time", "too",
+        "two", "very", "want", "way", "well", "were", "what", "when", "where", "which", "who", "would",
+        "year", "years", "people", "young", "old", "new", "own", "only", "back", "still", "against",
+        "between", "during", "without", "around", "another", "being", "both", "down", "off", "again",
+        "further", "once", "under", "until", "while", "because", "against", "family", "father", "mother",
+        "daughter", "son", "brother", "sister", "wife", "husband", "friend", "friends", "team", "group",
+        "police", "school", "town", "city", "country", "government", "company", "help", "save", "stop",
+        "discover", "discovered", "finds", "found", "tries", "try", "keep", "keeps", "turn", "turns",
+        "become", "becomes", "leave", "leaves", "come", "comes", "goes", "going", "gets", "got", "knows",
+        "think", "thinks", "seems", "feels", "realizes", "decides", "begins", "starts", "start", "ends",
+        "must", "can", "cannot", "will", "won't", "don't", "doesn't", "didn't", "isn't", "aren't", "wasn't",
+        "were", "we", "us", "use", "used", "using", "work", "works", "working", "live", "lives", "living",
+        "years", "days", "night", "days", "days", "until", "upon", "near", "far", "away", "together",
+        "alone", "again", "never", "always", "everything", "something", "anything", "nothing", "everyone",
+        "someone", "anyone", "noone", "nothing",
     )
 
     private val ptStrong = setOf(
@@ -87,7 +107,8 @@ object Translator {
         if (words.isEmpty()) return false
         var hits = 0
         for (w in words) if (w in englishWords) hits++
-        if (words.size >= 3) return hits.toDouble() / words.size >= 0.18
+        val ratio = hits.toDouble() / words.size
+        if (words.size >= 3) return hits >= 2 && ratio >= 0.12
         if (words.size == 2) return hits >= 1
         // Uma palavra só: só arrisca com títulos claramente em inglês, nunca nomes próprios curtos.
         if (words[0] in setOf("up", "it", "flow")) return false
@@ -105,12 +126,23 @@ object Translator {
     suspend fun translate(text: String): String? {
         Titles.curatedTitle(text)?.let { return it }
         cached(text)?.let { return it }
+        val clean = text.replace(Regex("\\s+"), " ").trim()
+        if (clean.isEmpty()) return null
         val k = key(text)
         val now = System.currentTimeMillis()
         failedAt[k]?.let { if (now - it < 60_000L) return null }
-        val src = text.take(900)
-        val out = google(src) ?: myMemory(src.take(450))
-        if (out.isNullOrBlank()) {
+        // Textos longos (sinopses completas) vão em blocos: assim nenhum pedaço é
+        // cortado pelo limite do serviço e o resultado final cobre o texto inteiro.
+        val parts = ArrayList<String>()
+        for (piece in chunks(clean, GOOGLE_CHUNK)) {
+            val translated = translateChunk(piece)
+            if (translated.isNullOrBlank()) {
+                failedAt[k] = now
+                return null
+            }
+            parts += translated.trim()
+        }
+        val out = parts.joinToString(" ").replace(Regex("\\s+"), " ").trim().ifEmpty { null } ?: run {
             failedAt[k] = now
             return null
         }
@@ -119,8 +151,51 @@ object Translator {
         return out
     }
 
+    private const val GOOGLE_CHUNK = 800
+    private const val MYMEMORY_CHUNK = 400
+
+    private suspend fun translateChunk(text: String): String? {
+        google(text)?.let { return it }
+        if (text.length <= MYMEMORY_CHUNK) return myMemory(text)
+        val parts = ArrayList<String>()
+        for (piece in chunks(text, MYMEMORY_CHUNK)) {
+            val t = myMemory(piece) ?: return null
+            parts += t.trim()
+        }
+        return parts.joinToString(" ")
+    }
+
+    /** Divide em blocos de até [maxChars], preferindo fim de frase e depois espaço. */
+    private fun chunks(text: String, maxChars: Int): List<String> {
+        if (text.length <= maxChars) return listOf(text)
+        val out = ArrayList<String>()
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            var end = minOf(i + maxChars, n)
+            if (end < n) {
+                val window = text.substring(i, end)
+                val stop = maxOf(window.lastIndexOf(". "), window.lastIndexOf("! "), window.lastIndexOf("? "))
+                val comma = window.lastIndexOf(", ")
+                val space = window.lastIndexOf(' ')
+                val cut = when {
+                    stop >= maxChars / 2 -> stop + 1
+                    space >= maxChars / 2 -> space
+                    comma >= maxChars / 2 -> comma + 1
+                    else -> maxChars
+                }
+                end = i + cut
+            }
+            val piece = text.substring(i, end).trim()
+            if (piece.isNotEmpty()) out += piece
+            i = end
+            while (i < n && text[i].isWhitespace()) i++
+        }
+        return out
+    }
+
     private suspend fun google(text: String): String? = try {
-        withTimeoutOrNull(6_000) {
+        withTimeoutOrNull(8_000) {
             val q = Uri.encode(text)
             val body = Http.get(
                 "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=pt-BR&q=$q",

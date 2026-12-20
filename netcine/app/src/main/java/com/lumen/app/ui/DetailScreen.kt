@@ -307,11 +307,10 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                         }
                     }
 
-                    val shortDesc = Synopsis.short(m.description, 210)
+                    val shortDesc = Synopsis.short(m.description)
                     val synopsis = vm.pt(shortDesc) ?: if (shortDesc.isNullOrBlank()) Synopsis.fallbackTitle(m) else ""
                     if (synopsis.isNotBlank()) Text(
                         synopsis, color = Color(0xFFD4D4D8), fontSize = 13.5.sp, lineHeight = 19.sp,
-                        maxLines = 4, overflow = TextOverflow.Ellipsis,
                     )
                     if (m.cast.isNotEmpty()) {
                         Text("Elenco: " + m.cast.take(6).joinToString(", "), color = Muted, fontSize = 12.5.sp, lineHeight = 18.sp)
@@ -735,11 +734,10 @@ private fun EpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
             }
             Box(Modifier.bounceClick { vm.download(m, v) }.padding(12.dp)) { LIcon("download", Color.White, 24.dp, stroke = 1.8f) }
         }
-        val shortOv = Synopsis.short(v.overview, 156)
+        val shortOv = Synopsis.short(v.overview)
         val overview = vm.pt(shortOv) ?: if (shortOv.isNullOrBlank()) Synopsis.fallbackEpisode(m, v.season, v.episode) else ""
         if (overview.isNotBlank()) Text(
             overview, color = Color(0xFFB5B5BC), fontSize = 12.5.sp, lineHeight = 18.sp,
-            maxLines = 4, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = 16.dp, end = 64.dp, top = 6.dp, bottom = 10.dp),
         )
     }

@@ -189,20 +189,137 @@ fun typeLabelSingular(type: String): String = when (type) {
     else -> type.replaceFirstChar { it.uppercase() }
 }
 
-/** Gêneros que os add-ons costumam entregar em inglês, em português do Brasil. */
+/** Gêneros e categorias que os add-ons costumam entregar em inglês, em português do Brasil. */
 private val GENRES_PT = mapOf(
     "action" to "Ação", "adventure" to "Aventura", "animation" to "Animação", "comedy" to "Comédia",
     "crime" to "Crime", "documentary" to "Documentário", "drama" to "Drama", "family" to "Família",
     "fantasy" to "Fantasia", "history" to "História", "horror" to "Terror", "music" to "Música",
     "musical" to "Musical", "mystery" to "Mistério", "romance" to "Romance", "sci-fi" to "Ficção científica",
-    "science fiction" to "Ficção científica", "thriller" to "Suspense", "war" to "Guerra", "western" to "Faroeste",
-    "biography" to "Biografia", "sport" to "Esporte", "sports" to "Esporte", "reality-tv" to "Reality",
-    "reality" to "Reality", "talk-show" to "Talk show", "news" to "Notícias", "film-noir" to "Film noir",
-    "short" to "Curta", "game-show" to "Game show", "adult" to "Adulto", "tv movie" to "Filme para TV",
-    "kids" to "Infantil", "soap" to "Novela", "politics" to "Política",
+    "science fiction" to "Ficção científica", "science-fiction" to "Ficção científica", "thriller" to "Suspense",
+    "war" to "Guerra", "western" to "Faroeste", "biography" to "Biografia", "sport" to "Esporte",
+    "sports" to "Esporte", "reality-tv" to "Reality show", "reality tv" to "Reality show", "reality" to "Reality show",
+    "talk-show" to "Talk show", "talk show" to "Talk show", "news" to "Notícias", "film-noir" to "Noir",
+    "film noir" to "Noir", "short" to "Curta", "game-show" to "Programa de jogos", "game show" to "Programa de jogos",
+    "adult" to "Adulto", "tv movie" to "Filme para TV", "tv-movie" to "Filme para TV", "kids" to "Infantil",
+    "soap" to "Novela", "politics" to "Política", "anime" to "Anime", "animation & anime" to "Animação e Anime",
+    "supernatural" to "Sobrenatural", "foreign" to "Estrangeiro", "independent" to "Independente",
+    "mini-series" to "Minissérie", "miniseries" to "Minissérie", "action & adventure" to "Ação e Aventura",
+    "sci-fi & fantasy" to "Ficção científica e Fantasia", "war & politics" to "Guerra e Política",
+    "kids & family" to "Infantil e Família", "music & musical" to "Música e Musical", "mystery & thriller" to "Mistério e Suspense",
+    "concert film" to "Show", "stand-up" to "Stand-up", "podcast" to "Podcast", "special" to "Especial",
+    "anime series" to "Série de anime", "anime movie" to "Filme de anime", "dorama" to "Dorama", "novela" to "Novela",
 )
 
-fun genrePt(g: String): String = GENRES_PT[g.trim().lowercase()] ?: g
+fun genrePt(g: String): String {
+    val raw = g.trim()
+    if (raw.isEmpty()) return raw
+    val low = raw.lowercase(java.util.Locale.ROOT)
+    GENRES_PT[low]?.let { return it }
+    GENRES_PT[low.replace('-', ' ')]?.let { return it }
+    GENRES_PT[low.replace(' ', '-')]?.let { return it }
+    val parts = raw.split(Regex("\\s*(?:&|,|/|\\band\\b|\\be\\b)\\s*", RegexOption.IGNORE_CASE))
+        .map { it.trim() }.filter { it.isNotEmpty() }
+    if (parts.size > 1) {
+        var changed = false
+        val out = parts.map { p ->
+            val k = p.lowercase(java.util.Locale.ROOT)
+            val tr = GENRES_PT[k] ?: GENRES_PT[k.replace('-', ' ')] ?: GENRES_PT[k.replace(' ', '-')]
+            if (tr != null) changed = true
+            tr ?: p
+        }.distinct()
+        if (changed) return if (out.size <= 2) out.joinToString(" e ")
+        else out.dropLast(1).joinToString(", ") + " e " + out.last()
+    }
+    return raw
+}
+
+private val CATALOG_NAMES_PT = mapOf(
+    "popular" to "Populares", "new" to "Novidades", "featured" to "Destaques",
+    "last videos" to "Últimos episódios", "calendar videos" to "Calendário de episódios",
+    "top" to "Mais populares", "trending" to "Em alta", "year" to "Por ano", "language" to "Por idioma",
+    "in theaters" to "Em cartaz", "now playing" to "Em cartaz", "airing today" to "Exibidas hoje",
+    "top rated" to "Mais bem avaliados", "most trending" to "Em alta", "new releases" to "Lançamentos",
+    "high demand" to "Mais procuradas", "christmas selections" to "Seleção de Natal",
+    "most trending" to "Em alta",
+    "imdb top 250 hotlist" to "Top 250 do IMDb",
+    "all time box office hotlist" to "Bilheterias de todos os tempos",
+    "2026 box office hotlist" to "Bilheterias de 2026",
+    "new releases 2026" to "Lançamentos de 2026",
+    "hot returnings 2026" to "Grandes retornos de 2026",
+    "high demand series" to "Séries mais procuradas",
+    "high demand movie" to "Filmes mais procurados",
+    "christmas selections 2026" to "Seleção de Natal 2026",
+    "adult animation" to "Animação adulta", "epic fantasy" to "Fantasia épica", "comedy" to "Comédia",
+    "teen romance" to "Romance adolescente", "superhero series" to "Séries de super-heróis",
+    "bl story" to "Histórias BL", "action & thriller" to "Ação e Suspense", "gangster" to "Gângster",
+    "teen fantasy" to "Fantasia adolescente", "popular movie" to "Filmes populares",
+    "popular movies" to "Filmes populares", "popular series" to "Séries populares",
+    "korean drama" to "Dorama coreano", "chinese drama" to "Dorama chinês", "anime" to "Anime",
+    "action movie" to "Filmes de ação", "action movies" to "Filmes de ação",
+    "horror movies" to "Filmes de terror", "romantic movie" to "Filmes de romance",
+    "hot short drama" to "Doramas curtos em alta", "hot black shows" to "Séries afro em alta",
+    "samurai hotlist" to "Destaques de samurai", "star wars hotlist" to "Destaques de Star Wars",
+    "marvel hotlist" to "Destaques da Marvel", "dc hotlist" to "Destaques da DC",
+    "movies filter" to "Filtrar filmes", "anime filter" to "Filtrar animes",
+    "series filter" to "Filtrar séries",
+    "christmas is here" to "É Natal", "trending movies" to "Filmes em alta",
+    "trending series" to "Séries em alta", "airing today" to "Exibidas hoje",
+    "critically acclaimed movies" to "Filmes aclamados pela crítica",
+    "critically acclaimed series" to "Séries aclamadas pela crítica",
+    "new and upcoming movies" to "Novos filmes e em breve",
+    "new and returning series" to "Séries novas e que retornam",
+    "movies by year" to "Filmes por ano", "series by year" to "Séries por ano",
+    "movies by language" to "Filmes por idioma", "series by language" to "Séries por idioma",
+    "netflix movies" to "Filmes da Netflix", "netflix series" to "Séries da Netflix",
+    "disney+ movies" to "Filmes do Disney+", "disney+ series" to "Séries do Disney+",
+    "prime video movies" to "Filmes do Prime Video", "prime video series" to "Séries do Prime Video",
+    "international cinema" to "Cinema internacional", "international series" to "Séries internacionais",
+    "independent & festival picks" to "Independentes e festivais", "limited series" to "Minisséries",
+    "documentaries" to "Documentários", "documentary series" to "Séries documentais",
+    "family movies" to "Filmes de família", "family series" to "Séries de família",
+    "torrentclaw · trending now" to "TorrentClaw · Em alta",
+    "torrentclaw · popular" to "TorrentClaw · Populares",
+    "torrentclaw · top streaming" to "TorrentClaw · Mais assistidos",
+    "torrentclaw · recent" to "TorrentClaw · Recentes",
+    "torrentclaw · truespec verified" to "TorrentClaw · Verificados",
+    "torrentclaw · anime" to "TorrentClaw · Anime",
+    "torrentclaw · collections" to "TorrentClaw · Coleções",
+    "torrentclaw · search" to "TorrentClaw · Busca",
+    "películas populares" to "Filmes populares",
+    "peliculas populares" to "Filmes populares",
+    "películas recientes" to "Filmes recentes",
+    "peliculas recientes" to "Filmes recentes",
+    "películas destacadas" to "Filmes em destaque",
+    "peliculas destacadas" to "Filmes em destaque",
+    "series populares" to "Séries populares",
+    "series recientes" to "Séries recentes",
+    "series destacadas" to "Séries em destaque",
+)
+
+private val CATALOG_WORDS_PT = listOf(
+    "Most Trending" to "Em alta", "Trending" to "Em alta",
+    "Movies" to "Filmes", "Movie" to "Filme", "Series" to "Séries", "Serie" to "Série",
+    "Popular" to "Populares", "populares" to "populares", "Peliculas" to "Filmes", "Películas" to "Filmes",
+    "recientes" to "recentes", "destacadas" to "destaques", "Hotlist" to "Destaques",
+    "Now Playing" to "Em cartaz", "Airing Today" to "Exibidas hoje", "Top Rated" to "Mais bem avaliados",
+    "New Releases" to "Lançamentos", "High Demand" to "Mais procuradas",
+    "Christmas Selections" to "Seleção de Natal", "Christmas Movies" to "Filmes de Natal",
+    "Last videos" to "Últimos episódios",
+    "Calendar videos" to "Calendário de episódios", "Top" to "Top", "New" to "Novidades",
+    "Featured" to "Destaques", "GLOBAL" to "GLOBAL", "LOCAL" to "LOCAL",
+)
+
+/** Nome legível de um catálogo de add-on em pt-BR (ex.: "Popular Series" -> "Séries Populares"). */
+fun catalogNamePt(name: String): String {
+    val raw = name.trim()
+    if (raw.isEmpty()) return raw
+    CATALOG_NAMES_PT[raw.lowercase(java.util.Locale.ROOT)]?.let { return it }
+    var out = raw
+    for ((en, pt) in CATALOG_WORDS_PT) {
+        out = Regex("(?i)(?<![A-Za-zÀ-ÿ])" + Regex.escape(en) + "(?![A-Za-zÀ-ÿ])").replace(out, pt)
+    }
+    return out
+}
 
 /** "53 min" / "53" / "1h 5min" / "1 h 5 min" -> "53m" / "1h 5m". */
 fun runtimeShort(r: String?): String? {

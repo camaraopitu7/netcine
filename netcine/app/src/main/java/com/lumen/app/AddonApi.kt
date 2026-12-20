@@ -522,6 +522,27 @@ object AddonApi {
 
     private fun isDirectVideo(url: String): Boolean = VIDEO_EXT.containsMatchIn(url)
 
+    // Links de apoio, pagamento, login e páginas externas que vários add-ons
+    // misturam às fontes. Não são vídeo: tentar tocá-los primeiro só atrasava o
+    // "Assistir" e fazia o player cair em failover à toa.
+    private val JUNK_URL_PARTS = listOf(
+        "paypal.com", "payments.", "stripe.com", "ko-fi.com", "patreon.com", "buymeacoffee.com",
+        "discord.gg", "discord.com/invite", "t.me/", "wa.me/", "github.com/sponsors",
+        "/donation", "/donate", "/upgrade", "/watch/", "/packages/", "/notice/", "/token-required", ".html",
+    )
+    private val JUNK_STREAM_TEXT = listOf(
+        "support", "donat", "discord", "telegram", "paypal", "go premium", "premium", "upgrade",
+        "token-required", "token required", "join the", "follow stravo", "🔒", "💎",
+        "assine", "assinatura", "seja membro", "apoie", "pix",
+    )
+
+    private fun isJunkStream(url: String, s: JSONObject): Boolean {
+        val lowUrl = url.lowercase()
+        if (JUNK_URL_PARTS.any { it in lowUrl }) return true
+        val text = ((s.str("name") ?: "") + " " + (s.str("title") ?: "")).lowercase()
+        return JUNK_STREAM_TEXT.any { it in text }
+    }
+
     /** Devolve só streams com link direto, já no formato que o núcleo em Rust espera. */
     suspend fun streams(a: Addon, type: String, id: String): RawStreams = withContext(Dispatchers.Default) {
         val o = JSONObject(Http.get(endpoint(a, "stream/$type/${pathId(id)}"), retries = 1))
@@ -544,6 +565,10 @@ object AddonApi {
             }
             if (url == null) {
                 if (s.str("infoHash") != null) torrents++ else others++
+                continue
+            }
+            if (isJunkStream(url, s)) {
+                others++
                 continue
             }
             val hints = s.optJSONObject("behaviorHints")
@@ -570,7 +595,10 @@ object AddonApi {
             // Alguns add-ons servem HLS em caminhos sem ".m3u8" (o FenixFlix usa
             // ".../m"). O player precisa saber para escolher o leitor de HLS.
             val cleanPath = url.substringBefore('?').substringBefore('#').trimEnd('/')
-            val hls = cleanPath.endsWith("/m", true) || cleanPath.endsWith(".m3u8", true)
+            val streamText = ((s.str("name") ?: "") + " " + (s.str("title") ?: "")).lowercase()
+            val hls = cleanPath.endsWith("/m", true) || cleanPath.endsWith(".m3u8", true) ||
+                cleanPath.endsWith("/mast", true) || cleanPath.contains("/hls", true) ||
+                streamText.contains("hls")
 
             out += JSONObject()
                 .put("addon", a.name)

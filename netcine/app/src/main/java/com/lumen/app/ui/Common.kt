@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -103,6 +104,8 @@ fun Cover(
     url: String?, name: String, modifier: Modifier = Modifier,
     fallbackUrl: String? = null, fit: Boolean = false, plainDark: Boolean = false,
     id: String? = null, kind: String = "poster",
+    onLoaded: (() -> Unit)? = null,
+    placeholder: (@Composable () -> Unit)? = null,
 ) {
     // Várias fontes oficiais em sequência: se uma falhar, tenta a próxima antes do aviso.
     val chain = remember(url, fallbackUrl, id, kind) { Artwork.chain(url, fallbackUrl, id, kind) }
@@ -120,6 +123,7 @@ fun Cover(
         }
     }
     val showPlaceholder = target == null
+    if (showPlaceholder) LaunchedEffect(Unit) { onLoaded?.invoke() }
     // O degradê de fundo é montado uma vez por título (antes era refeito a cada recomposição).
     val bg = remember(name, fit, plainDark) {
         when {
@@ -133,7 +137,9 @@ fun Cover(
         contentAlignment = Alignment.Center,
     ) {
         if (showPlaceholder) {
-            if (fit) {
+            if (placeholder != null) {
+                placeholder()
+            } else if (fit && plainDark) {
                 ChannelPlaceholder(name)
             } else {
                 Column(
@@ -169,6 +175,7 @@ fun Cover(
                 contentDescription = name,
                 contentScale = if (fit) ContentScale.Fit else ContentScale.Crop,
                 alignment = Alignment.Center,
+                onSuccess = { onLoaded?.invoke() },
                 onError = { idx += 1 },
                 modifier = (if (fit) {
                     // Canal: símbolo da emissora maior (margem mínima + leve ampliação).

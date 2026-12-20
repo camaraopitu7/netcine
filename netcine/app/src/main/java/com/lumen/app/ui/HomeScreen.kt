@@ -55,6 +55,7 @@ import com.lumen.app.BuildConfig
 import com.lumen.app.Meta
 import com.lumen.app.Recs
 import com.lumen.app.WatchEntry
+import com.lumen.app.genrePt
 import com.lumen.app.toMeta
 
 @Composable
@@ -308,7 +309,7 @@ private fun HeroCard(m: Meta, vm: AppViewModel) {
             )
             if (m.genres.isNotEmpty()) {
                 Text(
-                    m.genres.take(3).joinToString(" • "), color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp,
+                    m.genres.take(3).joinToString(" • ") { genrePt(it) }, color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
@@ -352,30 +353,24 @@ private fun HeroCardTv(m: Meta, vm: AppViewModel, resume: Boolean, inList: Boole
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Como na TV dos grandes streamings: o logotipo do título em vez do texto.
-            var logoOk by remember(m.id) { mutableStateOf(!m.logo.isNullOrBlank()) }
-            if (logoOk) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(Artwork.logo(m.logo)).crossfade(400).build(),
-                    contentDescription = m.name,
-                    contentScale = ContentScale.Fit,
-                    onError = { logoOk = false },
-                    modifier = Modifier.width(440.dp).height(92.dp),
-                )
-            } else {
-                Text(
-                    vm.title(m.name),
-                    color = Color.White,
-                    fontSize = 40.sp,
-                    lineHeight = 44.sp,
-                    fontWeight = FontWeight.Black,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Cover(
+                m.logo, m.name, Modifier.width(440.dp).height(92.dp),
+                id = m.id, kind = "logo", fit = true,
+                placeholder = {
+                    Text(
+                        vm.title(m.name),
+                        color = Color.White,
+                        fontSize = 40.sp,
+                        lineHeight = 44.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+            )
             if (m.genres.isNotEmpty()) {
                 Text(
-                    m.genres.take(3).joinToString(" • "),
+                    m.genres.take(3).joinToString(" • ") { genrePt(it) },
                     color = Color.White.copy(alpha = 0.9f), fontSize = 17.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )

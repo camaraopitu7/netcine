@@ -148,11 +148,26 @@ class Downloads(private val context: Context) {
         else main.post { state.remove(key) }
     }
 
-    /** Inicia o download e devolve true se foi aceito. */
-    fun start(key: String, m: Meta, video: Video?, s: StreamItem): Boolean {
+    /** Fonte que pode virar um arquivo de vídeo único (fora fluxos HLS e links inválidos). */
+    private fun usableSource(s: StreamItem): Boolean {
         val url = s.url.trim()
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return false
-        if (url.substringBefore('?').endsWith(".m3u8", true)) return false // fluxo HLS não vira um arquivo só
+        if (s.hls) return false
+        val path = url.substringBefore('?').substringBefore('#').trimEnd('/')
+        return !(path.endsWith(".m3u8", true) || path.endsWith("/m", true))
+    }
+
+    /** Inicia o download e devolve true se foi aceito. */
+    fun start(key: String, m: Meta, video: Video?, s: StreamItem): Boolean =
+        start(key, m, video, listOf(s))
+
+    /**
+     * Inicia o download tentando as fontes em ordem: se a primeira expirar, vier
+     * como página HTML ou não entregar vídeo de verdade, passa para a próxima.
+     */
+    fun start(key: String, m: Meta, video: Video?, sources: List<StreamItem>): Boolean {
+        val list = sources.filter { usableSource(it) }
+        if (list.isEmpty()) return false
         val prev = store[key]
         if (prev?.status == "downloading" || prev?.status == "done") return true
         val now = System.currentTimeMillis()
@@ -175,76 +190,49 @@ class Downloads(private val context: Context) {
             updatedAt = now,
         )
         update(item, save = true)
-        jobs[key]?.cancel()
-        jobs[key] = scope.launch {
-            runDownload(item, url, s.headers)
+        val previous = jobs[key]
+        val job = scope.launch {
+            runDownload(item, list)
         }
+        jobs[key] = job
+        previous?.cancel()
+        // Só remove a própria entrada: um trabalho antigo cancelado não pode
+        // apagar das jobs o download novo que acabou de começar.
+        job.invokeOnCompletion { if (jobs[key] === job) jobs.remove(key) }
         return true
     }
 
-    private suspend fun runDownload(item: DlItem, url: String, headers: Map<String, String>) {
-        val dest = File(dir, item.file ?: return)
-        val part = File(dir, (item.file ?: return) + ".part")
+    private suspend fun runDownload(item: DlItem, sources: List<StreamItem>) {
+        val name = item.file ?: return
+        // Arquivo temporário próprio de cada tentativa: um download antigo
+        // cancelado não apaga o .part do novo que começou logo depois.
+        val part = File(dir, "$name.${System.nanoTime()}.part")
         val started = System.currentTimeMillis()
-        var lastPercent = Int.MIN_VALUE
-        var lastState = 0L
-        var lastSave = 0L
         try {
             if (settings.wifiOnlyDownload && !isOnWifi(context)) {
                 throw IOException("Conecte-se ao Wi-Fi para baixar.")
             }
-            val rb = Request.Builder().url(url)
-            headers.forEach { (k, v) ->
-                val lower = k.lowercase()
-                if (lower !in setOf("host", "connection", "content-length", "range", "accept-encoding")) {
-                    runCatching { rb.header(k, v) }
+            var lastError: Exception? = null
+            for (src in sources) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    downloadFrom(item, src, part, started)
+                    lastError = null
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    runCatching { part.delete() }
+                    lastError = e
                 }
             }
-            if (headers.keys.none { it.equals("User-Agent", true) }) rb.header("User-Agent", Http.PLAYER_UA)
-            if (headers.keys.none { it.equals("Accept-Language", true) }) rb.header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
-            val req = rb.build()
-            val call = Http.mediaClient.newCall(req)
-            try {
-                call.execute().use { resp ->
-                    if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-                    val body = resp.body ?: throw IOException("Resposta vazia")
-                    val total = body.contentLength()
-                    dir.mkdirs()
-                    part.delete()
-                    var done = 0L
-                    body.byteStream().use { input ->
-                        part.outputStream().use { out ->
-                            val buf = ByteArray(64 * 1024)
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val n = input.read(buf)
-                                if (n < 0) break
-                                if (n == 0) continue
-                                out.write(buf, 0, n)
-                                done += n
-                                val pct = if (total > 0) ((done * 100) / total).toInt().coerceIn(0, 99) else -1
-                                val now = System.currentTimeMillis()
-                                if (pct != lastPercent || now - lastState > 500L) {
-                                    lastPercent = pct
-                                    lastState = now
-                                    val cur = store[item.key] ?: throw IOException("Download cancelado")
-                                    val saveNow = now - lastSave >= 5_000L
-                                    if (saveNow) lastSave = now
-                                    update(cur.copy(progress = pct, updatedAt = started), save = saveNow)
-                                }
-                            }
-                            out.flush()
-                        }
-                    }
-                    if (part.length() <= 0L) throw IOException("Arquivo vazio")
-                    if (dest.exists()) dest.delete()
-                    if (!part.renameTo(dest)) {
-                        part.copyTo(dest, overwrite = true)
-                        part.delete()
-                    }
-                }
-            } finally {
-                runCatching { call.cancel() }
+            if (lastError != null) throw lastError
+            if (!part.exists() || part.length() <= 0L) throw IOException("Arquivo vazio")
+            val dest = File(dir, name)
+            if (dest.exists()) dest.delete()
+            if (!part.renameTo(dest)) {
+                part.copyTo(dest, overwrite = true)
+                part.delete()
             }
             val cur = store[item.key] ?: return
             val done = cur.copy(
@@ -261,13 +249,91 @@ class Downloads(private val context: Context) {
             val cur = store[item.key] ?: return
             val msg = when {
                 e is IOException && (e.message ?: "").contains("Wi-Fi", true) -> "Conecte-se ao Wi-Fi para baixar."
+                e is IOException && (e.message ?: "").contains("HTML", true) -> "A fonte não entrega um arquivo de vídeo (link expirado ou página de aviso)."
+                e is IOException && (e.message ?: "").contains("ZIP", true) -> "Esta fonte entrega um pacote ZIP, não um vídeo único."
+                e is IOException && (e.message ?: "").contains("HLS", true) -> "Esta fonte usa transmissão HLS, que não vira um arquivo único."
                 e is IOException && (e.message ?: "").startsWith("HTTP") -> "A fonte recusou o download (${e.message})."
                 e is IOException && (e.message ?: "").contains("timeout", true) -> "A fonte demorou para responder."
                 else -> "Não consegui baixar desta fonte."
             }
             update(cur.copy(status = "failed", progress = 0, message = msg, updatedAt = System.currentTimeMillis()), save = true)
+        }
+    }
+
+    /** Baixa de uma fonte específica; só retorna normalmente se o arquivo for vídeo de verdade. */
+    private suspend fun downloadFrom(item: DlItem, s: StreamItem, part: File, started: Long) {
+        val url = s.url.trim()
+        val rb = Request.Builder().url(url)
+        s.headers.forEach { (k, v) ->
+            val lower = k.lowercase()
+            if (lower !in setOf("host", "connection", "content-length", "range", "accept-encoding")) {
+                runCatching { rb.header(k, v) }
+            }
+        }
+        if (s.headers.keys.none { it.equals("User-Agent", true) }) rb.header("User-Agent", Http.PLAYER_UA)
+        if (s.headers.keys.none { it.equals("Accept-Language", true) }) rb.header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
+        val call = Http.mediaClient.newCall(rb.build())
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+                val body = resp.body ?: throw IOException("Resposta vazia")
+                // Vários links de episódio expiram e passam a devolver uma página
+                // HTML/JSON no lugar do vídeo; isso não pode virar um .mp4 quebrado.
+                val ctype = (resp.header("Content-Type") ?: "").substringBefore(';').trim().lowercase()
+                if (ctype.startsWith("text/") || ctype.contains("html") || ctype.contains("json") ||
+                    ctype.contains("xml") || ctype.contains("zip") || ctype.startsWith("image/") ||
+                    ctype.startsWith("audio/") || ctype.contains("pdf")
+                ) {
+                    throw IOException(if (ctype.contains("zip")) "ZIP" else "HTML")
+                }
+                val finalPath = resp.request.url.toString().substringBefore('?').trimEnd('/')
+                if (finalPath.endsWith(".m3u8", true)) throw IOException("HLS")
+                val total = body.contentLength()
+                dir.mkdirs()
+                part.delete()
+                var done = 0L
+                var lastPercent = Int.MIN_VALUE
+                var lastState = 0L
+                var lastSave = 0L
+                body.byteStream().use { input ->
+                    part.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        var first = true
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (n == 0) continue
+                            if (first) {
+                                first = false
+                                val head = String(buf, 0, minOf(n, 32), Charsets.ISO_8859_1)
+                                    .trimStart('\uFEFF', ' ', '\n', '\r', '\t').lowercase()
+                                if (head.startsWith("#extm3u")) throw IOException("HLS")
+                                if (head.startsWith("<!doctype") || head.startsWith("<html") ||
+                                    head.startsWith("<?xml") || head.startsWith("<head") || head.startsWith("<body")
+                                ) throw IOException("HTML")
+                                if (head.startsWith("pk\u0003\u0004")) throw IOException("ZIP")
+                            }
+                            out.write(buf, 0, n)
+                            done += n
+                            val pct = if (total > 0) ((done * 100) / total).toInt().coerceIn(0, 99) else -1
+                            val now = System.currentTimeMillis()
+                            if (pct != lastPercent || now - lastState > 500L) {
+                                lastPercent = pct
+                                lastState = now
+                                val cur = store[item.key] ?: throw IOException("Download cancelado")
+                                val saveNow = now - lastSave >= 5_000L
+                                if (saveNow) lastSave = now
+                                update(cur.copy(progress = pct, updatedAt = started), save = saveNow)
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+                if (done <= 0L) throw IOException("Arquivo vazio")
+            }
         } finally {
-            jobs.remove(item.key)
+            runCatching { call.cancel() }
         }
     }
 

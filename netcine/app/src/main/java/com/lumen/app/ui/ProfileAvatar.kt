@@ -7,7 +7,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -122,8 +125,9 @@ fun ProfileAvatar(
     val ver = ProfilePrefs.version // lê para redesenhar quando o avatar muda
     val spec = remember(name, ver) { ProfilePrefs.avatar(name) }
     val photo = remember(name, ver, spec) { if (spec == "photo") ProfilePrefs.photoFile(name) else null }
+    var photoFailed by remember(name, ver, spec, photo?.path) { mutableStateOf(false) }
     val shape = RoundedCornerShape(size * corner)
-    if (photo != null) {
+    if (photo != null && !photoFailed) {
         AsyncImage(
             model = ImageRequest.Builder(LocalContext.current)
                 .data(photo)
@@ -131,6 +135,7 @@ fun ProfileAvatar(
                 .build(),
             contentDescription = name,
             contentScale = ContentScale.Crop,
+            onError = { photoFailed = true },
             modifier = modifier.size(size).clip(shape),
         )
         return

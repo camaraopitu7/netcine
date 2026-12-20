@@ -244,7 +244,7 @@ fun ClipsScreen(vm: AppViewModel) {
                         fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
                     if (m.genres.isNotEmpty()) Text(m.genres.take(3).joinToString(" • ") { genrePt(it) }, color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
-                    vm.pt(m.description)?.let { Text(it, color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis) }
+                    vm.pt(Synopsis.short(m.description))?.let { Text(it, color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp) }
                     if (current && clip == null && !vm.trailerPending(m)) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Sem trailer disponível para este título.", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)

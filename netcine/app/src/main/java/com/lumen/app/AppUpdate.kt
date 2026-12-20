@@ -238,7 +238,8 @@ object AppUpdateChecker {
         return false
     }
 
-    fun updatesDir(ctx: Context): File = File(ctx.cacheDir, "updates").apply { mkdirs() }
+    /** APKs de atualização ficam em filesDir (não em cacheDir), para não sumirem ao limpar o cache. */
+    fun updatesDir(ctx: Context): File = File(ctx.filesDir, "updates").apply { mkdirs() }
 
     fun apkFile(ctx: Context, version: String): File {
         val dir = updatesDir(ctx)
@@ -260,21 +261,24 @@ object AppUpdateChecker {
 
     /** Remove APK/part de versões já instaladas (ou iguais à instalada) e downloads incompletos. */
     fun cleanupOldApks(ctx: Context) {
-        val dir = File(ctx.cacheDir, "updates")
-        val list = dir.listFiles() ?: return
-        for (f in list) {
-            val v = versionFromName(f.name)
-            val incomplete = f.name.endsWith(".part") || f.name.endsWith(".tmp")
-            if (incomplete || v == null || !isNewer(v, BuildConfig.VERSION_NAME)) {
-                runCatching { f.delete() }
+        for (dir in listOf(File(ctx.filesDir, "updates"), File(ctx.cacheDir, "updates"))) {
+            val list = dir.listFiles() ?: continue
+            for (f in list) {
+                val v = versionFromName(f.name)
+                val incomplete = f.name.endsWith(".part") || f.name.endsWith(".tmp")
+                if (incomplete || v == null || !isNewer(v, BuildConfig.VERSION_NAME)) {
+                    runCatching { f.delete() }
+                }
             }
         }
     }
 
-    /** Apaga todos os APKs guardados no cache (usado ao finalizar/cancelar a instalação). */
+    /** Apaga todos os APKs guardados para atualização (usado ao finalizar/cancelar a instalação). */
     fun clearUpdates(ctx: Context) {
-        val list = File(ctx.cacheDir, "updates").listFiles() ?: return
-        for (f in list) runCatching { f.delete() }
+        for (dir in listOf(File(ctx.filesDir, "updates"), File(ctx.cacheDir, "updates"))) {
+            val list = dir.listFiles() ?: continue
+            for (f in list) runCatching { f.delete() }
+        }
     }
 
     fun hasInstallPermission(ctx: Context): Boolean =

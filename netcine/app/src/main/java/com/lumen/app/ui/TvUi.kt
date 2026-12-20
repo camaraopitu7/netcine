@@ -424,23 +424,17 @@ private fun TvHero(m: Meta, vm: AppViewModel, focus: FocusRequester) {
                 if (m.type == "series") "SÉRIE" else "FILME",
                 color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, fontWeight = FontWeight.Bold,
             )
-            var logoOk by remember(m.id) { mutableStateOf(!m.logo.isNullOrBlank()) }
-            if (logoOk) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current).data(Artwork.logo(m.logo)).crossfade(300).build(),
-                    contentDescription = vm.title(m.name),
-                    contentScale = ContentScale.Fit,
-                    alignment = Alignment.CenterStart,
-                    onError = { logoOk = false },
-                    modifier = Modifier.width(300.dp).height(70.dp),
-                )
-            } else {
-                Text(vm.title(m.name), color = Color.White, fontSize = 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
+            Cover(
+                m.logo, vm.title(m.name), Modifier.width(300.dp).height(70.dp),
+                id = m.id, kind = "logo", fit = true,
+                placeholder = {
+                    Text(vm.title(m.name), color = Color.White, fontSize = 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                },
+            )
             Text(metaLine(m), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            val synopsis = vm.pt(Synopsis.short(m.description, 200))?.takeIf { it.isNotBlank() }
+            val synopsis = vm.pt(Synopsis.short(m.description))?.takeIf { it.isNotBlank() }
             if (synopsis != null) {
-                Text(synopsis, color = Color.White.copy(alpha = 0.92f), fontSize = 14.sp, lineHeight = 20.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(synopsis, color = Color.White.copy(alpha = 0.92f), fontSize = 14.sp, lineHeight = 20.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 TvButton(if (t.resume) "Continuar" else "Assistir", "play", true, focusRequester = focus) { vm.quickPlay(m) }
@@ -858,19 +852,13 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                         Modifier.align(Alignment.BottomStart).padding(start = TV_SIDE.dp, bottom = 22.dp).fillMaxWidth(0.6f),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        var logoOk by remember(m.id) { mutableStateOf(!m.logo.isNullOrBlank()) }
-                        if (logoOk) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current).data(Artwork.logo(m.logo)).crossfade(300).build(),
-                                contentDescription = vm.title(m.name),
-                                contentScale = ContentScale.Fit,
-                                alignment = Alignment.CenterStart,
-                                onError = { logoOk = false },
-                                modifier = Modifier.width(320.dp).height(84.dp),
-                            )
-                        } else {
-                            Text(vm.title(m.name), color = Color.White, fontSize = 36.sp, lineHeight = 40.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
+                        Cover(
+                            m.logo, vm.title(m.name), Modifier.width(320.dp).height(84.dp),
+                            id = m.id, kind = "logo", fit = true,
+                            placeholder = {
+                                Text(vm.title(m.name), color = Color.White, fontSize = 36.sp, lineHeight = 40.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            },
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             TvButton(if (t.resume) "Continuar" else "Assistir", "play", true, focusRequester = play) { playMain() }
                             TvCircleButton(if (inList) "check" else "plus") { vm.toggleList(m) }
@@ -900,9 +888,9 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                             }
                             if (!isSeries) runtimeShort(m.runtime)?.let { Text(it, color = Color.White, fontSize = 14.sp) }
                         }
-                        val tvDesc = Synopsis.short(m.description, 320)
+                        val tvDesc = Synopsis.short(m.description)
                         val synopsis = vm.pt(tvDesc) ?: if (tvDesc.isNullOrBlank()) Synopsis.fallbackTitle(m) else ""
-                        if (synopsis.isNotBlank()) Text(synopsis, color = Color.White, fontSize = 15.sp, lineHeight = 22.sp, maxLines = 5, overflow = TextOverflow.Ellipsis)
+                        if (synopsis.isNotBlank()) Text(synopsis, color = Color.White, fontSize = 15.sp, lineHeight = 22.sp)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (m.cast.isNotEmpty()) TvLabeled("Elenco", m.cast.take(4).joinToString(", ") + if (m.cast.size > 4) ", mais" else "")
@@ -1009,9 +997,9 @@ private fun TvEpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int, memory: Tv
                     )
                     runtimeShort(v.runtime)?.let { Text(it, color = Color.White, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp)) }
                 }
-                val tvOv = Synopsis.short(v.overview, 190)
+                val tvOv = Synopsis.short(v.overview)
                 val overview = vm.pt(tvOv) ?: if (tvOv.isNullOrBlank()) Synopsis.fallbackEpisode(m, v.season, v.episode) else ""
-                if (overview.isNotBlank()) Text(overview, color = TvSoft, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                if (overview.isNotBlank()) Text(overview, color = TvSoft, fontSize = 13.sp, lineHeight = 18.sp)
             }
         }
     }

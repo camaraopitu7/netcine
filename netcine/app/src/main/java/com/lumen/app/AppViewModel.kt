@@ -392,14 +392,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Traduz em segundo plano o nome, a sinopse e os primeiros episódios do título aberto. */
+    /** Traduz em segundo plano o nome, a sinopse completa e os primeiros episódios do título aberto. */
     private fun warmTranslations(m: Meta) {
         val texts = ArrayList<String>()
         m.name.takeIf { it.isNotBlank() }?.let { texts += it }
-        Synopsis.short(m.description, 210)?.let { texts += it }
-        sortedVideos(m).take(12).forEach { v ->
+        Synopsis.short(m.description)?.let { texts += it }
+        sortedVideos(m).take(8).forEach { v ->
             v.title.takeIf { it.isNotBlank() && it != "Episódio" }?.let { texts += it }
-            Synopsis.short(v.overview, 156)?.let { texts += it }
+            Synopsis.short(v.overview)?.let { texts += it }
         }
         val todo = texts.distinct().filter { it !in trAsked && it !in trFailed && trMap[it] == null && Translator.cached(it) == null }
         if (todo.isEmpty()) return
@@ -410,12 +410,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Aquece os títulos (e sinopses) de uma lista que acabou de chegar do catálogo. */
+    /** Aquece os títulos (e algumas sinopses) de uma lista que acabou de chegar do catálogo. */
     private fun warmCatalogTranslations(items: List<Meta>) {
         val texts = ArrayList<String>()
         items.take(36).forEach { m ->
             if (m.name.isNotBlank()) texts += m.name
-            Synopsis.short(m.description, 180)?.let { if (texts.size < 90) texts += it }
+            val d = Synopsis.short(m.description) ?: return@forEach
+            if (d.length <= 420 && texts.size < 48) texts += d
         }
         val todo = texts.distinct().filter { it !in trAsked && it !in trFailed && trMap[it] == null && Translator.cached(it) == null && Translator.looksEnglish(it) }
         if (todo.isEmpty()) return
@@ -2473,7 +2474,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val list = cachedStreams(m.type, key)
             // Com "Economizar espaço" ligado, começa pela versão mais leve da fonte.
             val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-            val ok = ordered.firstOrNull { downloads.start(key, m, video, it) } != null
+            val ok = downloads.start(key, m, video, ordered)
             toast(
                 when {
                     ok -> "Download iniciado. Acompanhe em Downloads."
@@ -2491,21 +2492,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             if (!canDownloadNow()) return@launch
             toast("Preparando ${eps.size} episódios…")
+            val pending = eps.filter { downloads.localUri(it.id) == null && !downloads.isStarted(it.id) }
+            if (pending.isEmpty()) { toast("Esta temporada já foi baixada."); return@launch }
+            // Busca as fontes de todos os episódios em paralelo: a espera de um
+            // add-on lento não soma episódio por episódio antes de começar.
+            val ready = coroutineScope {
+                pending.map { v ->
+                    async { v to runCatching { cachedStreams(m.type, v.id) }.getOrDefault(emptyList()) }
+                }.awaitAll()
+            }
             var started = 0
-            var skipped = 0
             var failed = 0
-            for (v in eps) {
-                if (downloads.localUri(v.id) != null || downloads.isStarted(v.id)) { skipped++; continue }
-                val list = runCatching { cachedStreams(m.type, v.id) }.getOrDefault(emptyList())
+            for ((v, list) in ready) {
                 val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-                val ok = ordered.firstOrNull { downloads.start(v.id, m, v, it) } != null
+                val ok = downloads.start(v.id, m, v, ordered)
                 if (ok) started++ else failed++
             }
             toast(
                 when {
                     started > 0 && failed == 0 -> "Baixando $started episódios. Acompanhe em Downloads."
                     started > 0 -> "Baixando $started episódios; $failed sem fonte de download."
-                    skipped == eps.size -> "Esta temporada já foi baixada."
                     else -> noSourceMessage(m.type, eps.first().id)
                 },
             )
@@ -2583,12 +2589,48 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     latestFor(m.id)?.takeIf { !it.done }?.key?.let { warmPlayback(m.type, it) }
                 }
-                var full = if (m.type == "series" && m.videos.isEmpty()) repo.meta(addons, m.type, m.id) ?: m else m
-                if (m.type == "series" && full.videos.isEmpty()) {
-                    full = runCatching { repo.fallbackMeta(addons, m.type, full.id, full.name, full) }.getOrNull() ?: full
+                var full = m
+                if (m.type == "series" && m.videos.isEmpty()) {
+                    // A fileira do Início traz só a capa: busca os episódios por dois
+                    // caminhos ao mesmo tempo (metadados dos add-ons e o Cinemeta direto).
+                    // Antes, se o primeiro caminho estourasse o tempo, a série ficava sem
+                    // episódio nenhum e o "Assistir" pedia fontes de uma série sem T/E.
+                    val quickDeferred = async { runCatching { quickCinemetaMeta(m) }.getOrNull() }
+                    val metaDeferred = async { runCatching { repo.meta(addons, m.type, m.id) }.getOrNull() }
+                    val meta = metaDeferred.await()
+                    val quick = quickDeferred.await()
+                    var combined: Meta? = when {
+                        quick != null && meta != null -> combineMeta(meta, quick)
+                        quick != null -> quick
+                        meta != null -> meta
+                        else -> null
+                    }
+                    if (combined != null) {
+                        full = combined.copy(
+                            poster = combined.poster ?: m.poster,
+                            background = combined.background ?: m.background,
+                            logo = combined.logo ?: m.logo,
+                            description = combined.description ?: m.description,
+                            releaseInfo = combined.releaseInfo ?: m.releaseInfo,
+                            genres = combined.genres.ifEmpty { m.genres },
+                            posterShape = combined.posterShape ?: m.posterShape,
+                        )
+                    }
+                    if (full.videos.isEmpty()) {
+                        full = runCatching { repo.fallbackMeta(addons, m.type, full.id, full.name, full) }.getOrNull() ?: full
+                    }
                 }
                 val merged = full.copy(poster = full.poster ?: m.poster, background = full.background ?: m.background, genres = full.genres.ifEmpty { m.genres }, posterShape = full.posterShape ?: m.posterShape)
                 val t = target(merged)
+                if (merged.type == "series" && merged.videos.isEmpty()) {
+                    preparing = false
+                    toast("Não consegui carregar os episódios desta série agora. Verifique a conexão e tente de novo em instantes.")
+                    return@launch
+                }
+                // O episódio escolhido pode ter mudado ao completar os dados: aquece a fonte dele.
+                if (merged.type != "movie" && !Artwork.isLive(merged.id, merged.type)) {
+                    t.video?.id?.let { warmPlayback(merged.type, it) }
+                }
                 startPlayback(merged, t.video, 0)
             } catch (e: CancellationException) {
                 throw e
@@ -2783,9 +2825,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         candPending = false
                         val list = firstStreams(m, key)
                         cand = pick(list).filter { playableUrl(it.url) }
-                        if (adPreferred && cand.none { it.audioDescription } && cand.isNotEmpty()) {
-                            toast("Esta fonte não tem audiodescrição. Tocando a melhor opção disponível.")
-                        }
                     }
                 }
             }

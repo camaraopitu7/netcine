@@ -92,6 +92,7 @@ import com.lumen.app.BuildConfig
 import com.lumen.app.HomeRow
 import com.lumen.app.Meta
 import com.lumen.app.SearchRank
+import com.lumen.app.genrePt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -402,17 +403,13 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                     val zoom = remember { Animatable(1f) }
                     LaunchedEffect(Unit) { zoom.animateTo(1.085f, tween(5600, easing = LinearEasing)) }
                     Box(Modifier.fillMaxWidth().fillMaxHeight(0.8f).clipToBounds()) {
-                        AsyncImage(
-                            model = ImageRequest.Builder(LocalContext.current)
-                                .data(m.background ?: m.poster)
-                                .allowHardware(false)
-                                .crossfade(450)
-                                .build(),
-                            contentDescription = m.name,
-                            contentScale = ContentScale.Crop,
-                            onSuccess = { StartupGate.bannerReady = true },
-                            modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.value; scaleY = zoom.value },
-                        )
+                        Box(Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.value; scaleY = zoom.value }) {
+                            Cover(
+                                m.background ?: m.poster, m.name, Modifier.fillMaxSize(),
+                                fallbackUrl = m.poster, id = m.id, kind = "background",
+                                onLoaded = { StartupGate.bannerReady = true },
+                            )
+                        }
                     }
                 }
                 // A arte some num degradê quase preto antes do painel de perfis, como na referência.
@@ -493,23 +490,18 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                     label = "titulo",
                 ) { m ->
                     Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        var logoOk by remember(m.id) { mutableStateOf(!m.logo.isNullOrBlank()) }
-                        if (logoOk) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current).data(Artwork.logo(m.logo)).crossfade(400).build(),
-                                contentDescription = m.name,
-                                contentScale = ContentScale.Fit,
-                                onError = { logoOk = false },
-                                modifier = Modifier.fillMaxWidth(0.55f).height(64.dp),
-                            )
-                        } else {
-                            Text(
-                                vm.title(m.name), color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
-                                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        Cover(
+                            m.logo, m.name, Modifier.fillMaxWidth(0.55f).height(64.dp),
+                            id = m.id, kind = "logo", fit = true,
+                            placeholder = {
+                                Text(
+                                    vm.title(m.name), color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
+                                    textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
                         val caption = when {
-                            m.genres.isNotEmpty() -> m.genres.take(3).joinToString(" • ")
+                            m.genres.isNotEmpty() -> m.genres.take(3).joinToString(" • ") { genrePt(it) }
                             !m.releaseInfo.isNullOrBlank() -> m.releaseInfo
                             else -> ""
                         }
