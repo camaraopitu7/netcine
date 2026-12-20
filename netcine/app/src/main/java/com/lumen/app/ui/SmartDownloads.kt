@@ -205,14 +205,6 @@ fun SmartSettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-private fun SectionTitle(text: String) {
-    Text(
-        text, fontSize = 18.sp, fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(top = 26.dp, bottom = 2.dp),
-    )
-}
-
-@Composable
 private fun SmartSwitchRow(title: String, text: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(top = 16.dp),
