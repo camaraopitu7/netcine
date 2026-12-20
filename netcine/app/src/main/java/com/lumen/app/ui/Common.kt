@@ -67,11 +67,11 @@ fun Modifier.bounceClick(enabled: Boolean = true, onClick: () -> Unit): Modifier
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = when {
-            pressed -> 0.94f
+            pressed -> 0.95f
             BuildConfig.TV && focused -> 1.10f
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 650f),
         label = "bounce",
     )
     this
@@ -253,6 +253,8 @@ fun PlayCircle(
     ring: Color = Color.White,
     ringWidth: androidx.compose.ui.unit.Dp = 2.dp,
     fill: Float = 0.45f,
+    icon: String = "play",
+    iconScale: Float = 0.42f,
 ) {
     Box(
         modifier
@@ -261,7 +263,7 @@ fun PlayCircle(
             .background(Color.Black.copy(alpha = fill))
             .border(ringWidth, ring, CircleShape),
         contentAlignment = Alignment.Center,
-    ) { LIcon("play", Color.White, size * 0.42f) }
+    ) { LIcon(icon, Color.White, size * iconScale) }
 }
 
 @Composable
@@ -277,15 +279,15 @@ fun ProgressLine(frac: Float, modifier: Modifier = Modifier) {
  * botão de play redondo à direita. Medidas em proporção da largura da tela, para ficar igual ao print.
  */
 @Composable
-fun TitleRow(meta: Meta, onOpen: () -> Unit, onPlay: () -> Unit, title: String = meta.name) {
+fun TitleRow(meta: Meta, onOpen: () -> Unit, onPlay: () -> Unit, title: String = meta.name, icon: String = "play") {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Na televisão a largura é enorme: capa e botão têm tamanho fixo, senão
         // a fileira inteira vira uma capa gigante por linha.
-        val cover = if (BuildConfig.TV) 250.dp else maxWidth * 0.33f
+        val cover = if (BuildConfig.TV) 250.dp else maxWidth * 0.372f
         val circle = if (BuildConfig.TV) 54.dp else maxWidth * 0.085f
         val channel = Artwork.isChannel(meta)
         Row(
-            Modifier.fillMaxWidth().bounceClick(onClick = onOpen).padding(vertical = 5.dp),
+            Modifier.fillMaxWidth().bounceClick(onClick = onOpen).padding(vertical = 4.5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.width(cover).aspectRatio(16f / 9f).clip(RoundedCornerShape(4.dp))) {
@@ -298,14 +300,14 @@ fun TitleRow(meta: Meta, onOpen: () -> Unit, onPlay: () -> Unit, title: String =
             }
             Text(
                 title,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = if (BuildConfig.TV) 21.sp else 15.sp,
-                lineHeight = if (BuildConfig.TV) 27.sp else 19.sp,
-                maxLines = 2, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(horizontal = 14.dp),
+                fontWeight = FontWeight.Bold,
+                fontSize = if (BuildConfig.TV) 21.sp else 18.sp,
+                lineHeight = if (BuildConfig.TV) 27.sp else 22.sp,
+                maxLines = 3, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(start = 8.5.dp, end = 8.dp),
             )
             Box(Modifier.bounceClick(onClick = onPlay)) {
-                PlayCircle(circle, ring = Color(0xFF8E8E93), ringWidth = 1.2.dp, fill = 0.6f)
+                PlayCircle(circle, ring = Color(0xFFBDBDC2), ringWidth = 1.5.dp, fill = 1f, icon = icon, iconScale = 0.46f)
             }
         }
     }

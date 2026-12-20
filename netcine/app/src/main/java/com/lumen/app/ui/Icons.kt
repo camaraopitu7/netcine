@@ -66,6 +66,12 @@ private val GLYPHS: Map<String, List<Glyph>> = mapOf(
         Glyph("M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"),
     ),
     "download" to listOf(Glyph("M12 3v12M7 10l5 5 5-5"), Glyph("M5 20h14")),
+    // Downloads inteligentes: seta de baixar com uma estrela no canto.
+    "dlsmart" to listOf(
+        Glyph("M10 4v11M6 11l4 4 4-4"),
+        Glyph("M4 20h12"),
+        Glyph("M18.6 2.4l.7 1.9 1.9.7-1.9.7-.7 1.9-.7-1.9-1.9-.7 1.9-.7z", true),
+    ),
     "chev" to listOf(Glyph("M6 9l6 6 6-6")),
     "close" to listOf(Glyph("M6 6l12 12M18 6L6 18")),
     "clock" to listOf(Glyph(circle(12f, 12f, 9f)), Glyph("M12 7v5l3 2")),

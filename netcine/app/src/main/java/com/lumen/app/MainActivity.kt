@@ -27,6 +27,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import com.lumen.app.ui.Motion
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -87,6 +90,8 @@ import com.lumen.app.ui.ProfileScreen
 import com.lumen.app.ui.Snow
 import com.lumen.app.ui.DetailScreen
 import com.lumen.app.ui.DownloadsScreen
+import com.lumen.app.ui.NotificationsScreen
+import com.lumen.app.ui.WifiPromptDialog
 import com.lumen.app.ui.Gold
 import com.lumen.app.ui.UpdateHost
 import com.lumen.app.ui.HomeScreen
@@ -103,7 +108,7 @@ import com.lumen.app.ui.SearchScreen
 import com.lumen.app.ui.tvFocusGate
 
 class MainActivity : ComponentActivity() {
-    private val vm: AppViewModel by viewModels()
+    private val vm: AppViewModel by lazy { AppVm.get(application) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -280,6 +285,8 @@ private fun MainContent(vm: AppViewModel) {
     ImeBackHandler(enabled = playing == null && vm.preparing) { vm.cancelPreparing() }
     ImeBackHandler(enabled = playing == null && !vm.preparing && detail != null) { vm.closeDetail() }
     ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && vm.downloadsOpen) { vm.downloadsOpen = false }
+    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && vm.downloadsOpen && vm.dlSub != null) { vm.dlSub = null }
+    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && vm.notifOpen) { vm.notifOpen = false }
     ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && !vm.downloadsOpen && vm.tab == 3 && vm.page != null) { vm.backPage() }
     ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && !vm.downloadsOpen && vm.tab == 0 && vm.homeFilter != null) { vm.homeFilter = null }
     // Na aba Buscar, o primeiro voltar (botão ou gesto) limpa a pesquisa e volta
@@ -297,8 +304,8 @@ private fun MainContent(vm: AppViewModel) {
         val depth by animateFloatAsState(
             if (detail != null || vm.downloadsOpen) 1f else 0f,
             tween(
-                if (detail != null || vm.downloadsOpen) 320 else 260,
-                easing = if (detail != null || vm.downloadsOpen) LinearOutSlowInEasing else FastOutSlowInEasing,
+                if (detail != null || vm.downloadsOpen) Motion.EnterMs else Motion.ExitMs,
+                easing = if (detail != null || vm.downloadsOpen) Motion.Push else Motion.Pop,
             ),
             label = "depth",
         )
@@ -319,8 +326,10 @@ private fun MainContent(vm: AppViewModel) {
                 targetState = vm.tab,
                 // Troca de abas: o conteúdo novo entra com fade suave e o antigo some rápido.
                 transitionSpec = {
-                    fadeIn(tween(240, delayMillis = 50, easing = FastOutSlowInEasing))
-                        .togetherWith(fadeOut(tween(140)))
+                    (fadeIn(tween(Motion.FadeInMs, easing = Motion.Decel)) +
+                        scaleIn(tween(Motion.FadeInMs + 60, easing = Motion.Decel), initialScale = 0.985f))
+                        .togetherWith(fadeOut(tween(90)))
+                        .using(SizeTransform(clip = false))
                 },
                 label = "tabs",
             ) { tab ->
@@ -337,13 +346,27 @@ private fun MainContent(vm: AppViewModel) {
         // Downloads: abre por cima da aba atual deslizando pela lateral; a barra de baixo continua visível.
         AnimatedVisibility(
             visible = vm.downloadsOpen && detail == null && playing == null,
-            enter = slideInHorizontally(tween(320, easing = LinearOutSlowInEasing)) { it },
-            exit = slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it },
+            enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it },
+            exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
         ) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 DownloadsScreen(vm) { vm.downloadsOpen = false }
             }
         }
+
+        // Notificações: abre por cima, igual à tela de Downloads.
+        AnimatedVisibility(
+            visible = vm.notifOpen && detail == null && playing == null,
+            enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it },
+            exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
+        ) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                NotificationsScreen(vm) { vm.notifOpen = false }
+            }
+        }
+
+        // "Aguardando WiFi": escolha entre baixar agora no 4G ou esperar o Wi-Fi.
+        WifiPromptDialog(vm)
 
         // Barra inferior escura, igual à da inspiração. Some nas telas internas de
         // Minha Netcine (Configurações, Conta, Ajuda...) e volta ao retornar.
@@ -362,8 +385,8 @@ private fun MainContent(vm: AppViewModel) {
         AnimatedVisibility(
             visible = vm.showProfileSheet,
             enter = if (vm.profileSheetInstant) EnterTransition.None
-            else fadeIn(tween(180)) + slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it },
-            exit = fadeOut(tween(180)) + slideOutVertically(tween(260, easing = FastOutSlowInEasing)) { it },
+            else fadeIn(tween(180)) + slideInVertically(tween(Motion.EnterMs, easing = Motion.Push)) { it },
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
         ) {
             ProfileSheet(vm) {
                 vm.showProfileSheet = false
@@ -376,8 +399,8 @@ private fun MainContent(vm: AppViewModel) {
         LaunchedEffect(detail) { if (detail != null) shownDetail = detail }
         AnimatedVisibility(
             visible = detail != null,
-            enter = slideInHorizontally(tween(320, easing = LinearOutSlowInEasing)) { it },
-            exit = slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it },
+            enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it },
+            exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
         ) {
             shownDetail?.let { d ->
                 Box(
@@ -394,8 +417,8 @@ private fun MainContent(vm: AppViewModel) {
         LaunchedEffect(playing) { if (playing != null) shownPlaying = playing }
         AnimatedVisibility(
             visible = playing != null,
-            enter = fadeIn(tween(320)),
-            exit = fadeOut(tween(220)),
+            enter = fadeIn(tween(Motion.EnterMs, easing = Motion.Decel)),
+            exit = fadeOut(tween(Motion.ExitMs)),
         ) {
             shownPlaying?.let { req ->
                 // Sem key(req): trocar de fonte recria o ExoPlayer por dentro (remember(req)),
@@ -459,7 +482,7 @@ private fun ToastHost(vm: AppViewModel) {
     }
     AnimatedVisibility(
         visible = msg != null,
-        enter = fadeIn(tween(200)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 2 },
+        enter = fadeIn(tween(Motion.FadeInMs, easing = Motion.Decel)) + slideInVertically(tween(300, easing = Motion.Push)) { it / 2 },
         exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { it / 2 },
     ) {
         Box(Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = 104.dp), contentAlignment = Alignment.BottomCenter) {
@@ -498,7 +521,7 @@ private fun NetcineNavBar(vm: AppViewModel, modifier: Modifier) {
 @Composable
 private fun RowScope.NavItem(vm: AppViewModel, index: Int, label: String, icon: String) {
     val selected = vm.tab == index
-    val sel by animateFloatAsState(if (selected) 1f else 0f, tween(240), label = "nav")
+    val sel by animateFloatAsState(if (selected) 1f else 0f, tween(260, easing = Motion.Decel), label = "nav")
     val tint = lerp(Color.White.copy(alpha = 0.55f), Color.White, sel)
     Column(
         Modifier

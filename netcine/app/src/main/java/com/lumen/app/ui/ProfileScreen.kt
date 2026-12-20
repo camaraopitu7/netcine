@@ -78,11 +78,11 @@ fun ProfileScreen(vm: AppViewModel) {
         transitionSpec = {
             val forward = vm.pageForward && targetState != null
             val spec = if (forward) {
-                slideInHorizontally(tween(320, easing = LinearOutSlowInEasing)) { it }
-                    .togetherWith(slideOutHorizontally(tween(320, easing = LinearOutSlowInEasing)) { -it / 5 } + fadeOut(tween(320)))
+                slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it }
+                    .togetherWith(slideOutHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { -it / 5 } + fadeOut(tween(320)))
             } else {
-                (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 5 } + fadeIn(tween(260)))
-                    .togetherWith(slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it })
+                (slideInHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { -it / 5 } + fadeIn(tween(260)))
+                    .togetherWith(slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it })
             }
             spec.targetContentZIndex = if (forward) 1f else -1f
             spec
@@ -188,7 +188,7 @@ private fun ListPage(vm: AppViewModel) {
         2 -> shown.reversed()
         else -> shown
     }
-    val thumbW = if (BuildConfig.TV) 220.dp else 150.dp
+    val thumbW = if (BuildConfig.TV) 220.dp else 153.dp
     val backFocus = remember { FocusRequester() }
     val sortFirst = remember { FocusRequester() }
     if (BuildConfig.TV) {
@@ -217,7 +217,7 @@ private fun ListPage(vm: AppViewModel) {
             ) {
                 LIcon("back", Color.White, 22.dp)
             }
-            Text("Minha lista", fontSize = 21.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f).padding(start = 12.dp))
+            Text("Minha lista", fontSize = 26.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 14.dp))
             if (saved.isNotEmpty()) {
                 Box(Modifier.size(38.dp).clip(CircleShape).clickable { edit = !edit }, contentAlignment = Alignment.Center) {
                     LIcon(if (edit) "check" else "edit", Color.White, 22.dp)
@@ -225,11 +225,10 @@ private fun ListPage(vm: AppViewModel) {
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.12f)))
-        Column(Modifier.padding(start = 16.dp)) {
-            Column(Modifier.width(IntrinsicSize.Max)) {
-                Text("Séries e filmes", fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp, bottom = 10.dp))
-                Box(Modifier.fillMaxWidth().height(3.dp).background(Gold))
-            }
+        // Traço vermelho em cima da aba, rente à linha do cabeçalho, como na referência.
+        Column(Modifier.width(IntrinsicSize.Max)) {
+            Box(Modifier.fillMaxWidth().height(3.5.dp).background(Gold))
+            Text("Séries e filmes", fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 13.dp, end = 13.dp, top = 14.dp, bottom = 6.dp))
         }
         Row(
             Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp),
@@ -254,7 +253,7 @@ private fun ListPage(vm: AppViewModel) {
         Text("Ordenar por", color = Muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp))
         Box(Modifier.padding(start = 16.dp, top = 4.dp, bottom = 10.dp)) {
             Row(Modifier.clickable { sortMenu = true }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(sortNames[sort], fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(sortNames[sort], fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Text("  ▾", fontSize = 14.sp, color = Muted)
             }
             DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
@@ -292,30 +291,17 @@ private fun ListPage(vm: AppViewModel) {
                     color = Muted, modifier = Modifier.padding(24.dp),
                 )
             } else {
-                LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 130.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(contentPadding = PaddingValues(start = 13.dp, end = 13.dp, bottom = 130.dp)) {
                     items(shown, key = { it.id }) { sv ->
                         val m = sv.toMeta()
-                        Row(
-                            Modifier.fillMaxWidth().clickable { if (!edit) vm.openDetail(m) },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(Modifier.width(thumbW).aspectRatio(16f / 9f).clip(RoundedCornerShape(4.dp)).background(Color(0xFF1C1C1C))) {
-                                Cover(
-                                    sv.background ?: sv.poster, vm.title(sv.name), Modifier.fillMaxSize(),
-                                    fallbackUrl = Artwork.poster(sv.poster), id = sv.id, kind = "background",
-                                )
-                            }
-                            Text(
-                                vm.title(sv.name), fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(horizontal = 14.dp),
-                            )
-                            Box(
-                                Modifier.size(38.dp).clip(CircleShape)
-                                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape)
-                                    .clickable { if (edit) vm.toggleList(m) else vm.openDetail(m) },
-                                contentAlignment = Alignment.Center,
-                            ) { LIcon(if (edit) "close" else "play", Color.White, 18.dp) }
-                        }
+                        // Mesma linha da busca: capa 16:9, nome em negrito e botão redondo.
+                        TitleRow(
+                            meta = m,
+                            onOpen = { if (!edit) vm.openDetail(m) },
+                            onPlay = { if (edit) vm.toggleList(m) else vm.openDetail(m) },
+                            title = vm.title(sv.name),
+                            icon = if (edit) "close" else "play",
+                        )
                     }
                 }
             }

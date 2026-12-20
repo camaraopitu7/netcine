@@ -115,9 +115,9 @@ fun HomeScreen(vm: AppViewModel) {
                 Box(
                     Modifier.clip(RoundedCornerShape(50)).clickable { vm.downloadsOpen = true }.padding(9.dp),
                 ) { LIcon("download", Color.White, 25.dp, stroke = 1.8f) }
-                Box(Modifier.clip(CircleShape).clickable { vm.openPrefs() }.padding(9.dp)) {
+                Box(Modifier.clip(CircleShape).clickable { vm.openNotifications() }.padding(9.dp)) {
                     LIcon("bell", Color.White, 25.dp, stroke = 1.8f)
-                    if (!vm.notificationsOn) {
+                    if (vm.hasNotifications()) {
                         Box(
                             Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 2.dp)
                                 .size(7.dp).clip(CircleShape).background(Gold),

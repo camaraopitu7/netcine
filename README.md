@@ -18,8 +18,7 @@ O código do aplicativo está nesta página, pronto para baixar e analisar:
 
 - `netcine/app/` — aplicativo Android em Kotlin e Jetpack Compose
 - `netcine/core/` — núcleo auxiliar em Rust
-- `netcine/fallback/old/` — configurações de build de versões anteriores
-- [`netcine.zip`](netcine.zip) — o mesmo código empacotado para baixar de uma vez
+- `release-notes/` — notas de cada lançamento, usadas na publicação automática
 
 ## Download
 
@@ -43,7 +42,8 @@ Não é preciso criar conta.
 - **Player próprio** — abre no primeiro add-on que responde, com HLS, MP4, MKV e WebM, escolha de fonte, áudio e legendas, retomada de onde parou, brilho ajustável e troca automática de servidor. Um toque na tela mostra ou esconde os controles na hora, e ao voltar de outro aplicativo o episódio retoma do mesmo ponto sem recarregar. Na tela bloqueada o vídeo continua visível e tocando, com escurecimento leve enquanto o cadeado aparece; ele some sozinho em dois segundos, e só a bolinha do cadeado expande e desbloqueia os controles em dois toques, deixando a tela limpa até o próximo toque. As fontes e legendas do título e do próximo episódio são pré-carregadas para começar mais rápido.
 - **Edição para TV** — interface própria navegável pelo controle remoto, com foco preso à tela ativa (detalhes, player, downloads e pop-ups não deixam as setas escapar para o que está atrás).
 - **Transmitir para a TV** — encontra Chromecast e TVs com Google Cast na mesma rede Wi-Fi e envia o vídeo para a tela grande.
-- **Downloads** — baixe títulos para assistir sem internet, com progresso na tela Downloads e opções de Wi-Fi e economia de espaço. Os arquivos ficam no armazenamento interno e oculto do aplicativo, longe da galeria e dos arquivos do aparelho, e tocam na hora mesmo offline; a notificação de conclusão é opcional.
+- **Downloads** — baixe títulos para assistir sem internet, com progresso na tela Downloads e opções de Wi-Fi e economia de espaço. Com o **Smart Downloads**, cada perfil pode reservar um espaço do aparelho para downloads automáticos: o próximo episódio de uma série já vista é baixado sozinho (e o anterior é apagado), e o **Downloads para você** separa filmes e séries conforme o seu histórico. Os downloads continuam em segundo plano com o app fechado, só no Wi-Fi, com notificação de progresso; pedidos feitos em dados móveis ficam em "Aguardando Wi-Fi" (ou baixam na hora, se você preferir) e os arquivos ficam no armazenamento interno e oculto do aplicativo, longe da galeria e dos arquivos do aparelho, tocando na hora mesmo offline.
+- **Notificações** — página acessível pelo sino, com os downloads concluídos, o que dá para continuar assistindo e os títulos deixados prontos pelo Downloads para você.
 - **Atualizações** — verifica a versão mais recente pelo feed oficial de releases, atualiza direto de qualquer versão antiga para a última, verifica em segundo plano e instala o APK baixado automaticamente (sem root o Android ainda pede confirmação).
 - **Perfis** — até 5 perfis por aparelho, cada um com lista, histórico, avaliações e preferências próprias.
 - **Minha Netcine** — um só lugar para continuar assistindo, curtidos, sua lista, trailers vistos e o histórico completo.

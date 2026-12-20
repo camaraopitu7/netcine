@@ -4,6 +4,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Versões em gradle.properties: o workflow de publicação lê as mesmas propriedades.
+val phoneVersionCode = providers.gradleProperty("netcine.phone.versionCode").get().toInt()
+val phoneVersionName = providers.gradleProperty("netcine.phone.versionName").get()
+val tvVersionCode = providers.gradleProperty("netcine.tv.versionCode").get().toInt()
+val tvVersionName = providers.gradleProperty("netcine.tv.versionName").get()
+
 android {
     namespace = "com.lumen.app"
     compileSdk = 37
@@ -12,8 +18,8 @@ android {
         applicationId = "com.lumen.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 56
-        versionName = "1.0.14"
+        versionCode = phoneVersionCode
+        versionName = phoneVersionName
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -27,15 +33,15 @@ android {
     productFlavors {
         create("phone") {
             dimension = "device"
-            versionCode = 56
-            versionName = "1.0.14"
+            versionCode = phoneVersionCode
+            versionName = phoneVersionName
             buildConfigField("boolean", "TV", "false")
         }
         create("tv") {
             dimension = "device"
             applicationIdSuffix = ".tv"
-            versionCode = 37
-            versionName = "0.1.18"
+            versionCode = tvVersionCode
+            versionName = tvVersionName
             buildConfigField("boolean", "TV", "true")
         }
     }

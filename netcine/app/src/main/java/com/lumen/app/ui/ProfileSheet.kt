@@ -158,8 +158,8 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
         // Criar perfil novo (tela cheia, igual editar perfil)
         AnimatedVisibility(
             visible = createNew,
-            enter = slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(260)),
-            exit = slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } + fadeOut(tween(220)),
+            enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it / 5 } + fadeIn(tween(260)),
+            exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it / 5 } + fadeOut(tween(220)),
         ) {
             if (createNew) {
                 EditProfileScreen(vm, profileName = "", onBack = { createNew = false }, create = true, onCreated = { })
@@ -169,8 +169,8 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
         // Tela "Editar perfil" por cima da folha (lápis do perfil atual ou de qualquer perfil em "Gerenciar perfis")
         AnimatedVisibility(
             visible = editName != null,
-            enter = slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(260)),
-            exit = slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } + fadeOut(tween(220)),
+            enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it / 5 } + fadeIn(tween(260)),
+            exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it / 5 } + fadeOut(tween(220)),
         ) {
             shownEdit?.let { n -> EditProfileScreen(vm, n) { editName = null; manage = false } }
         }

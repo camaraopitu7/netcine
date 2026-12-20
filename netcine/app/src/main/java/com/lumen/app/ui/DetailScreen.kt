@@ -285,8 +285,22 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                         if (!isSeries) m.runtime?.let { Text(it, color = Muted, fontSize = 13.sp) }
                     }
                     BigButton(if (t.resume) "Continuar" else "Assistir", "play", true, Modifier.fillMaxWidth()) { playMain() }
-                    val dlLabel = if (isSeries && t.video != null) "Baixar T${t.video.season}:E${t.video.episode}" else "Baixar"
-                    BigButton(dlLabel, "download", false, Modifier.fillMaxWidth()) { vm.download(m, t.video) }
+                    val dlKey = t.video?.id ?: m.id
+                    val dlLook = vm.dlLookKey(dlKey)
+                    val dlBase = if (isSeries && t.video != null) "Baixar T${t.video.season}:E${t.video.episode}" else "Baixar"
+                    val dlLabel = when (dlLook.state) {
+                        DlState.Pending -> "Preparando download…"
+                        DlState.Downloading -> if (dlLook.progress >= 0) "Baixando… ${dlLook.progress}%" else "Baixando…"
+                        DlState.Waiting -> "Aguardando Wi-Fi"
+                        DlState.Done -> "Baixado"
+                        else -> dlBase
+                    }
+                    val dlIcon = when (dlLook.state) {
+                        DlState.Done -> "check"
+                        DlState.Waiting -> "clock"
+                        else -> "download"
+                    }
+                    BigButton(dlLabel, dlIcon, false, Modifier.fillMaxWidth()) { vm.download(m, t.video) }
 
                     if (isSeries && t.video != null && t.resume) {
                         val e = t.entry
@@ -327,7 +341,16 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                         // Filme não tem temporada: o único botão de baixar fica abaixo de "Assistir".
                         // Série mantém ao lado de Compartilhe o botão que baixa a temporada inteira.
                         if (isSeries && seasons.isNotEmpty()) {
-                            ActionButton("download", "Baixar\n${vm.seasonLabel(m, season)}", false, Modifier.weight(1f)) { vm.downloadSeason(m, season) }
+                            val seasonLook = vm.dlSeasonLook(m, season)
+                            val seasonText = when (seasonLook.state) {
+                                DlState.Pending -> "Preparando\n…"
+                                DlState.Downloading -> "Baixando\n" + if (seasonLook.progress >= 0) "${seasonLook.progress}%" else vm.seasonLabel(m, season)
+                                DlState.Waiting -> "Aguardando\nWi-Fi"
+                                DlState.Done -> "Baixado"
+                                else -> "Baixar\n${vm.seasonLabel(m, season)}"
+                            }
+                            val seasonIcon = if (seasonLook.state == DlState.Done) "check" else "download"
+                            ActionButton(seasonIcon, seasonText, false, Modifier.weight(1f)) { vm.downloadSeason(m, season) }
                         }
                     }
                 }
@@ -732,7 +755,25 @@ private fun EpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
                 // Só a duração real do episódio (nunca a duração média da série).
                 runtimeShort(v.runtime)?.let { Text(it, color = Muted, fontSize = 13.sp) }
             }
-            Box(Modifier.bounceClick { vm.download(m, v) }.padding(12.dp)) { LIcon("download", Color.White, 24.dp, stroke = 1.8f) }
+            val dl = vm.dlLookKey(v.id)
+            Box(Modifier.bounceClick { vm.download(m, v) }.padding(12.dp)) {
+                when (dl.state) {
+                    DlState.Done -> LIcon("check", Color.White, 24.dp, stroke = 2.2f)
+                    DlState.Waiting -> LIcon("clock", Color(0xFF3B82F6), 24.dp, stroke = 1.8f)
+                    DlState.Downloading -> {
+                        val frac = if (dl.progress >= 0) dl.progress / 100f else 0.3f
+                        CircularProgressIndicator(
+                            progress = { frac.coerceIn(0f, 1f) },
+                            color = Gold,
+                            trackColor = Color.White.copy(alpha = 0.22f),
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    DlState.Pending -> LIcon("clock", Muted, 24.dp, stroke = 1.8f)
+                    else -> LIcon("download", Color.White, 24.dp, stroke = 1.8f)
+                }
+            }
         }
         val shortOv = Synopsis.short(v.overview)
         val overview = vm.pt(shortOv) ?: if (shortOv.isNullOrBlank()) Synopsis.fallbackEpisode(m, v.season, v.episode) else ""

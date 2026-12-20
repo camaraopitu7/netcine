@@ -312,10 +312,10 @@ fun SearchScreen(vm: AppViewModel) {
             targetState = vm.query.isBlank(),
             transitionSpec = {
                 if (targetState) {
-                    (fadeIn(tween(200)) + slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 9 }) togetherWith
+                    (fadeIn(tween(200)) + slideInHorizontally(tween(260, easing = Motion.Push)) { -it / 9 }) togetherWith
                         (fadeOut(tween(140)) + slideOutHorizontally(tween(190)) { it / 9 })
                 } else {
-                    (fadeIn(tween(200)) + slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 9 }) togetherWith
+                    (fadeIn(tween(200)) + slideInHorizontally(tween(260, easing = Motion.Push)) { it / 9 }) togetherWith
                         (fadeOut(tween(140)) + slideOutHorizontally(tween(190)) { -it / 9 })
                 }
             },

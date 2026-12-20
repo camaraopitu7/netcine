@@ -1,30 +1,32 @@
 package com.lumen.app.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,7 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -46,8 +47,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.lumen.app.AppViewModel
 import com.lumen.app.Artwork
 import com.lumen.app.BuildConfig
@@ -55,19 +54,124 @@ import com.lumen.app.DlItem
 import com.lumen.app.Meta
 import com.lumen.app.toMeta
 import kotlinx.coroutines.delay
+import java.util.Locale
 
-private val Accent = Color(0xFF4A5DF0)
-private val Soft = Color(0xFF2A2A2E)
+internal val DlBlue = Color(0xFF3B6CF0)
+internal val DlSoft = Color(0xFF2A2A2E)
+private val DlWaitBlue = Color(0xFF3B82F6)
+
+/** Estado de download de um título, temporada ou episódio (para o botão e os indicadores). */
+enum class DlState { None, Pending, Waiting, Downloading, Done, Failed }
+
+data class DlLook(val state: DlState = DlState.None, val progress: Int = 0)
+
+/** Traduz um item de download (e se o pedido ainda está buscando a fonte) em estado de tela. */
+fun dlLook(item: DlItem?, pending: Boolean): DlLook = when {
+    pending -> DlLook(DlState.Pending)
+    item == null -> DlLook(DlState.None)
+    item.status == "done" -> DlLook(DlState.Done, 100)
+    item.status == "downloading" -> DlLook(DlState.Downloading, item.progress)
+    item.status == "waiting" -> DlLook(DlState.Waiting)
+    else -> DlLook(DlState.Failed)
+}
+
+/** Estado conjunto de vários episódios (ex.: uma temporada inteira). */
+fun dlLookOf(items: List<DlLook>): DlLook {
+    if (items.isEmpty()) return DlLook()
+    val active = items.filter { it.state == DlState.Downloading || it.state == DlState.Pending }
+    if (active.isNotEmpty()) {
+        val measured = active.filter { it.state == DlState.Downloading && it.progress >= 0 }
+        if (measured.isEmpty()) return DlLook(DlState.Pending)
+        return DlLook(DlState.Downloading, measured.sumOf { it.progress } / measured.size)
+    }
+    if (items.any { it.state == DlState.Waiting }) return DlLook(DlState.Waiting)
+    if (items.any { it.state == DlState.Downloading }) return DlLook(DlState.Downloading, -1)
+    if (items.all { it.state == DlState.Done }) return DlLook(DlState.Done, 100)
+    if (items.any { it.state == DlState.Done }) return DlLook(DlState.None)
+    if (items.all { it.state == DlState.Failed }) return DlLook(DlState.Failed)
+    return DlLook()
+}
+
+/** Todos os downloads de um mesmo título (episódios ou o filme). */
+internal data class DlGroup(val id: String, val name: String, val rep: DlItem, val items: List<DlItem>)
+
+internal fun groupDownloads(list: List<DlItem>): List<DlGroup> =
+    list.groupBy { it.id }.map { (id, v) ->
+        val rep = v.maxByOrNull { it.updatedAt }!!
+        DlGroup(id, rep.name, rep, v.sortedWith(compareBy({ it.season }, { it.episode })))
+    }.sortedByDescending { it.rep.updatedAt }
+
+internal fun countLabel(items: List<DlItem>): String {
+    val n = items.size
+    return if (items.any { it.isEpisode }) (if (n == 1) "1 episódio" else "$n episódios") else (if (n == 1) "1 filme" else "$n filmes")
+}
+
+internal fun fmtSize(bytes: Long): String {
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 1000.0) String.format(Locale("pt", "BR"), "%.1f GB", mb / 1024.0)
+    else String.format(Locale("pt", "BR"), "%d MB", mb.toLong().coerceAtLeast(if (bytes > 0) 1L else 0L))
+}
+
+internal fun fmtGb(v: Float): String = String.format(Locale("pt", "BR"), "%.1f", v)
 
 /**
- * Tela de Downloads com a mesma organização da inspiração: cabeçalho com voltar e
- * o atalho de TV, o acesso às configurações e, quando ainda não há nada baixado,
- * o convite para ativar os downloads com os pôsteres em leque.
+ * Tela de Downloads: gear do Smart Downloads, lápis para editar, os títulos baixados
+ * agrupados com a contagem de episódios e o tamanho, e o convite ao "Downloads para você".
  */
 @Composable
 fun DownloadsScreen(vm: AppViewModel, onBack: () -> Unit) {
-    val saved = vm.downloadItems()
-    var settings by remember { mutableStateOf(false) }
+    // Subpáginas deslizam como as outras telas do app (entram pela direita, voltam pela esquerda).
+    AnimatedContent(
+        targetState = vm.dlSub,
+        transitionSpec = {
+            val forward = targetState != null
+            val spec = if (forward) {
+                slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it }
+                    .togetherWith(slideOutHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { -it / 5 } + fadeOut(tween(Motion.EnterMs)))
+            } else {
+                (slideInHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { -it / 5 } + fadeIn(tween(Motion.ExitMs)))
+                    .togetherWith(slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it })
+            }
+            spec.targetContentZIndex = if (forward) 1f else -1f
+            spec.using(SizeTransform(clip = false))
+        },
+        label = "downloadsPages",
+    ) { sub ->
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            when {
+                sub == "smart" -> SmartSettingsScreen(vm) { vm.dlSub = null }
+                sub == "start" -> SmartStartScreen(vm) { vm.dlSub = null }
+                sub != null && sub.startsWith("title:") -> TitleDownloads(vm, sub.removePrefix("title:")) { vm.dlSub = null }
+                else -> DownloadsMain(vm, onBack)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ScreenHeader(title: String, onBack: () -> Unit, cast: Boolean = true, focus: FocusRequester? = null) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.clip(CircleShape).then(if (focus != null) Modifier.focusRequester(focus) else Modifier)
+                .clickable { onBack() }.padding(horizontal = 12.dp, vertical = 12.dp),
+        ) { LIcon("back", Color.White, 26.dp, stroke = 2f) }
+        Text(
+            title, fontSize = 25.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(start = 8.dp),
+        )
+        if (cast) CastButton(26.dp)
+    }
+}
+
+@Composable
+private fun DownloadsMain(vm: AppViewModel, onBack: () -> Unit) {
+    val all = vm.downloadItems()
+    val manual = groupDownloads(all.filter { !it.smart })
+    val smart = groupDownloads(all.filter { it.smart })
+    var editing by remember { mutableStateOf(false) }
     val backFocus = remember { FocusRequester() }
     val blocked = vm.detail != null || vm.playing != null || vm.showProfileSheet
     if (BuildConfig.TV) {
@@ -78,133 +182,198 @@ fun DownloadsScreen(vm: AppViewModel, onBack: () -> Unit) {
             }
         }
     }
+    val name = vm.user?.name.orEmpty()
+    fun openSmart() { vm.dlSub = "smart" }
 
     Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier.clip(CircleShape).focusRequester(backFocus).clickable { onBack() }.padding(horizontal = 10.dp, vertical = 12.dp),
-            ) { LIcon("back", Color.White, 26.dp, stroke = 2f) }
-            Text(
-                "Downloads", fontSize = 25.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f).padding(start = 8.dp),
-            )
-            CastButton(26.dp)
-        }
-
-        if (saved.isNotEmpty()) {
-            SavedDownloads(vm, saved) { settings = true }
-            return@Column
-        }
-
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState())
-                .padding(bottom = 120.dp),
-        ) {
-            // Atalho para as configurações de download.
+        ScreenHeader("Downloads", onBack, focus = backFocus)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 130.dp)) {
             Row(
-                Modifier.fillMaxWidth().clickable { settings = true }
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                LIcon("cog", Color.White, 26.dp, stroke = 1.7f)
-                Text(
-                    "Smart Downloads", fontSize = 21.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(start = 14.dp),
-                )
+                Row(
+                    Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { openSmart() }.padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LIcon("cog", Color.White, 30.dp, stroke = 1.7f)
+                    Text("Smart Downloads", fontSize = 21.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 14.dp))
+                }
+                if (all.isNotEmpty()) {
+                    Box(Modifier.clip(CircleShape).clickable { editing = !editing }.padding(10.dp)) {
+                        if (editing) Text("Concluir", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        else LIcon("edit", Color.White, 26.dp, stroke = 1.8f)
+                    }
+                }
             }
 
-            Text(
-                "Ative o Downloads para você",
-                fontSize = 23.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 24.dp).padding(top = 24.dp),
-            )
-            Text(
-                "Vamos baixar filmes e séries especialmente para você, então sempre vai ter algo para assistir.",
-                color = Muted, fontSize = 17.sp, lineHeight = 26.sp,
-                modifier = Modifier.padding(horizontal = 24.dp).padding(top = 12.dp),
-            )
+            if (manual.isNotEmpty()) {
+                Row(
+                    Modifier.padding(start = 20.dp, top = 30.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ProfileAvatar(name, 28.dp, corner = 0.1f)
+                    Text(name, fontSize = 21.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 12.dp))
+                }
+                manual.forEach { g -> GroupRow(vm, g, editing) }
+            }
 
-            Fan(vm)
+            if (vm.smartForYou) {
+                Row(
+                    Modifier.padding(start = 20.dp, end = 20.dp, top = 36.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LIcon("dlsmart", Color.White, 30.dp, stroke = 1.8f)
+                    Column(Modifier.padding(start = 14.dp)) {
+                        Text("Downloads para você", fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                            LIcon("clock", Muted, 18.dp, stroke = 1.8f)
+                            Text(updatedText(vm.smartUpdatedAt), color = Muted, fontSize = 17.sp, modifier = Modifier.padding(start = 6.dp))
+                        }
+                    }
+                }
+                if (smart.isEmpty()) {
+                    Text(
+                        "Estamos escolhendo filmes e séries para você. Os downloads começam quando você estiver em uma rede Wi-Fi.",
+                        color = Muted, fontSize = 16.sp, lineHeight = 23.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                    )
+                }
+                smart.forEach { g -> GroupRow(vm, g, editing) }
+            }
 
-            Box(
-                Modifier.padding(start = 24.dp, end = 24.dp, top = 22.dp).fillMaxWidth().height(52.dp)
-                    .clip(RoundedCornerShape(4.dp)).background(Accent).clickable { settings = true },
-                contentAlignment = Alignment.Center,
-            ) { Text("Configurar", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Color.White) }
-
-            Box(
-                Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp).fillMaxWidth().height(52.dp)
-                    .clip(RoundedCornerShape(4.dp)).background(Soft)
-                    .clickable { vm.goHome() },
-                contentAlignment = Alignment.Center,
-            ) {
+            if (!vm.smartForYou) {
+                if (manual.isNotEmpty()) {
+                    Box(Modifier.padding(horizontal = 24.dp).padding(top = 38.dp).fillMaxWidth().height(1.dp).background(Color(0xFF2E2E31)))
+                }
                 Text(
-                    "Encontre mais títulos para baixar", fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
-                    color = Color.White, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    "Ative o Downloads para você",
+                    fontSize = 23.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 24.dp).padding(top = if (manual.isNotEmpty()) 26.dp else 40.dp),
                 )
+                Text(
+                    "Vamos baixar filmes e séries especialmente para você, então sempre vai ter algo para assistir.",
+                    color = Muted, fontSize = 18.sp, lineHeight = 28.sp,
+                    modifier = Modifier.padding(horizontal = 24.dp).padding(top = 12.dp),
+                )
+                Fan(vm)
+                Box(
+                    Modifier.padding(start = 24.dp, end = 24.dp, top = 22.dp).fillMaxWidth().height(54.dp)
+                        .clip(RoundedCornerShape(4.dp)).background(DlBlue)
+                        .clickable { vm.dlSub = if (vm.smartConfigured()) "smart" else "start" },
+                    contentAlignment = Alignment.Center,
+                ) { Text("Configurar", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Color.White) }
+            }
+
+            Box(Modifier.fillMaxWidth().padding(top = if (vm.smartForYou) 48.dp else 22.dp), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.clip(RoundedCornerShape(4.dp)).background(DlSoft)
+                        .clickable { vm.goHome() }.padding(horizontal = 38.dp, vertical = 15.dp),
+                ) {
+                    Text(
+                        "Encontre mais títulos para baixar", fontSize = 19.sp, fontWeight = FontWeight.SemiBold,
+                        color = Color.White, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
-
-    if (settings) DownloadSettings(vm) { settings = false }
 }
 
-/** Lista dos títulos baixados ou baixando no armazenamento interno do aplicativo. */
+private fun updatedText(t: Long): String {
+    if (t <= 0L) return "Aguardando o primeiro download"
+    val min = (System.currentTimeMillis() - t) / 60_000L
+    return when {
+        min < 2 -> "Atualizada agora mesmo"
+        min < 60 -> "Atualizada há $min min"
+        min < 60 * 24 -> "Atualizada há ${min / 60} h"
+        else -> "Atualizada há ${min / (60 * 24)} d"
+    }
+}
+
+/** Linha de um título: miniatura 16:9, nome, "N episódios | X MB" e a seta para os episódios. */
 @Composable
-private fun ColumnScope.SavedDownloads(
-    vm: AppViewModel,
-    list: List<DlItem>,
-    onSmart: () -> Unit,
-) {
-    Column(Modifier.weight(1f)) {
-        Row(
-            Modifier.fillMaxWidth().clickable { onSmart() }.padding(horizontal = 20.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            LIcon("cog", Color.White, 24.dp, stroke = 1.7f)
-            Text("Smart Downloads", fontSize = 19.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 12.dp))
+private fun GroupRow(vm: AppViewModel, g: DlGroup, editing: Boolean) {
+    val bytes = g.items.sumOf { vm.dlBytes(it.key) }
+    val downloading = g.items.filter { it.status == "downloading" }
+    val waiting = g.items.count { it.status == "waiting" }
+    val busyTotal = downloading.size + waiting
+    Row(
+        Modifier.fillMaxWidth().clickable { if (!editing) vm.dlSub = "title:${g.id}" }
+            .padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(150.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(3.dp)).background(Color(0xFF1C1C1C))) {
+            Cover(
+                g.rep.background ?: g.rep.poster, vm.title(g.name), Modifier.fillMaxSize(),
+                fallbackUrl = g.rep.poster, id = g.id, kind = "background",
+            )
         }
-        LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 130.dp)) {
-            items(list, key = { it.key }) { d ->
+        Column(Modifier.weight(1f).padding(start = 14.dp, end = 6.dp)) {
+            Text(vm.title(g.name), fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("${countLabel(g.items)} | ${fmtSize(bytes)}", color = Muted, fontSize = 17.sp, modifier = Modifier.padding(top = 2.dp))
+            when {
+                downloading.isNotEmpty() -> Text("Baixando 1 de $busyTotal", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 5.dp))
+                waiting > 0 -> Text("Aguardando Wi-Fi", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = DlWaitBlue, modifier = Modifier.padding(top = 5.dp))
+            }
+        }
+        if (editing) {
+            Box(Modifier.clip(CircleShape).clickable { vm.deleteDownloads(g.items.map { it.key }) }.padding(10.dp)) {
+                LIcon("trash", Color.White, 26.dp, stroke = 1.8f)
+            }
+        } else {
+            LIcon("chev", Color.White, 24.dp, stroke = 2.2f, rotate = -90f, modifier = Modifier.padding(end = 8.dp))
+        }
+    }
+}
+
+/** Episódios (ou o filme) baixados de um título. */
+@Composable
+private fun TitleDownloads(vm: AppViewModel, id: String, onBack: () -> Unit) {
+    val items = vm.downloadItems().filter { it.id == id }.sortedWith(compareBy({ it.season }, { it.episode }))
+    LaunchedEffect(items.isEmpty()) { if (items.isEmpty()) onBack() }
+    val title = items.firstOrNull()?.let { vm.title(it.name) } ?: ""
+    Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()) {
+        ScreenHeader(title, onBack)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 130.dp)) {
+            items.forEach { d ->
                 val done = d.status == "done"
                 Row(
                     Modifier.fillMaxWidth().clickable {
                         if (done) vm.playDownloaded(d) else if (d.status == "failed") vm.openDetail(d.toMeta())
-                    }.padding(vertical = 8.dp),
+                    }.padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.width(126.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp)).background(Color(0xFF1C1C1C))) {
+                    Box(Modifier.width(150.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(3.dp)).background(Color(0xFF1C1C1C))) {
                         Cover(
                             d.background ?: d.poster, vm.title(d.name), Modifier.fillMaxSize(),
                             fallbackUrl = d.poster, id = d.id, kind = "background",
                         )
-                    }
-                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        val title = if (d.isEpisode) "${vm.title(d.name)} · T${d.season}:E${d.episode}" else vm.title(d.name)
-                        Text(
-                            title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        )
-                        val sub = when {
-                            done -> "Baixado · disponível sem internet"
-                            d.status == "downloading" -> if (d.progress >= 0) "Baixando… ${d.progress}%" else "Baixando…"
-                            else -> d.message ?: "Download não concluído"
-                        }
-                        Text(sub, color = Muted, fontSize = 12.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (done) Box(Modifier.align(Alignment.Center)) { PlayCircle(30.dp) }
                         if (d.status == "downloading") {
-                            Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF2A2A2E))) {
-                                val frac = if (d.progress >= 0) d.progress / 100f else 0.35f
-                                Box(Modifier.fillMaxWidth(frac.coerceIn(0f, 1f)).fillMaxSize().background(Accent))
+                            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp).background(Color(0x66000000))) {
+                                val f = if (d.progress >= 0) d.progress / 100f else 0.3f
+                                Box(Modifier.fillMaxWidth(f.coerceIn(0f, 1f)).fillMaxSize().background(Gold))
                             }
                         }
                     }
-                    if (done) {
-                        LIcon("play", Color.White, 26.dp)
+                    Column(Modifier.weight(1f).padding(start = 14.dp, end = 6.dp)) {
+                        val t = if (d.isEpisode) "${d.episode}. ${d.epTitle.ifBlank { "Episódio ${d.episode}" }}" else vm.title(d.name)
+                        Text(t, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        val sub = when (d.status) {
+                            "done" -> (if (d.isEpisode) "T${d.season} | " else "") + fmtSize(vm.dlBytes(d.key))
+                            "downloading" -> if (d.progress >= 0) "Baixando… ${d.progress}%" else "Baixando…"
+                            "waiting" -> "Aguardando Wi-Fi"
+                            else -> d.message ?: "Download não concluído"
+                        }
+                        Text(
+                            sub, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            color = if (d.status == "waiting") DlWaitBlue else Muted,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
                     }
-                    Box(Modifier.clickable { vm.deleteDownload(d.key) }.padding(8.dp)) {
-                        LIcon("close", Muted, 18.dp)
+                    Box(Modifier.clip(CircleShape).clickable { vm.deleteDownload(d.key) }.padding(10.dp)) {
+                        LIcon("trash", Muted, 24.dp, stroke = 1.8f)
                     }
                 }
             }
@@ -212,24 +381,23 @@ private fun ColumnScope.SavedDownloads(
     }
 }
 
-/** Três pôsteres em leque sobre o círculo, como na referência. */
+/** Três pôsteres em leque sobre o círculo. */
 @Composable
-private fun Fan(vm: AppViewModel) {
-    val pool = remember(vm.homeRows) {
-        vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) }.distinctBy { it.id }
+internal fun Fan(vm: AppViewModel, scale: Float = 1f) {
+    val pool = remember(vm.homeRows, vm.recs) {
+        (vm.recs + vm.homeRows.flatMap { it.items }).filter { !Artwork.isChannel(it) && it.poster != null }.distinctBy { it.id }
     }
-    val fan = pool.filter { it.poster != null }.take(3)
-    val picked: List<Meta> = if (fan.size == 3) fan else {
+    val picked: List<Meta> = if (pool.size >= 3) pool.take(3) else {
         val extra = (vm.user?.list.orEmpty().map { it.toMeta() } + vm.historyList().map { it.toMeta() })
             .filter { !Artwork.isChannel(it) && it.poster != null }
-        (fan + extra).distinctBy { it.id }.take(3)
+        (pool + extra).distinctBy { it.id }.take(3)
     }
-    Box(Modifier.fillMaxWidth().height(270.dp).padding(top = 10.dp), contentAlignment = Alignment.BottomCenter) {
-        Box(Modifier.align(Alignment.BottomCenter).size(250.dp).clip(CircleShape).background(Color(0xFF1D1D21)))
+    Box(Modifier.fillMaxWidth().height((270 * scale).dp).padding(top = 10.dp), contentAlignment = Alignment.BottomCenter) {
+        Box(Modifier.align(Alignment.BottomCenter).size((250 * scale).dp).clip(CircleShape).background(Color(0xFF2A2A2D)))
         if (picked.size >= 3) {
-            FanPoster(picked[0], -9f, (-72).dp, 110.dp)
-            FanPoster(picked[2], 9f, 72.dp, 110.dp)
-            FanPoster(picked[1], 0f, 0.dp, 132.dp)
+            FanPoster(picked[0], -9f, (-72 * scale).dp, (110 * scale).dp)
+            FanPoster(picked[2], 9f, (72 * scale).dp, (110 * scale).dp)
+            FanPoster(picked[1], 0f, 0.dp, (132 * scale).dp)
         }
     }
 }
@@ -243,71 +411,6 @@ private fun FanPoster(m: Meta, angle: Float, dx: Dp, w: Dp) {
         Cover(
             m.poster, m.name, Modifier.fillMaxSize(),
             fallbackUrl = m.background, id = m.id, kind = "poster",
-        )
-    }
-}
-
-/** Preferências de download que valem de verdade no aplicativo. */
-@Composable
-private fun DownloadSettings(vm: AppViewModel, onClose: () -> Unit) {
-    val closeFocus = remember { FocusRequester() }
-    if (BuildConfig.TV) {
-        LaunchedEffect(Unit) {
-            delay(100)
-            runCatching { closeFocus.requestFocus() }
-        }
-    }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            Box(
-                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f))
-                    .then(if (BuildConfig.TV) Modifier.focusProperties { canFocus = false } else Modifier)
-                    .clickable { onClose() },
-            )
-            Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                    .background(Color(0xFF17171B)).navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Downloads", fontSize = 21.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Box(
-                        Modifier.clip(CircleShape).focusRequester(closeFocus).clickable { onClose() }.padding(6.dp),
-                    ) { LIcon("close", Color.White, 22.dp) }
-                }
-                SettingRow(
-                    "Baixar somente no Wi-Fi",
-                    "Evita gastar os dados do celular. Se estiver no 4G, o download só começa quando você voltar para o Wi-Fi.",
-                    vm.dlWifiOnly,
-                ) { vm.changeDlWifiOnly(it) }
-                SettingRow(
-                    "Economizar espaço",
-                    "Baixa a versão mais leve disponível da fonte, em vez da melhor qualidade.",
-                    vm.dlSaver,
-                ) { vm.changeDlSaver(it) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingRow(title: String, text: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().padding(top = 18.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.5.sp)
-            Text(text, color = Muted, fontSize = 12.5.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 4.dp))
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            modifier = Modifier.tvFocusRing(RoundedCornerShape(50)),
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White, checkedTrackColor = Accent,
-                uncheckedThumbColor = Muted, uncheckedTrackColor = Soft, uncheckedBorderColor = Soft,
-            ),
         )
     }
 }

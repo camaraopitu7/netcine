@@ -240,10 +240,10 @@ private fun Header(vm: AppViewModel, name: String) {
         Box(Modifier.clip(CircleShape).clickable { vm.downloadsOpen = true }.padding(9.dp)) {
             LIcon("download", Color.White, 25.dp, stroke = 1.8f)
         }
-        Box(Modifier.clip(CircleShape).clickable { vm.openPrefs() }.padding(9.dp)) {
+        Box(Modifier.clip(CircleShape).clickable { vm.openNotifications() }.padding(9.dp)) {
             LIcon("bell", Color.White, 25.dp, stroke = 1.8f)
-            // O pontinho vermelho só aparece quando as notificações estão desligadas.
-            if (!vm.notificationsOn) {
+            // O pontinho vermelho aparece quando há novidades na página de notificações.
+            if (vm.hasNotifications()) {
                 Box(
                     Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 2.dp)
                         .size(7.dp).clip(CircleShape).background(Gold),

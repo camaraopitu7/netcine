@@ -8,9 +8,13 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.lumen.app.ui.DlLook
+import com.lumen.app.ui.dlLook
+import com.lumen.app.ui.dlLookOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -48,7 +52,22 @@ data class ResumeTarget(
     val isNext: Boolean,
 )
 
+/** Pedido de download feito em dados móveis com "somente Wi-Fi" ligado. */
+data class WifiPrompt(val m: Meta, val video: Video?, val season: Int)
+
+/** Um aviso da página de notificações do aplicativo. */
+data class NotifItem(
+    val title: String,
+    val text: String,
+    val whenMs: Long,
+    val thumb: String?,
+    val id: String,
+    val meta: Meta,
+    val stacked: Boolean = false,
+)
+
 private const val LOCAL_PROFILE = "perfil"
+private const val GB = 1024f * 1024f * 1024f
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = Repository(app)
@@ -330,6 +349,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         ProfilePrefs.init(app)
         TrailerSound.init(app)
         reload()
+        watchNetwork()
+        startSmartLoop()
         profiles = users.knownUsers()
         // Mantém os dados de versões antigas; na primeira vez, a tela pede para criar um perfil.
         var start = if (users.signedOut) null else
@@ -1464,6 +1485,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Itens de download observáveis pela tela: baixando, baixados e falhos. */
     fun downloadItems(): List<DlItem> = downloads.items()
 
+    /** Bytes já no aparelho para um download (pronto ou parcial). */
+    fun dlBytes(key: String): Long = downloads.sizeBytes(key)
+
+    fun deleteDownloads(keys: List<String>) {
+        keys.forEach { downloads.delete(it) }
+        toast(if (keys.size > 1) "Downloads removidos" else "Download removido")
+    }
+
     fun deleteDownload(key: String) {
         downloads.delete(key)
         toast("Download removido")
@@ -2450,31 +2479,107 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         downloads.saver = value
     }
 
-    /** Só baixa no Wi-Fi quando a pessoa pediu; avisa e devolve false se estiver no celular. */
-    private fun canDownloadNow(): Boolean {
-        if (!dlWifiOnly) return true
-        val cm = getApplication<Application>()
-            .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
-        val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
-        val onWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        if (!onWifi) {
-            toast("Conecte-se ao Wi-Fi para baixar. Você pode mudar isso em Downloads > Configurar.")
-            return false
-        }
-        return true
+    private fun onWifiNow(): Boolean = isOnWifi(getApplication<Application>())
+
+    /** Downloads pedidos que ainda não começaram (buscando a fonte): mostram o anel tracejado. */
+    private val dlPending = mutableStateMapOf<String, Boolean>()
+
+    fun dlLookKey(key: String): DlLook = dlLook(downloads.stateItem(key), dlPending[key] == true)
+
+    fun dlSeasonLook(m: Meta, season: Int): DlLook =
+        dlLookOf(sortedVideos(m).filter { it.season == season }.map { dlLookKey(it.id) })
+
+    // ---------------------------------------------------------------- Aguardando Wi-Fi
+
+    /** Pedido feito no 4G com "somente Wi-Fi" ligado: a tela pergunta "Baixar agora" ou "OK". */
+    var wifiPrompt by mutableStateOf<WifiPrompt?>(null); private set
+
+    /** "Baixar agora": baixa mesmo com os dados móveis. */
+    fun wifiPromptNow() {
+        val p = wifiPrompt ?: return
+        wifiPrompt = null
+        if (p.season > 0) downloadSeason(p.m, p.season, force = true)
+        else download(p.m, p.video, force = true)
     }
 
-    fun download(m: Meta, video: Video?) {
+    /** "OK": fica na fila como "Aguardando" e começa sozinho quando o Wi-Fi conectar. */
+    fun wifiPromptWait() {
+        val p = wifiPrompt ?: return
+        wifiPrompt = null
+        if (p.season > 0) {
+            sortedVideos(p.m).filter { it.season == p.season }
+                .filter { downloads.localUri(it.id) == null && !downloads.isStarted(it.id) }
+                .forEach { downloads.markWaiting(it.id, p.m, it) }
+        } else {
+            downloads.markWaiting(p.video?.id ?: p.m.id, p.m, p.video)
+        }
+        refreshBackground()
+    }
+
+    private var networkWatching = false
+
+    /** Observa a rede: quando o Wi-Fi volta, retoma o que estava aguardando e roda o Smart Downloads. */
+    private fun watchNetwork() {
+        if (networkWatching) return
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        networkWatching = true
+        var lastWifi = false
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: android.net.Network, caps: NetworkCapabilities) {
+                    val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    if (wifi && !lastWifi) viewModelScope.launch { delay(1_500); onWifiBack() }
+                    lastWifi = wifi
+                }
+                override fun onLost(network: android.net.Network) { lastWifi = false }
+            })
+        }
+    }
+
+    private suspend fun onWifiBack() {
+        resumeWaiting()
+        smartTick()
+    }
+
+    private suspend fun resumeWaiting() {
+        if (!onWifiNow()) return
+        for (d in downloads.waiting()) {
+            val v = if (d.isEpisode) Video(
+                id = d.key, title = d.epTitle.ifBlank { "Episódio" }, season = d.season,
+                episode = d.episode, released = null, thumbnail = null,
+            ) else null
+            val list = runCatching { cachedStreams(d.type, d.key) }.getOrDefault(emptyList())
+            val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
+            if (downloads.start(d.key, d.toMeta(), v, ordered, smart = d.smart)) keepAlive()
+            else {
+                downloads.delete(d.key)
+                toast("Sem fonte de download para ${d.label}.")
+            }
+        }
+    }
+
+    fun download(m: Meta, video: Video?, force: Boolean = false) {
         val key = video?.id ?: m.id
+        if (downloads.stateItem(key)?.status == "waiting") { toast("Este download começa quando você estiver no Wi-Fi."); return }
+        val busy = downloads.localUri(key) != null || downloads.isStarted(key)
+        if (!force && !busy && dlWifiOnly && !onWifiNow()) { wifiPrompt = WifiPrompt(m, video, 0); return }
         viewModelScope.launch {
-            if (downloads.localUri(key) != null) { toast("Já está baixado. Veja em Downloads."); return@launch }
-            if (downloads.isStarted(key)) { toast("O download já foi iniciado. Acompanhe em Downloads."); return@launch }
-            if (!canDownloadNow()) return@launch
+            dlPending[key] = true
+            try { downloadInner(m, video, key, force) } finally { dlPending.remove(key) }
+        }
+    }
+
+    private suspend fun downloadInner(m: Meta, video: Video?, key: String, force: Boolean) {
+        run {
+            if (downloads.localUri(key) != null) { toast("Já está baixado. Veja em Downloads."); return@run }
+            if (downloads.isStarted(key)) { toast("O download já foi iniciado. Acompanhe em Downloads."); return@run }
             toast("Preparando o download…")
             val list = cachedStreams(m.type, key)
             // Com "Economizar espaço" ligado, começa pela versão mais leve da fonte.
             val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-            val ok = downloads.start(key, m, video, ordered)
+            val ok = downloads.start(key, m, video, ordered, force = force)
+            if (ok) keepAlive()
             toast(
                 when {
                     ok -> "Download iniciado. Acompanhe em Downloads."
@@ -2486,14 +2591,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Baixa todos os episódios da temporada, um depois do outro, e avisa o resultado no fim. */
-    fun downloadSeason(m: Meta, season: Int) {
+    fun downloadSeason(m: Meta, season: Int, force: Boolean = false) {
         val eps = if (season <= 0) emptyList() else sortedVideos(m).filter { it.season == season }
         if (eps.isEmpty()) { toast("Não achei episódios desta temporada."); return }
+        if (!force && dlWifiOnly && !onWifiNow()) {
+            if (eps.any { downloads.stateItem(it.id)?.status != "waiting" && !downloads.isStarted(it.id) }) {
+                wifiPrompt = WifiPrompt(m, null, season)
+            } else toast("Esta temporada começa quando você estiver no Wi-Fi.")
+            return
+        }
         viewModelScope.launch {
-            if (!canDownloadNow()) return@launch
             toast("Preparando ${eps.size} episódios…")
             val pending = eps.filter { downloads.localUri(it.id) == null && !downloads.isStarted(it.id) }
             if (pending.isEmpty()) { toast("Esta temporada já foi baixada."); return@launch }
+            pending.forEach { dlPending[it.id] = true }
+            try {
             // Busca as fontes de todos os episódios em paralelo: a espera de um
             // add-on lento não soma episódio por episódio antes de começar.
             val ready = coroutineScope {
@@ -2505,8 +2617,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             var failed = 0
             for ((v, list) in ready) {
                 val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-                val ok = downloads.start(v.id, m, v, ordered)
-                if (ok) started++ else failed++
+                val ok = downloads.start(v.id, m, v, ordered, force = force)
+                if (ok) { started++; keepAlive() } else failed++
             }
             toast(
                 when {
@@ -2515,7 +2627,325 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     else -> noSourceMessage(m.type, eps.first().id)
                 },
             )
+            } finally {
+                pending.forEach { dlPending.remove(it.id) }
+            }
         }
+    }
+
+    // ---------------------------------------------------------------- Smart Downloads
+
+    private val smartP = AppPrefs.open(app, "netcine_smart")
+
+    /** "Baixe o próximo episódio": ao terminar um episódio baixado, baixa o seguinte e apaga o visto. */
+    var smartNext by mutableStateOf(smartP.getBoolean("next", true)); private set
+
+    /** "Downloads para você": baixa títulos sozinho, dentro do espaço reservado. */
+    var smartForYou by mutableStateOf(smartP.getBoolean("foryou", false)); private set
+    var smartUpdatedAt by mutableLongStateOf(smartP.getLong("updated", 0L)); private set
+    private val smartGbMap = mutableStateMapOf<String, Float>()
+    private var smartBusy = false
+
+    /** Espaço (GB) reservado a um perfil. */
+    fun smartGb(name: String): Float {
+        val k = name.trim().lowercase()
+        return smartGbMap[k] ?: smartP.getFloat("gb|$k", 0f)
+    }
+
+    /** Soma reservada por todos os perfis, em GB (0 quando o recurso está desligado). */
+    fun smartAllocatedGb(): Float {
+        if (!smartForYou) return 0f
+        val names = (profiles + listOfNotNull(user?.name)).distinctBy { it.trim().lowercase() }
+        return names.sumOf { smartGb(it).toDouble() }.toFloat()
+    }
+
+    fun smartSetGb(name: String, gb: Float) {
+        val k = name.trim().lowercase()
+        val v = gb.coerceIn(0f, smartMaxGb(name))
+        smartGbMap[k] = v
+        smartP.edit().putFloat("gb|$k", v).apply()
+        kickSmart()
+    }
+
+    /** Máximo que ainda cabe: espaço livre do aparelho menos o reservado aos outros perfis. */
+    fun smartMaxGb(name: String): Float {
+        val others = profiles.filter { !it.equals(name, true) }.sumOf { smartGb(it).toDouble() }.toFloat()
+        val free = freeBytes() / GB
+        return (free - others).coerceAtLeast(0f).let { (it * 2).toInt() / 2f }
+    }
+
+    fun freeBytes(): Long = runCatching {
+        val sf = android.os.StatFs(getApplication<Application>().filesDir.absolutePath)
+        sf.availableBytes + downloads.smartBytes()
+    }.getOrDefault(0L)
+
+    fun totalBytes(): Long = runCatching {
+        android.os.StatFs(getApplication<Application>().filesDir.absolutePath).totalBytes
+    }.getOrDefault(1L)
+
+    fun smartSetNext(v: Boolean) {
+        smartNext = v
+        smartP.edit().putBoolean("next", v).apply()
+        refreshBackground()
+        kickSmart()
+    }
+
+    fun smartSetForYou(v: Boolean) {
+        val name = user?.name
+        if (v && name != null && smartGb(name) <= 0f) smartSetGb(name, minOf(3f, smartMaxGb(name)))
+        smartForYou = v
+        smartP.edit().putBoolean("foryou", v).apply()
+        if (v) smartSkip.clear()
+        refreshBackground()
+        kickSmart()
+    }
+
+    /** Primeira configuração ("Vamos começar"): reserva o espaço e liga. */
+    fun smartActivate(gb: Float) {
+        val name = user?.name ?: return
+        smartSetGb(name, gb)
+        smartForYou = true
+        smartP.edit().putBoolean("foryou", true).apply()
+        smartSkip.clear()
+        refreshBackground()
+        kickSmart()
+    }
+
+    /** True quando a pessoa já configurou o "Downloads para você" alguma vez. */
+    fun smartConfigured(): Boolean = smartP.getBoolean("configured", false)
+
+    fun smartMarkConfigured() { smartP.edit().putBoolean("configured", true).apply() }
+
+    /** Itens baixados pelo "Downloads para você". */
+    fun smartItems(): List<DlItem> = downloadItems().filter { it.smart }
+
+    /** Espaço ocupado pelos downloads automáticos, em bytes. */
+    fun smartBytes(): Long = downloads.smartBytes()
+
+    var dlSub by mutableStateOf<String?>(null)   // null, "smart", "start" ou "title:<id>"
+
+    private val smartSkip = HashSet<String>()
+    private var smartKick: Job? = null
+
+    private fun kickSmart() {
+        smartKick?.cancel()
+        smartKick = viewModelScope.launch { delay(600); smartTick() }
+    }
+
+    private fun smartTouch() {
+        smartUpdatedAt = System.currentTimeMillis()
+        smartP.edit().putLong("updated", smartUpdatedAt).apply()
+    }
+
+    private fun startSmartLoop() {
+        viewModelScope.launch {
+            delay(4_000)
+            refreshBackground()
+            onWifiBack()
+            while (true) {
+                delay(30_000)
+                smartTick()
+            }
+        }
+    }
+
+    /** Baixa um item pedido pelo Smart Downloads (só no Wi-Fi). Devolve true se começou. */
+    private suspend fun smartFetch(m: Meta, v: Video?, smart: Boolean): Boolean {
+        val key = v?.id ?: m.id
+        if (downloads.isStarted(key) || downloads.stateItem(key)?.status == "waiting") return false
+        val list = runCatching { cachedStreams(m.type, key) }.getOrDefault(emptyList())
+        if (list.isEmpty()) return false
+        val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
+        return downloads.start(key, m, v, ordered, smart = smart).also { if (it) keepAlive() }
+    }
+
+    /** Serviço em primeiro plano: o sistema não encerra o app no meio de um download. */
+    private fun keepAlive() {
+        runCatching {
+            androidx.core.content.ContextCompat.startForegroundService(
+                getApplication<Application>(), Intent(getApplication<Application>(), DownloadService::class.java),
+            )
+        }
+    }
+
+    /** Liga/desliga as verificações em segundo plano conforme o que está ativo. */
+    private fun refreshBackground() {
+        val ctx = getApplication<Application>()
+        if (smartNext || smartForYou) SmartBackground.schedulePeriodic(ctx) else SmartBackground.cancelPeriodic(ctx)
+        if (downloads.waiting().isNotEmpty()) SmartBackground.scheduleSoon(ctx)
+    }
+
+    /** Chamado pelo agendador do sistema com o app fechado: retoma esperas, roda o Smart e aguarda terminar. */
+    suspend fun smartBackgroundRun() {
+        val end = System.currentTimeMillis() + 8 * 60_000L
+        while (System.currentTimeMillis() < end && onWifiNow()) {
+            resumeWaiting()
+            smartTick()
+            if (downloads.items().none { it.status == "downloading" }) break
+            while (System.currentTimeMillis() < end && downloads.items().any { it.status == "downloading" }) delay(3_000)
+        }
+    }
+
+    private suspend fun metaWithVideos(type: String, id: String, fallback: Meta): Meta =
+        if (type != "series") fallback
+        else runCatching { repo.meta(addons, type, id) }.getOrNull()?.let { r ->
+            r.copy(poster = r.poster ?: fallback.poster, background = r.background ?: fallback.background)
+        } ?: fallback
+
+    /** Um passo do Smart Downloads. Só roda no Wi-Fi e uma vez por vez. */
+    private suspend fun smartTick() {
+        if (smartBusy) return
+        val u = user ?: return
+        smartBusy = true
+        try {
+            if (!onWifiNow()) return
+            if (smartNext) smartNextEpisode(u)
+            if (smartForYou) smartForYouStep(u)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        } finally {
+            smartBusy = false
+        }
+    }
+
+    /** Regra "Baixe o próximo episódio": episódio baixado já visto → baixa o seguinte e apaga o visto. */
+    private suspend fun smartNextEpisode(u: UserData) {
+        val seen = downloads.completed().filter { d ->
+            d.isEpisode && d.type == "series" && u.history[d.key]?.done == true
+        }
+        for (d in seen) {
+            val meta = metaWithVideos(d.type, d.id, d.toMeta())
+            val vids = sortedVideos(meta)
+            val idx = vids.indexOfFirst { it.id == d.key }
+            val next = vids.getOrNull(idx + 1)
+            if (idx < 0 || next == null) continue
+            when {
+                downloads.localUri(next.id) != null -> { downloads.delete(d.key); smartTouch() }
+                downloads.stateItem(next.id)?.status == "downloading" || downloads.stateItem(next.id)?.status == "waiting" -> Unit
+                else -> if (smartFetch(meta, next, smart = false)) smartTouch()
+            }
+        }
+    }
+
+    /** Regra "Downloads para você": mantém, dentro do espaço reservado, o que a pessoa vai querer ver. */
+    private suspend fun smartForYouStep(u: UserData) {
+        val budget = (smartAllocatedGb() * GB).toLong()
+        if (budget <= 0L) return
+        // 0) Tentativas que falharam saem da lista e não são repetidas nesta sessão.
+        for (d in downloads.items().filter { it.smart && it.status == "failed" }) {
+            smartSkip.add(d.key); downloads.delete(d.key)
+        }
+        // 1) Episódios/filmes já vistos até o fim saem para dar lugar a novos.
+        for (d in downloads.completed().filter { it.smart && u.history[it.key]?.done == true }) {
+            downloads.delete(d.key); smartTouch()
+        }
+        // 2) Se passou do espaço reservado, tira os mais antigos.
+        var used = downloads.smartBytes()
+        if (used > budget) {
+            val order = downloads.items().filter { it.smart }.sortedBy { it.updatedAt }
+            for (d in order) {
+                if (used <= budget) break
+                if (d.status == "downloading") smartSkip.add(d.key)
+                used -= downloads.sizeBytes(d.key)
+                downloads.delete(d.key)
+                smartTouch()
+            }
+        }
+        // 3) Um download por vez, e só se ainda sobra espaço.
+        if (downloads.items().any { it.smart && it.status == "downloading" }) return
+        if (downloads.smartBytes() >= budget - 20L * 1024 * 1024) return
+
+        for ((m, v) in smartCandidates(u)) {
+            val key = v?.id ?: m.id
+            if (key in smartSkip) continue
+            // Já existe (baixado à mão, baixando, esperando ou com falha): não mexe.
+            if (downloads.stateItem(key) != null) continue
+            if (smartFetch(m, v, smart = true)) { smartTouch(); return }
+            smartSkip.add(key)
+        }
+    }
+
+    /**
+     * Candidatos em ordem de prioridade: o que está sendo assistido (o episódio atual e o
+     * seguinte), o episódio depois do último visto, a Minha lista e, por fim, as recomendações.
+     */
+    private suspend fun smartCandidates(u: UserData): List<Pair<Meta, Video?>> {
+        val out = ArrayList<Pair<Meta, Video?>>()
+        val seenIds = HashSet<String>()
+        suspend fun addSeries(m: Meta, fromKey: String?, includeCurrent: Boolean) {
+            val meta = metaWithVideos(m.type, m.id, m)
+            val vids = sortedVideos(meta)
+            if (vids.isEmpty()) return
+            val idx = if (fromKey == null) -1 else vids.indexOfFirst { it.id == fromKey }
+            if (includeCurrent && idx >= 0) out += meta to vids[idx]
+            vids.getOrNull(idx + 1)?.let { out += meta to it }
+        }
+        // Em andamento
+        for (e in continueList().take(6)) {
+            if (!seenIds.add(e.id)) continue
+            if (e.type == "series") addSeries(e.toMeta(), e.key, true) else out += e.toMeta() to null
+        }
+        // Próximo depois do último visto
+        for (e in historyList().take(8)) {
+            if (!seenIds.add(e.id)) continue
+            if (e.type == "series" && e.done) addSeries(e.toMeta(), e.key, false)
+        }
+        // Minha lista
+        for (s in u.list.take(8)) {
+            if (!seenIds.add(s.id)) continue
+            if (s.type == "series") addSeries(s.toMeta(), null, false) else out += s.toMeta() to null
+        }
+        // Recomendações
+        for (m in recs.take(12)) {
+            if (!seenIds.add(m.id) || Artwork.isChannel(m)) continue
+            if (m.type == "series") addSeries(m, null, false) else out += m to null
+        }
+        return out.distinctBy { it.second?.id ?: it.first.id }
+    }
+
+    // ---------------------------------------------------------------- Notificações
+
+    var notifOpen by mutableStateOf(false)
+
+    fun openNotifications() { notifOpen = true }
+
+    /** Existe alguma novidade para mostrar no sino? */
+    fun hasNotifications(): Boolean =
+        downloads.completed().isNotEmpty() || continueList().isNotEmpty()
+
+    /** Avisos reais, montados do que aconteceu no aplicativo (downloads prontos, o que assistir...). */
+    fun notificationList(): List<NotifItem> {
+        val u = user ?: return emptyList()
+        val out = ArrayList<NotifItem>()
+        downloads.completed().forEach { d ->
+            out += NotifItem(
+                title = "Download concluído",
+                text = if (d.isEpisode) "${title(d.name)} · T${d.season}:E${d.episode}" else title(d.name),
+                whenMs = d.updatedAt, thumb = d.background ?: d.poster, id = d.id, meta = d.toMeta(), stacked = false,
+            )
+        }
+        continueList().take(6).forEach { e ->
+            out += NotifItem(
+                title = title(e.name), text = "Continue de onde parou",
+                whenMs = e.t, thumb = e.background ?: e.poster, id = e.id, meta = e.toMeta(), stacked = true,
+            )
+        }
+        u.history.values.filter { it.done }.groupBy { it.id }.map { (_, v) -> v.maxByOrNull { it.t }!! }
+            .sortedByDescending { it.t }.take(6).forEach { e ->
+                out += NotifItem(
+                    title = title(e.name), text = "O que você achou?",
+                    whenMs = e.t, thumb = e.background ?: e.poster, id = e.id, meta = e.toMeta(), stacked = true,
+                )
+            }
+        if (smartForYou && smartUpdatedAt > 0L && smartItems().isNotEmpty()) {
+            val s = smartItems().first()
+            out += NotifItem(
+                title = "Downloads para você", text = "Baixamos títulos para você assistir sem internet.",
+                whenMs = smartUpdatedAt, thumb = s.background ?: s.poster, id = s.id, meta = s.toMeta(), stacked = true,
+            )
+        }
+        return out.sortedByDescending { it.whenMs }.distinctBy { it.title + it.text }
     }
 
     // ---------------------------------------------------------------- reprodução

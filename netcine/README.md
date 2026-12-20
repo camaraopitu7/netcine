@@ -9,7 +9,7 @@ Código-fonte do aplicativo **Netcine** para Android.
 
 - `app/` — aplicativo Android em Kotlin e Jetpack Compose (edições celular e TV)
 - `core/` — núcleo auxiliar em Rust
-- `fallback/old/` — referência de versão (mantida em dia a cada release)
+- `gradle.properties` — versões do celular e da TV, lidas pelo build e pela publicação
 
 ## Apoie o Netcine
 
@@ -46,3 +46,11 @@ Desenvolvido por [@camaraopitu7](https://github.com/camaraopitu7) — assinatura
 ## Build
 
 O build oficial é feito pelo workflow em `.github/workflows/build.yml`.
+
+A cada push na `main` que altere `netcine/` ou `release-notes/`, o workflow compila os APKs e, se a compilação passar, publica sozinho o lançamento no GitHub Releases:
+
+1. As versões ficam em `netcine/gradle.properties` (`netcine.phone.versionName` e `netcine.tv.versionName`) e viram a tag `v<celular>-tv<tv>`.
+2. As notas do lançamento ficam em `release-notes/<tag>.md` (ex.: `release-notes/v1.0.15-tv0.1.19.md`).
+3. Os APKs são anexados com os nomes oficiais `Netcine-Android-<versão>.apk` e `Netcine-TV-<versão>.apk`.
+
+Para lançar uma nova versão, basta subir as versões em `gradle.properties`, adicionar o arquivo de notas e fazer push na `main`.

@@ -40,13 +40,15 @@ data class DlItem(
     val season: Int,
     val episode: Int,
     val epTitle: String,
-    /** "downloading", "done" ou "failed". */
+    /** "downloading", "done", "failed" ou "waiting" (aguardando Wi-Fi). */
     val status: String,
     /** 0 a 100; -1 quando o servidor não informa o tamanho. */
     val progress: Int,
     val file: String?,
     val message: String?,
     val updatedAt: Long,
+    /** Baixado automaticamente pelo "Downloads para você". */
+    val smart: Boolean = false,
 ) {
     val isEpisode: Boolean get() = season > 0 || episode > 0
     val label: String get() = if (isEpisode) "$name T$season:E$episode" else name
@@ -109,11 +111,16 @@ class Downloads(private val context: Context) {
                 season = o.optInt("season", 0),
                 episode = o.optInt("episode", 0),
                 epTitle = o.optString("epTitle", ""),
-                status = if (status == "done" && ok) "done" else "failed",
+                status = when {
+                    status == "done" && ok -> "done"
+                    status == "waiting" -> "waiting"
+                    else -> "failed"
+                },
                 progress = if (status == "done" && ok) 100 else 0,
                 file = if (status == "done" && ok) file else null,
                 message = message,
                 updatedAt = o.optLong("updatedAt", 0L),
+                smart = o.optBoolean("smart", false),
             )
             store[key] = item
             state[key] = item
@@ -128,7 +135,8 @@ class Downloads(private val context: Context) {
                     .put("poster", d.poster ?: JSONObject.NULL).put("background", d.background ?: JSONObject.NULL)
                     .put("genres", JSONArray(d.genres)).put("season", d.season).put("episode", d.episode)
                     .put("epTitle", d.epTitle).put("status", d.status).put("file", d.file ?: JSONObject.NULL)
-                    .put("message", d.message ?: JSONObject.NULL).put("updatedAt", d.updatedAt),
+                    .put("message", d.message ?: JSONObject.NULL).put("updatedAt", d.updatedAt)
+                    .put("smart", d.smart),
             )
         }
         prefs.edit().putString("items", arr.toString()).apply()
@@ -157,6 +165,55 @@ class Downloads(private val context: Context) {
         return !(path.endsWith(".m3u8", true) || path.endsWith("/m", true))
     }
 
+    private fun fileNameFor(key: String): String =
+        "netcine_" + key.hashCode().toString().replace('-', 'n') + ".mp4"
+
+    /** Estado atual de um download, observável pela interface. */
+    fun stateItem(key: String): DlItem? = state[key]
+
+    /** Bytes que este download já ocupa no aparelho (pronto ou parcial). */
+    fun sizeBytes(key: String): Long {
+        val d = state[key] ?: return 0L
+        if (d.status == "waiting") return 0L
+        val name = d.file ?: fileNameFor(key)
+        if (d.status == "done") return runCatching { File(dir, name).length() }.getOrDefault(0L)
+        val parts = dir.listFiles { f -> f.name.startsWith("$name.") && f.name.endsWith(".part") } ?: return 0L
+        return parts.sumOf { it.length() }
+    }
+
+    /** Espaço ocupado por todos os downloads automáticos ("Downloads para você"). */
+    fun smartBytes(): Long = state.values.filter { it.smart }.sumOf { sizeBytes(it.key) }
+
+    /** Itens que estão esperando o Wi-Fi para começar. */
+    fun waiting(): List<DlItem> =
+        state.values.filter { it.status == "waiting" }.sortedBy { it.updatedAt }
+
+    /** Marca um pedido como "Aguardando Wi-Fi": começa sozinho quando o Wi-Fi conectar. */
+    fun markWaiting(key: String, m: Meta, video: Video?) {
+        val cur = store[key]
+        if (cur?.status == "downloading" || cur?.status == "done") return
+        jobs.remove(key)?.cancel()
+        val item = DlItem(
+            key = key,
+            id = m.id,
+            type = m.type,
+            name = m.name,
+            poster = m.poster,
+            background = m.background,
+            genres = m.genres,
+            season = video?.season ?: 0,
+            episode = video?.episode ?: 0,
+            epTitle = video?.title ?: "",
+            status = "waiting",
+            progress = 0,
+            file = null,
+            message = null,
+            updatedAt = System.currentTimeMillis(),
+            smart = false,
+        )
+        update(item, save = true)
+    }
+
     /** Inicia o download e devolve true se foi aceito. */
     fun start(key: String, m: Meta, video: Video?, s: StreamItem): Boolean =
         start(key, m, video, listOf(s))
@@ -164,14 +221,20 @@ class Downloads(private val context: Context) {
     /**
      * Inicia o download tentando as fontes em ordem: se a primeira expirar, vier
      * como página HTML ou não entregar vídeo de verdade, passa para a próxima.
+     *
+     * @param force ignora a regra de "somente Wi-Fi" (a pessoa escolheu "Baixar agora").
+     * @param smart marca o item como parte do "Downloads para você".
      */
-    fun start(key: String, m: Meta, video: Video?, sources: List<StreamItem>): Boolean {
+    fun start(
+        key: String, m: Meta, video: Video?, sources: List<StreamItem>,
+        force: Boolean = false, smart: Boolean = false,
+    ): Boolean {
         val list = sources.filter { usableSource(it) }
         if (list.isEmpty()) return false
         val prev = store[key]
         if (prev?.status == "downloading" || prev?.status == "done") return true
         val now = System.currentTimeMillis()
-        val fileName = "netcine_" + key.hashCode().toString().replace('-', 'n') + ".mp4"
+        val fileName = fileNameFor(key)
         val item = DlItem(
             key = key,
             id = m.id,
@@ -188,11 +251,12 @@ class Downloads(private val context: Context) {
             file = fileName,
             message = null,
             updatedAt = now,
+            smart = smart || prev?.smart == true,
         )
         update(item, save = true)
         val previous = jobs[key]
         val job = scope.launch {
-            runDownload(item, list)
+            runDownload(item, list, force)
         }
         jobs[key] = job
         previous?.cancel()
@@ -202,14 +266,14 @@ class Downloads(private val context: Context) {
         return true
     }
 
-    private suspend fun runDownload(item: DlItem, sources: List<StreamItem>) {
+    private suspend fun runDownload(item: DlItem, sources: List<StreamItem>, force: Boolean = false) {
         val name = item.file ?: return
         // Arquivo temporário próprio de cada tentativa: um download antigo
         // cancelado não apaga o .part do novo que começou logo depois.
         val part = File(dir, "$name.${System.nanoTime()}.part")
         val started = System.currentTimeMillis()
         try {
-            if (settings.wifiOnlyDownload && !isOnWifi(context)) {
+            if (!force && settings.wifiOnlyDownload && !isOnWifi(context)) {
                 throw IOException("Conecte-se ao Wi-Fi para baixar.")
             }
             var lastError: Exception? = null
@@ -247,6 +311,18 @@ class Downloads(private val context: Context) {
         } catch (e: Exception) {
             runCatching { part.delete() }
             val cur = store[item.key] ?: return
+            // A rede caiu ou virou dados móveis no meio do caminho: em vez de dar
+            // o download como falho, deixa "Aguardando Wi-Fi" para retomar sozinho.
+            if (!force && settings.wifiOnlyDownload && !isOnWifi(context)) {
+                update(
+                    cur.copy(
+                        status = "waiting", progress = 0, file = null, message = null,
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                    save = true,
+                )
+                return
+            }
             val msg = when {
                 e is IOException && (e.message ?: "").contains("Wi-Fi", true) -> "Conecte-se ao Wi-Fi para baixar."
                 e is IOException && (e.message ?: "").contains("HTML", true) -> "A fonte não entrega um arquivo de vídeo (link expirado ou página de aviso)."
@@ -361,16 +437,21 @@ class Downloads(private val context: Context) {
 
     private fun statusOrder(s: String): Int = when (s) {
         "downloading" -> 0
-        "done" -> 1
-        else -> 2
+        "waiting" -> 1
+        "done" -> 2
+        else -> 3
     }
 
     /** Apaga o arquivo interno e tira o item da lista. */
     fun delete(key: String) {
         jobs.remove(key)?.cancel()
         val d = store[key]
-        d?.file?.let { f -> runCatching { File(dir, f).delete() } }
-        runCatching { File(dir, "netcine_" + key.hashCode().toString().replace('-', 'n') + ".mp4.part").delete() }
+        val name = d?.file ?: fileNameFor(key)
+        runCatching { File(dir, name).delete() }
+        runCatching {
+            dir.listFiles { f -> f.name.startsWith("$name.") && f.name.endsWith(".part") }
+                ?.forEach { it.delete() }
+        }
         removeFromState(key)
         persist()
     }

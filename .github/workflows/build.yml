@@ -9,6 +9,7 @@ on:
     branches: [main, master]
     paths:
       - 'netcine/**'
+      - 'release-notes/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -112,3 +113,63 @@ jobs:
           name: log-build
           path: netcine/logs/
           if-no-files-found: ignore
+
+  # Publica sozinho: assim que a compilação termina com sucesso na branch main,
+  # os APKs viram um lançamento no GitHub Releases com o nome oficial.
+  # As versões vêm de netcine/gradle.properties e as notas de release-notes/<tag>.md.
+  publish:
+    name: Publicar lançamento
+    needs: [rust, build]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Baixar APK do celular
+        uses: actions/download-artifact@v4
+        with:
+          name: netcine-apk
+          path: dist/phone
+      - name: Baixar APK da TV
+        uses: actions/download-artifact@v4
+        with:
+          name: netcine-apk-tv
+          path: dist/tv
+      - name: Ler versões
+        id: version
+        run: |
+          set -euo pipefail
+          p=$(grep -E '^netcine\.phone\.versionName=' netcine/gradle.properties | cut -d= -f2 | tr -d ' \r')
+          t=$(grep -E '^netcine\.tv\.versionName=' netcine/gradle.properties | cut -d= -f2 | tr -d ' \r')
+          echo "phone=$p" >> "$GITHUB_OUTPUT"
+          echo "tv=$t" >> "$GITHUB_OUTPUT"
+          echo "tag=v$p-tv$t" >> "$GITHUB_OUTPUT"
+          echo "name=Netcine Android V$p + TV V$t" >> "$GITHUB_OUTPUT"
+      - name: Preparar arquivos do lançamento
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          cp dist/phone/netcine.apk "release/Netcine-Android-${{ steps.version.outputs.phone }}.apk"
+          cp dist/tv/netcine-tv.apk "release/Netcine-TV-${{ steps.version.outputs.tv }}.apk"
+          ls -la release
+      - name: Publicar no GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.tag }}"
+          NAME="${{ steps.version.outputs.name }}"
+          NOTES="release-notes/$TAG.md"
+          if [ -f "$NOTES" ]; then
+            NOTES_ARG=(--notes-file "$NOTES")
+          else
+            NOTES_ARG=(--generate-notes)
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$NAME" "${NOTES_ARG[@]}"
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "$NAME" "${NOTES_ARG[@]}"
+          fi
+          gh release upload "$TAG" release/*.apk --clobber
+          gh release view "$TAG" --json url,assets --jq '"Publicado: " + .url + "\n" + ([.assets[].name] | join(", "))'
