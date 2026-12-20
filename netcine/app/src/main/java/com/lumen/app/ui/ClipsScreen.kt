@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import com.lumen.app.AppViewModel
 import com.lumen.app.BuildConfig
 import com.lumen.app.Recs
+import com.lumen.app.Synopsis
 import com.lumen.app.TrailerSound
 import com.lumen.app.TrailerSources
 import com.lumen.app.genrePt
