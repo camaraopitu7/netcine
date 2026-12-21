@@ -268,7 +268,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Abre o menu de perfil sem animação (usado ao voltar de Configurações, Conta ou Ajuda). */
     var profileSheetInstant by mutableStateOf(false)
 
-    val adPreferred: Boolean get() = user?.ad == true
+    /** Audiodescrição ligada para este título/série (escolha feita no menu do player). */
+    fun isAdTitle(m: Meta): Boolean = user?.adTitles?.contains(metaStateKey(m)) == true
+
+    /** Guarda a escolha de audiodescrição do título aberto; na série vale para todos os episódios. */
+    fun setAdForCurrentTitle(on: Boolean) {
+        val m = curMeta ?: return
+        val key = metaStateKey(m)
+        if (user?.adTitles?.contains(key) == on) return
+        update { u ->
+            u.copy(adTitles = if (on) u.adTitles + key else u.adTitles - key)
+        }
+    }
 
     private var searchJob: Job? = null
     private var homeJob: Job? = null
@@ -1364,7 +1375,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             profiles.size >= 5 -> { toast("O limite é de 5 perfis neste aparelho."); return false }
             profiles.any { it.equals(n, true) } -> { toast("Já existe um perfil com esse nome."); return false }
         }
-        users.save(UserData(name = n, ts = System.currentTimeMillis(), ad = systemAd()))
+        users.save(UserData(name = n, ts = System.currentTimeMillis()))
         profiles = users.knownUsers()
         return true
     }
@@ -1724,13 +1735,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return named ?: "Temporada $season"
     }
 
-    /** Liga a audiodescrição de início só se o celular já estiver configurado para isso (acessibilidade). */
-    private fun systemAd(): Boolean {
-        if (android.os.Build.VERSION.SDK_INT < 33) return false
-        val am = getApplication<Application>().getSystemService(android.view.accessibility.AccessibilityManager::class.java)
-        return am?.isAudioDescriptionRequested == true
-    }
-
     fun seasonsOf(m: Meta): List<Int> =
         sortedVideos(m).map { it.season }.distinct()
 
@@ -1897,8 +1901,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (homeRows.isEmpty()) homeLoading = true
             // Primeiro as linhas guardadas: a tela acende preenchida, sem esqueleto cinza.
             // A junção canônica varre centenas de títulos e fica fora da thread principal.
-            val adOn = adPreferred
-            val cachedRaw = runCatching { repo.cachedHomeRows(addons, adOn) }.getOrDefault(emptyList())
+            val cachedRaw = runCatching { repo.cachedHomeRows(addons) }.getOrDefault(emptyList())
             val cachedRows = withContext(Dispatchers.Default) { dedupeHomeRows(cachedRaw) }
             if (cachedRows.isNotEmpty() && homeRows.isEmpty()) {
                 homeRows = cachedRows
@@ -1919,8 +1922,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun loadHome() {
         if (homeRows.isEmpty()) homeLoading = true
-        val adOn = adPreferred
-        val refs = repo.homeCatalogs(addons, adOn)
+        val refs = repo.homeCatalogs(addons)
         val done = ConcurrentHashMap<Int, HomeRow>()
         // Mantém as linhas atuais até cada catálogo novo chegar.
         homeRows.forEach { row ->
@@ -1928,7 +1930,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (i >= 0) done[i] = row
         }
         if (homeRows.isEmpty()) {
-            val cachedRaw = runCatching { repo.cachedHomeRows(addons, adOn) }.getOrDefault(emptyList())
+            val cachedRaw = runCatching { repo.cachedHomeRows(addons) }.getOrDefault(emptyList())
             val cachedRows = withContext(Dispatchers.Default) { dedupeHomeRows(cachedRaw) }
             if (cachedRows.isNotEmpty()) {
                 homeRows = cachedRows
@@ -2046,7 +2048,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         searched = initial.isNotEmpty()
         searching = true
         val sources = addons
-        val searchAd = adPreferred
 
         // 2) Os add-ons respondem aos poucos: a lista aparece e melhora a cada resposta.
         searchJob = viewModelScope.launch(safeHandler) {
@@ -2061,13 +2062,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 var received = false
                 suspend fun run(t: String) {
                     try {
-                        repo.searchStream(sources, t, includeArchiveAd = searchAd).collect { got ->
+                        repo.searchStream(sources, t).collect { got ->
                             if (got.isNotEmpty()) received = true
-                            acc = mergeMetas(acc, got)
+                            // Juntar duplicatas e reordenar a cada resposta de add-on
+                            // é custoso: sai da thread principal para a digitação e a
+                            // rolagem continuarem lisas enquanto a busca se completa.
+                            val active = seq == searchSeq
+                            val (nextAcc, ranked) = withContext(Dispatchers.Default) {
+                                val merged = mergeMetas(acc, got)
+                                merged to if (active) SearchRank.rank(merged, text, u, alreadyUnique = true) else emptyList()
+                            }
+                            acc = nextAcc
                             learnVocab(got)
                             warmCatalogTranslations(got)
-                            if (seq == searchSeq) {
-                                results = SearchRank.rank(acc, text, u, alreadyUnique = true)
+                            if (active && seq == searchSeq) {
+                                results = ranked
                                 searched = true
                             }
                         }
@@ -2252,46 +2261,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         installMessage = "“${a.name}” removido."
         clearStreamCaches()
         reloadHomeOnly()
-    }
-
-    /** Aviso único (com folga) de que a fonte atual não trouxe audiodescrição. */
-    private var adNoticeAt = 0L
-    fun notifyAdUnavailable() {
-        val now = System.currentTimeMillis()
-        if (now - adNoticeAt < 20_000L) return
-        adNoticeAt = now
-        toast("Esta fonte não tem audiodescrição. Escolha outra fonte com AD ou desligue a opção nas configurações.")
-    }
-
-    /** Liga ou desliga a audiodescrição. Ao ligar, instala sozinho um add-on com audiodescrição, se faltar. */
-    fun setAdPreferred(on: Boolean) {
-        if (adPreferred == on) return
-        update { it.copy(ad = on) }
-        // Com AD ligada, o catálogo de audiodescrição entra no Início e na busca.
-        reloadHomeOnly()
-        if (!on) {
-            toast("Audiodescrição desligada")
-            return
-        }
-        if (addons.any { AudioDescription.matches(it.name + " " + it.description) }) {
-            toast("Audiodescrição ligada")
-            return
-        }
-        viewModelScope.launch(safeHandler) {
-            toast("Procurando um add-on de audiodescrição…")
-            val dir = try { repo.directory() } catch (e: Exception) {
-                toast("Audiodescrição ligada. Fontes com AD têm prioridade.")
-                return@launch
-            }
-            val hit = dir.firstOrNull { AudioDescription.matches(it.name + " " + it.description) && "stream" in it.resources }
-                ?: dir.firstOrNull { AudioDescription.matches(it.name + " " + it.description) }
-            if (hit == null) {
-                toast("Audiodescrição ligada. Fontes com AD têm prioridade; o catálogo Internet Archive tem uma seção de audiodescrição.")
-                return@launch
-            }
-            val a = doInstall(hit.url)
-            toast(if (a != null) "Add-on “${a.name}” instalado" else "Não consegui instalar o add-on de audiodescrição. Fontes com AD ainda têm prioridade.")
-        }
     }
 
     // ---------------------------------------------------------------- detalhes
@@ -3195,12 +3164,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return if (bad.isEmpty()) streams else ok + bad
     }
 
-    /** A melhor fonte primeiro. Com audiodescrição ligada, as fontes com audiodescrição vêm antes. */
-    private fun pick(streams: List<StreamItem>): List<StreamItem> {
-        val ad = orderByHealth(streams.filter { it.audioDescription })
-        val rest = orderByHealth(streams.filter { !it.audioDescription })
-        return if (adPreferred && ad.isNotEmpty()) ad + rest else rest + ad
-    }
+    /** A melhor fonte primeiro, mantendo a ordem do ranking e jogando servidores ruins para o fim. */
+    private fun pick(streams: List<StreamItem>): List<StreamItem> = orderByHealth(streams)
 
     /** Toca direto: continua de onde parou, ou começa do primeiro episódio. */
     fun quickPlay(m: Meta) {
@@ -3343,16 +3308,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Um espelho/rota falhou: tenta outra fonte em silêncio, sem repetir aviso na tela. */
-    private fun failover(m: Meta, v: Video?) {
+    private fun failover(m: Meta, v: Video?, resumeAtMs: Long = 0L) {
         playJob?.cancel()
         playJob = viewModelScope.launch(safeHandler) {
             preparing = true
-            startPlayback(m, v, 0, reuse = true)
+            startPlayback(m, v, 0, reuse = true, resumeAtMs = resumeAtMs)
         }
     }
 
-    /** O player não conseguiu tocar esta fonte: tenta a seguinte sem perguntar nada. */
-    fun onPlayerFailed(): Boolean {
+    /**
+     * O player não conseguiu tocar esta fonte: tenta a seguinte sem perguntar nada.
+     * `resumeAtMs` é o ponto exato em que o vídeo estava (0 = ainda não começou).
+     */
+    fun onPlayerFailed(resumeAtMs: Long = 0L): Boolean {
         val m = curMeta ?: return false
         val v = curVideo
         val key = v?.id ?: m.id
@@ -3371,7 +3339,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (fresh.isNotEmpty()) {
                 cand = fresh
                 candIdx = 0
-                failover(m, v)
+                failover(m, v, resumeAtMs)
                 return true
             }
         }
@@ -3399,7 +3367,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     cand = list
                     candIdx = 0
-                    startPlayback(m, v, 0, reuse = true)
+                    startPlayback(m, v, 0, reuse = true, resumeAtMs = resumeAtMs)
                 }
             }
             return true
@@ -3410,7 +3378,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (rest.isNotEmpty()) {
             cand = rest
             candIdx = 0
-            failover(m, v)
+            failover(m, v, resumeAtMs)
             return true
         }
         // Todas as fontes desta lista falharam (links expirados, por exemplo):
@@ -3423,7 +3391,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         url.startsWith("http://", true) || url.startsWith("https://", true) ||
             url.startsWith("content://", true) || url.startsWith("file://", true)
 
-    private suspend fun startPlayback(m: Meta, video: Video?, index: Int, reuse: Boolean = false) {
+    private suspend fun startPlayback(
+        m: Meta,
+        video: Video?,
+        index: Int,
+        reuse: Boolean = false,
+        resumeAtMs: Long = 0L,
+    ) {
         try {
             playError = null
             val key = video?.id ?: m.id
@@ -3448,7 +3422,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     candPending = false
                     cand = listOf(StreamItem("local", "Baixado", "", local, "", false, emptyMap()))
                 } else {
-                    val remembered = if (adPreferred || live) null else lastSource(key)
+                    val remembered = if (live) null else lastSource(key)
                     if (remembered != null) {
                         // Fonte que já tocou neste aparelho: o vídeo abre na hora,
                         // enquanto as demais fontes continuam sendo buscadas em segundo plano.
@@ -3474,8 +3448,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 toast("Esta fonte não tem um link de vídeo válido. Tente outro add-on.")
                 return
             }
+            // Legendas prontas entram no pedido; se ainda não chegaram, não
+            // seguram a abertura do player (continuam em cache para a próxima).
             val subs: List<SubtitleItem> = subCache[subsKey]
-                ?: (subsJob?.let { withTimeoutOrNull(900) { it.await() } } ?: emptyList())
+                ?: (subsJob?.let { withTimeoutOrNull(180) { it.await() } } ?: emptyList())
                 .also { if (it.isNotEmpty()) subCache[subsKey] = it }
 
             val allEps = if (video != null) sortedVideos(m) else emptyList()
@@ -3496,13 +3472,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 headers = s.headers,
                 subtitles = subs,
                 key = key,
-                startMs = if (!live && entry != null && !entry.done && entry.pos > 15_000) entry.pos else 0L,
+                startMs = if (!live) {
+                    resumeAtMs.takeIf { it > 0L }
+                        ?: entry?.pos?.takeIf { !entry.done && it > 15_000L }
+                        ?: 0L
+                } else 0L,
                 durMs = if (!live && entry != null) entry.dur else 0L,
                 episodes = allEps,
                 currentVideoId = video?.id,
                 art = m.background ?: m.poster,
                 hasNext = nextVideo() != null,
-                adOn = adPreferred,
+                adOn = isAdTitle(m),
                 live = live,
                 ageRating = m.ageRating,
                 hls = s.hls,

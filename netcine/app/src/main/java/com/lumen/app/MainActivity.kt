@@ -429,9 +429,9 @@ private fun MainContent(vm: AppViewModel) {
                     onProgress = { key, pos, dur -> vm.saveProgress(key, pos, dur) },
                     onNext = if (req.hasNext) ({ vm.playNext() }) else null,
                     onPrefetchNext = { vm.prefetchNext() },
-                    onAdUnavailable = { vm.notifyAdUnavailable() },
+                    onAdChoice = { on -> vm.setAdForCurrentTitle(on) },
                     onEpisode = { id -> vm.playEpisode(id) },
-                    onFail = { vm.onPlayerFailed() },
+                    onFail = { resumeAt -> vm.onPlayerFailed(resumeAt) },
                     profile = vm.user?.name,
                     onDownload = { id -> vm.downloadEpisode(id) },
                     episodeProgress = { id ->

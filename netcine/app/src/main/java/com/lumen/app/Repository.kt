@@ -9,6 +9,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -67,6 +68,8 @@ private val DEFAULT_ADDONS = listOf(
     TORRENTCLAW,
     NOTORRENT,
     CNCVERSE,
+    // O usuário pediu o Brazuca de volta: é referência em fontes dubladas.
+    BRAZUCA,
 )
 
 data class CatalogRef(val addon: Addon, val catalog: CatalogDef)
@@ -102,13 +105,20 @@ class Repository(private val context: Context) {
         // vez; quem quiser reinstalar algum dos antigos pode usar o catálogo.
         if (!prefs.getBoolean("stream_defaults_114", false)) {
             val retired = setOf(
-                TORRENTIO, COMET, MEDIAFUSION, AIOMETADATA, TMDB, TRAKT_TV, BRAZUCA,
+                TORRENTIO, COMET, MEDIAFUSION, AIOMETADATA, TMDB, TRAKT_TV,
             )
             val urls = installedUrls()
             val kept = urls.filter { it !in retired }
             val missing = DEFAULT_ADDONS.filter { it !in kept }
             if (missing.isNotEmpty() || kept.size != urls.size) save(kept + missing)
             prefs.edit().putBoolean("stream_defaults_114", true).apply()
+        }
+        // Brazuca de volta: quem já tinha o app ganha o add-on uma vez, sem
+        // mexer nos outros add-ons que a pessoa instalou ou removeu.
+        if (!prefs.getBoolean("stream_defaults_115", false)) {
+            val urls = installedUrls()
+            if (BRAZUCA !in urls) save(urls + BRAZUCA)
+            prefs.edit().putBoolean("stream_defaults_115", true).apply()
         }
     }
 
@@ -250,11 +260,6 @@ class Repository(private val context: Context) {
         e.apply()
     }
 
-    /** Preferência: ligar a audiodescrição automaticamente quando a fonte tiver. */
-    var adPreferred: Boolean
-        get() = prefs.getBoolean("ad_preferred", false)
-        set(value) { prefs.edit().putBoolean("ad_preferred", value).apply() }
-
     /**
      * Add-ons que podem responder por este recurso. Primeiro os que declaram
      * compatibilidade exata; depois os que têm o recurso para o tipo, mas cujos
@@ -285,7 +290,7 @@ class Repository(private val context: Context) {
 
     // ------------------------------------------------------------ catálogos
 
-    fun homeCatalogs(addons: List<Addon>, includeArchiveAd: Boolean = false): List<CatalogRef> {
+    fun homeCatalogs(addons: List<Addon>): List<CatalogRef> {
         val external = addons.filter { !it.builtin }.flatMap { a ->
             // Até três fileiras por add-on: mais títulos para explorar no Início
             // sem que um único add-on ocupe todas as fileiras. A tela inicial é de
@@ -295,12 +300,7 @@ class Repository(private val context: Context) {
                 it.requiredExtras.isEmpty() && (it.type == "movie" || it.type == "series")
             }.take(3).map { CatalogRef(a, it) }
         }
-        return if (includeArchiveAd) {
-            val ad = ArchiveSource.addon.catalogs.firstOrNull { it.id == "ia_ad" }
-            if (ad == null) external else listOf(CatalogRef(ArchiveSource.addon, ad)) + external.take(25)
-        } else {
-            external.take(26)
-        }
+        return external.take(26)
     }
 
     suspend fun fetchCatalog(ref: CatalogRef, search: String? = null, skip: Int = 0): List<Meta> {
@@ -366,8 +366,8 @@ class Repository(private val context: Context) {
     }
 
     /** Linhas da tela inicial já guardadas, para aparecerem antes da internet responder. */
-    suspend fun cachedHomeRows(addons: List<Addon>, includeArchiveAd: Boolean = false): List<HomeRow> = withContext(Dispatchers.IO) {
-        homeCatalogs(addons, includeArchiveAd).mapNotNull { ref ->
+    suspend fun cachedHomeRows(addons: List<Addon>): List<HomeRow> = withContext(Dispatchers.IO) {
+        homeCatalogs(addons).mapNotNull { ref ->
             val items = cachedCatalog(ref)
             if (items.isEmpty()) null else HomeRow(rowTitle(ref), items)
         }
@@ -386,7 +386,7 @@ class Repository(private val context: Context) {
      * canais de TV fica só o catálogo principal de cada add-on (os demais repetem
      * os mesmos canais e só atrasavam a busca).
      */
-    private fun searchRefs(addons: List<Addon>, includeArchiveAd: Boolean = false): List<CatalogRef> {
+    private fun searchRefs(addons: List<Addon>): List<CatalogRef> {
         val all = addons.filter { !it.builtin }.flatMap { a ->
             a.catalogs
                 .filter { it.searchable && it.requiredExtras.all { r -> r == "search" || r == "skip" } }
@@ -396,10 +396,7 @@ class Repository(private val context: Context) {
         val keptTv = tv.groupBy { it.addon.transportUrl }.flatMap { (_, list) ->
             listOfNotNull(list.firstOrNull { it.catalog.id == "kingcine-tv" } ?: list.firstOrNull())
         }
-        val base = main + keptTv
-        if (!includeArchiveAd) return base
-        val ad = ArchiveSource.addon.catalogs.firstOrNull { it.id == "ia_ad" } ?: return base
-        return listOf(CatalogRef(ArchiveSource.addon, ad)) + base
+        return main + keptTv
     }
 
     private suspend fun searchCatalog(ref: CatalogRef, text: String): List<Meta> =
@@ -414,9 +411,8 @@ class Repository(private val context: Context) {
     fun searchStream(
         addons: List<Addon>,
         query: String,
-        includeArchiveAd: Boolean = false,
     ): Flow<List<Meta>> = channelFlow {
-        val refs = searchRefs(addons, includeArchiveAd)
+        val refs = searchRefs(addons)
         val acc = ArrayList<Meta>()
         val lock = Mutex()
         refs.map { ref ->
@@ -433,9 +429,8 @@ class Repository(private val context: Context) {
     suspend fun search(
         addons: List<Addon>,
         query: String,
-        includeArchiveAd: Boolean = false,
     ): List<Meta> = coroutineScope {
-        val refs = searchRefs(addons, includeArchiveAd)
+        val refs = searchRefs(addons)
         val lists = refs
             .map { ref -> async { runCatching { fetchCatalog(ref, query) }.getOrDefault(emptyList()) } }
             .awaitAll()
@@ -618,6 +613,10 @@ class Repository(private val context: Context) {
         var others = 0
         var failed = 0
         var done = 0
+        // Reaproveita o ranking quando um add-on falha ou só devolve torrents:
+        // antes cada resposta refazia o parse/sort de toda a lista no núcleo.
+        var rankedCache: List<StreamItem> = emptyList()
+        var rankedCount = -1
         coroutineScope {
             asked.forEach { a ->
                 launch {
@@ -646,13 +645,19 @@ class Repository(private val context: Context) {
                             others += r.others
                         }
                         done++
-                        StreamsResult(rankStreams(raw), asked.size, torrents, failed, others, done == asked.size)
+                        if (raw.size != rankedCount) {
+                            rankedCache = rankStreams(raw)
+                            rankedCount = raw.size
+                        }
+                        StreamsResult(rankedCache, asked.size, torrents, failed, others, done == asked.size)
                     }
                     send(snap)
                 }
             }
         }
-    }
+        // A ordenação (núcleo Rust + JSON) roda fora da thread principal: cada
+        // add-on que responde reordena a lista, inclusive enquanto o vídeo toca.
+    }.flowOn(Dispatchers.Default)
 
     /** Reúne todos os lotes (usado pelo download e pela lista de fontes). */
     suspend fun streams(addons: List<Addon>, type: String, id: String): StreamsResult {

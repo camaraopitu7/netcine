@@ -47,19 +47,21 @@ Não é preciso criar conta.
 - **Atualizações** — verifica a versão mais recente pelo feed oficial de releases, atualiza direto de qualquer versão antiga para a última, verifica em segundo plano e instala o APK baixado automaticamente (sem root o Android ainda pede confirmação).
 - **Perfis** — até 5 perfis por aparelho, cada um com lista, histórico, avaliações e preferências próprias.
 - **Minha Netcine** — um só lugar para continuar assistindo, curtidos, sua lista, trailers vistos e o histórico completo.
-- **Configurações** — reprodução, acessibilidade (com audiodescrição), notificações, downloads, diagnóstico do aparelho e, no topo, o crédito do desenvolvedor com link para o GitHub.
+- **Configurações** — reprodução, acessibilidade (explica como escolher a audiodescrição no player), notificações, downloads, diagnóstico do aparelho e, no topo, o crédito do desenvolvedor com link para o GitHub.
+- **Audiodescrição por título** — no player, em Idioma e legendas, a faixa com audiodescrição aparece como “Português (Áudio Descrição)” ao lado de “Português” quando a fonte oferece. A escolha fica salva para o filme ou para todos os episódios da série.
 - **Add-ons** — instalação por link ou importação do arquivo do add-on.
 
 ## Add-ons que já vêm instalados
 
 | Add-on | Função |
 | --- | --- |
-| FenixFlix | Links de vídeo |
-| Cinemeta, TMDB, Trakt Tv, Streaming Catalogs, AIOMetadata | Catálogos e informações dos títulos |
+| FenixFlix, Stravo | Links de vídeo |
+| Cinemeta, Streaming Catalogs | Catálogos e informações dos títulos |
 | OpenSubtitles | Legendas |
-| Torrentio, Comet, MediaFusion, Brazuca Torrents | Fontes de torrent |
+| Magnetar, TorrentClaw, NoTorrent, CNCVerse | Catálogos e fontes extras |
+| Brazuca Torrents | Fontes dubladas em português (configurável no site do add-on) |
 
-Os add-ons de torrent só reproduzem com um serviço de debrid configurado.
+Os add-ons de torrent só reproduzem com um serviço de debrid configurado. O Brazuca pode ser personalizado no site do add-on para usar o seu serviço de debrid e tocar direto no player.
 
 ## Compatibilidade
 

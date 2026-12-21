@@ -16,8 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,9 +35,8 @@ import kotlinx.coroutines.delay
 
 private val AccessRowBg = Color(0xFF212121)
 private val AccessSubGray = Color(0xFFB3B3B3)
-private val AccessSwitchBlue = Color(0xFF4A5DF0)
 
-/** Tela "Acessibilidade": reúne a audiodescrição e os futuros recursos de acessibilidade. */
+/** Tela "Acessibilidade": explica como ativar a audiodescrição no player. */
 @Composable
 fun AccessibilityScreen(vm: AppViewModel) {
     val backFocus = remember { FocusRequester() }
@@ -88,36 +85,22 @@ fun AccessibilityScreen(vm: AppViewModel) {
             )
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(AccessRowBg)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.Top,
             ) {
-                Box(Modifier.width(36.dp)) { LIcon("access", Color.White, 26.dp, stroke = 1.6f) }
-                Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text("Audiodescrição", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Box(Modifier.width(36.dp).padding(top = 2.dp)) { LIcon("access", Color.White, 26.dp, stroke = 1.6f) }
+                Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                    Text("Audiodescrição no player", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Ligue para ouvir a narração das cenas, quando houver.",
+                        "A audiodescrição é escolhida no próprio player, em Idioma e legendas. " +
+                            "Quando a fonte tem essa faixa, ela aparece como “Português (Áudio Descrição)” ao lado de “Português”. " +
+                            "Ao aplicar, a escolha fica salva para o filme ou para todos os episódios da série.",
                         color = AccessSubGray,
                         fontSize = 15.sp,
                         lineHeight = 20.sp,
-                        modifier = Modifier.padding(top = 2.dp),
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
-                Switch(
-                    checked = vm.adPreferred,
-                    onCheckedChange = { vm.setAdPreferred(it) },
-                    modifier = Modifier.tvFocusRing(RoundedCornerShape(50)),
-                    thumbContent = if (vm.adPreferred) ({
-                        LIcon("check", AccessSwitchBlue, 14.dp, stroke = 3f)
-                    }) else null,
-                    colors = SwitchDefaults.colors(
-                        checkedTrackColor = AccessSwitchBlue,
-                        checkedThumbColor = Color.White,
-                        checkedBorderColor = AccessSwitchBlue,
-                        uncheckedTrackColor = Color(0xFF3A3A3A),
-                        uncheckedThumbColor = Color(0xFFB0B0B0),
-                        uncheckedBorderColor = Color(0xFF3A3A3A),
-                    ),
-                )
             }
         }
     }

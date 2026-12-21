@@ -113,17 +113,29 @@ fn score(res: u32, dubbed: bool, hdr: bool, bad: bool) -> i64 {
 }
 
 /// Junta `name`, `title` e `description` em um único texto minúsculo.
+/// Minusculiza direto no buffer de saída, sem criar o texto intermediário:
+/// esta é a função mais chamada pelo ranking de fontes.
 fn search_text(obj: &Map<String, Value>) -> String {
-    let mut text = String::new();
+    let mut len = 0usize;
+    for key in ["name", "title", "description"] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str) {
+            len += s.len() + 1;
+        }
+    }
+    let mut text = String::with_capacity(len);
     for key in ["name", "title", "description"] {
         if let Some(s) = obj.get(key).and_then(Value::as_str) {
             if !text.is_empty() {
                 text.push(' ');
             }
-            text.push_str(s);
+            for ch in s.chars() {
+                for lower in ch.to_lowercase() {
+                    text.push(lower);
+                }
+            }
         }
     }
-    text.to_lowercase()
+    text
 }
 
 fn parse_array(input: &str) -> Option<Vec<Value>> {
@@ -320,6 +332,17 @@ mod tests {
         let input = r#"[{"id":"tt1"},{"id":"tt2"},{"id":"tt1"},{"nome":"sem id"}]"#;
         let out: Value = serde_json::from_str(&dedupe_metas(input)).unwrap();
         assert_eq!(out.as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn maiusculas_com_acento_ainda_detectam_dublado_e_ad() {
+        let input = r#"[
+            {"name":"FILME 1080P DUBLADO ÁUDIO DESCRIÇÃO","url":"http://pt"}
+        ]"#;
+        let out: Value = serde_json::from_str(&rank_streams(input)).unwrap();
+        let item = &out.as_array().unwrap()[0];
+        assert_eq!(item["dubbed"], true);
+        assert_eq!(item["audioDescription"], true);
     }
 
     #[test]

@@ -99,6 +99,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -281,7 +282,7 @@ private fun NfSeekBar(
     }
 }
 
-private class TrackOpt(val group: Tracks.Group, val index: Int, val label: String, val selected: Boolean)
+private class TrackOpt(val group: Tracks.Group, val index: Int, val label: String, val selected: Boolean, val ad: Boolean = false)
 
 /**
  * A faixa é de audiodescrição? Muitos arquivos não marcam o papel (roleFlags) da
@@ -309,8 +310,9 @@ private fun trackOpts(tracks: Tracks, type: Int, kind: String): List<TrackOpt> {
             n++
             val f = g.getTrackFormat(i)
             var label = langName(f.language, "$kind $n")
-            if (type == C.TRACK_TYPE_AUDIO && isAdFormat(f)) label += " - Audiodescrição"
-            out += TrackOpt(g, i, label, g.isTrackSelected(i))
+            val ad = type == C.TRACK_TYPE_AUDIO && isAdFormat(f)
+            if (ad) label += " (Áudio Descrição)"
+            out += TrackOpt(g, i, label, g.isTrackSelected(i), ad)
         }
     }
     return out
@@ -371,9 +373,9 @@ fun PlayerOverlay(
     onProgress: (String, Long, Long) -> Unit,
     onNext: (() -> Unit)?,
     onPrefetchNext: () -> Unit = {},
-    onAdUnavailable: () -> Unit = {},
+    onAdChoice: (Boolean) -> Unit = {},
     onEpisode: (String) -> Unit,
-    onFail: () -> Boolean,
+    onFail: (Long) -> Boolean,
     profile: String? = null,
     onDownload: (String) -> Unit = {},
     episodeProgress: (String) -> Float = { 0f },
@@ -486,15 +488,29 @@ fun PlayerOverlay(
     var trackProblem by remember(req) { mutableStateOf(false) }
     var hasVideoTrack by remember(req) { mutableStateOf(false) }
     val shownDur = if (dur > 0) dur else req.durMs
-    // Enquanto o vídeo não informa a duração, usa a do histórico: a barra já nasce no ponto certo.
-    val shownPos = if (seeking) seekPos.toLong() else pos
-    val fraction = if (shownDur > 0) (shownPos.toFloat() / shownDur).coerceIn(0f, 1f) else 0f
+    // A posição muda duas vezes por segundo. Os valores calculados a partir dela
+    // ficam em estado derivado para o player inteiro só recompor quando o que
+    // está na tela realmente muda (barra visível, prévia ou créditos).
+    val fractionState = remember(shownDur) {
+        derivedStateOf {
+            if (shownDur <= 0L) 0f else {
+                val sp = if (seeking) seekPos.toLong() else pos
+                (sp.toFloat() / shownDur).coerceIn(0f, 1f)
+            }
+        }
+    }
     // Créditos: na reta final de um episódio com sucessor aparecem "Créditos" e
     // "Próximo episódio". O segundo se enche em ~5,5 s e então passa sozinho.
     val canNext = req.hasNext && onNext != null && !req.live
     val creditsWindow = if (shownDur > 0) (shownDur * 0.03f).toLong().coerceIn(25_000L, 60_000L) else 0L
-    val remaining = if (shownDur > 0) shownDur - shownPos else Long.MAX_VALUE
-    val inCredits = canNext && shownDur >= 240_000L && started && remaining in 1_000L..creditsWindow
+    val inCredits by remember(canNext, shownDur, started, creditsWindow) {
+        derivedStateOf {
+            if (!canNext || shownDur < 240_000L || !started) false else {
+                val sp = if (seeking) seekPos.toLong() else pos
+                (shownDur - sp) in 1_000L..creditsWindow
+            }
+        }
+    }
     var creditsDismissed by remember(req) { mutableStateOf(false) }
     // Já pediu o próximo episódio: evita pedir duas vezes (botão + fim do vídeo).
     var advancing by remember(req) { mutableStateOf(false) }
@@ -509,8 +525,8 @@ fun PlayerOverlay(
 
     var autoSubDone by remember(req) { mutableStateOf(false) }
     var autoAudioDone by remember(req) { mutableStateOf(false) }
-    var adNoticeDone by remember(req) { mutableStateOf(false) }
-    var adMissing by remember(req) { mutableStateOf(false) }
+    // Preferência de audiodescrição deste título/série; o menu de idiomas pode mudar.
+    val adWanted = remember(req) { mutableStateOf(req.adOn) }
 
     // Informa o ponto atual (inclusive um salto recém-feito na barra) antes de
     // fechar, trocar de vídeo ou sair do aplicativo. A chave do pedido vai junto
@@ -531,10 +547,26 @@ fun PlayerOverlay(
         onProgress(req.key, p, d)
     }
 
+    // Antes de trocar de fonte, grava o ponto exato em que o vídeo estava e o
+    // entrega para a próxima fonte retomar daqui (e não do último salvamento de
+    // ~5 s atrás, que fazia o vídeo voltar dez segundos depois do failover).
+    fun failNow(): Boolean {
+        val canResume = !req.live && !Cast.connected
+        val at = if (!canResume) 0L else when {
+            seeking -> seekPos.toLong()
+            started -> exo.currentPosition.coerceAtLeast(0L)
+            // Ainda não tocou (por exemplo, a fonte de failover nem abriu): mantém
+            // o ponto que este pedido já tinha para retomar, em vez de voltar a zero.
+            else -> req.startMs.coerceAtLeast(0L)
+        }
+        if (started && at > 0L && canResume) reportProgress(at)
+        return onFail(at)
+    }
+
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
             override fun onPlayerError(e: PlaybackException) {
-                if (!onFail()) error = friendly(e)
+                if (!failNow()) error = friendly(e)
             }
 
             override fun onRenderedFirstFrame() {
@@ -570,35 +602,33 @@ fun PlayerOverlay(
                     val noAudio = t.containsType(C.TRACK_TYPE_AUDIO) && !t.isTypeSupported(C.TRACK_TYPE_AUDIO, true)
                     if (noVideo || noAudio) {
                         trackProblem = true
-                        if (!onFail()) error = if (noVideo) "Este aparelho não consegue mostrar a imagem deste vídeo. Tente outra fonte." else "Este aparelho não consegue tocar o som deste vídeo. Tente outra fonte."
+                        if (!failNow()) error = if (noVideo) "Este aparelho não consegue mostrar a imagem deste vídeo. Tente outra fonte." else "Este aparelho não consegue tocar o som deste vídeo. Tente outra fonte."
                     }
                 }
-                // Audiodescrição só toca se a pessoa ligou. Sem isso, escolhe a faixa normal.
+                // Audiodescrição só toca quando foi escolhida para este título/série.
                 val all = trackOpts(t, C.TRACK_TYPE_AUDIO, "Áudio")
                 if (all.isNotEmpty()) {
-                    fun isAd(o: TrackOpt) = isAdFormat(o.group.getTrackFormat(o.index))
                     fun select(o: TrackOpt) {
                         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                             .setOverrideForType(TrackSelectionOverride(o.group.mediaTrackGroup, o.index))
                             .build()
                     }
-                    val adTracks = all.filter { isAd(it) }
+                    val adTracks = all.filter { it.ad }
                     val sel = all.firstOrNull { it.selected }
                     if (!autoAudioDone) {
                         autoAudioDone = true
-                        if (req.adOn) {
-                            if (sel == null || !isAd(sel)) adTracks.firstOrNull()?.let { select(it) }
-                        } else if (sel != null && isAd(sel)) {
+                        if (adWanted.value) {
+                            if (sel == null || !sel.ad) adTracks.firstOrNull()?.let { select(it) }
+                        } else if (sel != null && sel.ad) {
                             val lang = sel.group.getTrackFormat(sel.index).language
-                            val normal = all.firstOrNull { !isAd(it) && it.group.getTrackFormat(it.index).language == lang }
-                                ?: all.firstOrNull { !isAd(it) }
+                            val normal = all.firstOrNull { !it.ad && it.group.getTrackFormat(it.index).language == lang }
+                                ?: all.firstOrNull { !it.ad }
                             normal?.let { select(it) }
                         }
-                    } else if (req.adOn && sel != null && !isAd(sel) && adTracks.isNotEmpty()) {
+                    } else if (adWanted.value && sel != null && !sel.ad && adTracks.isNotEmpty()) {
                         // A lista de faixas pode chegar em etapas (HLS): assim que a de AD aparece, ela assume.
                         select(adTracks.first())
                     }
-                    adMissing = req.adOn && adTracks.isEmpty()
                 }
                 // Áudio que não é português: liga a legenda em português, se existir.
                 if (!autoSubDone) {
@@ -725,11 +755,11 @@ fun PlayerOverlay(
     // a bolinha girando para sempre.
     LaunchedEffect(buffering, started, error) {
         if (buffering && !started && error == null) {
-            // Uma fonte que não começa em 10 segundos já era: troca sozinho para
+            // Uma fonte que não começa em 8 segundos já era: troca sozinho para
             // a próxima, em vez de deixar a bolinha girando.
-            delay(10_000)
+            delay(8_000)
             if (buffering && !started && error == null && exo.playWhenReady) {
-                if (!onFail()) error = "Não consegui iniciar este vídeo. Tente outra fonte."
+                if (!failNow()) error = "Não consegui iniciar este vídeo. Tente outra fonte."
             }
         }
     }
@@ -737,21 +767,9 @@ fun PlayerOverlay(
     // Já estava tocando e o buffer travou de vez: em vez de ficar parado, tenta outra fonte.
     LaunchedEffect(buffering, started, error) {
         if (buffering && started && error == null) {
-            delay(20_000)
+            delay(12_000)
             if (buffering && started && error == null && exo.playWhenReady) {
-                if (!onFail()) error = "A reprodução travou nesta fonte. Tente novamente ou escolha outra."
-            }
-        }
-    }
-
-    // Dá um tempo para a lista de faixas terminar de chegar (HLS/DASH) antes de
-    // avisar que a fonte não tem audiodescrição.
-    LaunchedEffect(req, adMissing, adNoticeDone) {
-        if (adMissing && req.adOn && !adNoticeDone) {
-            delay(3_500)
-            if (adMissing && req.adOn && !adNoticeDone) {
-                adNoticeDone = true
-                onAdUnavailable()
+                if (!failNow()) error = "A reprodução travou nesta fonte. Tente novamente ou escolha outra."
             }
         }
     }
@@ -762,7 +780,7 @@ fun PlayerOverlay(
             delay(7_000)
             if (!firstFrame && error == null && !Cast.connected && !trackProblem) {
                 trackProblem = true
-                if (!onFail()) error = "O vídeo toca, mas a imagem não aparece neste aparelho. Tente outra fonte."
+                if (!failNow()) error = "O vídeo toca, mas a imagem não aparece neste aparelho. Tente outra fonte."
             }
         }
     }
@@ -1101,7 +1119,7 @@ fun PlayerOverlay(
                 if (!req.live && seeking) {
                     BoxWithConstraints(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(end = 76.dp, bottom = 112.dp)) {
                         val tw = 176.dp
-                        val x = (maxWidth * fraction - tw / 2).coerceIn(0.dp, (maxWidth - tw).coerceAtLeast(0.dp))
+                        val x = (maxWidth * fractionState.value - tw / 2).coerceIn(0.dp, (maxWidth - tw).coerceAtLeast(0.dp))
                         Column(Modifier.offset(x = x).width(tw), horizontalAlignment = Alignment.CenterHorizontally) {
                             ScrubPreview(req, seekPos.toLong(), Modifier.fillMaxWidth().height(99.dp))
                             Text(clock(seekPos.toLong()), fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
@@ -1133,7 +1151,7 @@ fun PlayerOverlay(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             var barFocused by remember { mutableStateOf(false) }
                             NfSeekBar(
-                                fraction = fraction,
+                                fraction = fractionState.value,
                                 active = seeking || barFocused,
                                 onStart = { f ->
                                     if (shownDur > 0) {
@@ -1166,7 +1184,7 @@ fun PlayerOverlay(
                                     },
                             )
                             Text(
-                                clock((shownDur - shownPos).coerceAtLeast(0L)),
+                                clock((shownDur - (if (seeking) seekPos.toLong() else pos)).coerceAtLeast(0L)),
                                 fontSize = 15.sp, modifier = Modifier.padding(start = 12.dp).width(64.dp), textAlign = TextAlign.End,
                             )
                         }
@@ -1190,7 +1208,16 @@ fun PlayerOverlay(
         // painéis
         panel?.let { p ->
             when (p) {
-                "lang" -> LangPanel(tracks, exo) { panel = null; touch++ }
+                "lang" -> LangPanel(
+                    tracks = tracks,
+                    exo = exo,
+                    adOn = adWanted.value,
+                    onAdSelected = { onAd ->
+                        adWanted.value = onAd
+                        onAdChoice(onAd)
+                    },
+                    onClose = { panel = null; touch++ },
+                )
                 "speed" -> SpeedPanel(
                     speed = speed,
                     onSpeed = { v ->
@@ -1202,7 +1229,7 @@ fun PlayerOverlay(
                 )
                 "eps" -> EpisodesPanel(
                     req = req,
-                    currentFraction = fraction,
+                    currentFraction = fractionState.value,
                     episodeProgress = episodeProgress,
                     episodeOverview = episodeOverview,
                     seasonName = { s, eps -> episodeSeasonName(s, eps.ifEmpty { req.episodes }) },
@@ -2079,10 +2106,16 @@ private fun EpisodeCard(
 
 /** Menu de áudio e legendas em duas colunas, com Cancelar e Aplicar. */
 @Composable
-private fun BoxScope.LangPanel(tracks: Tracks, exo: ExoPlayer, onClose: () -> Unit) {
+private fun BoxScope.LangPanel(
+    tracks: Tracks,
+    exo: ExoPlayer,
+    adOn: Boolean,
+    onAdSelected: (Boolean) -> Unit,
+    onClose: () -> Unit,
+) {
     val audio = remember(tracks) { trackOpts(tracks, C.TRACK_TYPE_AUDIO, "Áudio") }
     val text = remember(tracks) { trackOpts(tracks, C.TRACK_TYPE_TEXT, "Legenda") }
-    var pa by remember(tracks) { mutableIntStateOf(audio.indexOfFirst { it.selected }) }
+    var pa by remember(tracks) { mutableIntStateOf(audio.indexOfFirst { it.selected }.let { if (it < 0 && adOn) audio.indexOfFirst { o -> o.ad } else it }) }
     var ps by remember(tracks) { mutableIntStateOf(text.indexOfFirst { it.selected }) } // -1 = desligadas
     val firstFocus = remember { FocusRequester() }
     if (BuildConfig.TV) {
@@ -2094,7 +2127,11 @@ private fun BoxScope.LangPanel(tracks: Tracks, exo: ExoPlayer, onClose: () -> Un
 
     fun apply() {
         var b = exo.trackSelectionParameters.buildUpon()
-        audio.getOrNull(pa)?.let { b = b.setOverrideForType(TrackSelectionOverride(it.group.mediaTrackGroup, it.index)) }
+        val chosen = audio.getOrNull(pa)
+        if (chosen != null) {
+            b = b.setOverrideForType(TrackSelectionOverride(chosen.group.mediaTrackGroup, chosen.index))
+            if (chosen.ad != adOn) onAdSelected(chosen.ad)
+        }
         val s = text.getOrNull(ps)
         b = if (s == null) {
             b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)

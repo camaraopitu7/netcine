@@ -52,6 +52,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -83,7 +84,9 @@ import com.lumen.app.dedupeMetas
 import com.lumen.app.genrePt
 import com.lumen.app.metaKey
 import com.lumen.app.metaStateKey
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 private class SearchRow(val title: String, val items: List<Meta>)
 
@@ -97,11 +100,15 @@ private fun buildRows(results: List<Meta>, pool: List<Meta>): List<SearchRow> {
     if (results.isEmpty()) return emptyList()
     val ranked = dedupeMetas(results)
     if (ranked.isEmpty()) return emptyList()
-    val top = ranked.take(12)
+    // A lista completa é canônica: os primeiros `ranked.size` itens são as
+    // versões juntadas dos resultados. Assim as chaves de exclusão são sempre
+    // calculadas sobre o mesmo registro que será exibido nas fileiras.
+    val all = dedupeMetas(ranked + pool)
+    val topCount = minOf(12, ranked.size, all.size)
+    val top = all.take(topCount)
     val rows = ArrayList<SearchRow>()
     rows += SearchRow("Principais sugestões", top)
-    val shown = top.map { metaStateKey(it) }.toMutableSet()
-    val all = dedupeMetas(ranked + pool)
+    val shown = top.mapTo(HashSet()) { metaStateKey(it) }
     val best = top.first()
 
     // Mesmos gêneros do melhor resultado, separados em séries e filmes.
@@ -110,16 +117,23 @@ private fun buildRows(results: List<Meta>, pool: List<Meta>): List<SearchRow> {
             val list = all.filter { it.type == type && g in it.genres && metaStateKey(it) !in shown }.take(15)
             if (list.size >= 4) {
                 rows += SearchRow("$label ${genrePt(g).lowercase()}", list)
-                shown += list.take(6).map { metaStateKey(it) }
+                list.forEach { shown += metaStateKey(it) }
             }
         }
     }
     val like = Recs.similar(best, all.filter { metaStateKey(it) !in shown }, 15, alreadyUnique = true)
-    if (like.size >= 4) rows += SearchRow("Parecidos com ${com.lumen.app.Titles.localizeName(best.name)}", like)
+    if (like.size >= 4) {
+        rows += SearchRow("Parecidos com ${com.lumen.app.Titles.localizeName(best.name)}", like)
+        like.forEach { shown += metaStateKey(it) }
+    }
 
-    val moreSeries = ranked.drop(12).filter { it.type == "series" }.take(20)
-    if (moreSeries.size >= 3) rows += SearchRow("Mais séries", moreSeries)
-    val moreMovies = ranked.drop(12).filter { it.type == "movie" }.take(20)
+    val rest = all.drop(topCount)
+    val moreSeries = rest.filter { it.type == "series" && metaStateKey(it) !in shown }.take(20)
+    if (moreSeries.size >= 3) {
+        rows += SearchRow("Mais séries", moreSeries)
+        moreSeries.forEach { shown += metaStateKey(it) }
+    }
+    val moreMovies = rest.filter { it.type == "movie" && metaStateKey(it) !in shown }.take(20)
     if (moreMovies.size >= 3) rows += SearchRow("Mais filmes", moreMovies)
     return rows
 }
@@ -139,7 +153,15 @@ fun SearchScreen(vm: AppViewModel) {
     // Recomendações estáveis da sessão, adaptadas ao consumo/buscas recentes.
     // Lista ampliada (era 12): mais que o dobro para rolar sem parar cedo.
     val suggestions = remember(vm.recs) { vm.recs.take(28) }
-    val rows = remember(vm.results, pool, vm.query) { buildRows(vm.results, pool) }
+    // Monta as fileiras fora da thread principal: dedupe e localização de títulos
+    // são custosos e não podem travar a digitação nem a rolagem.
+    val rows by produceState(
+        initialValue = emptyList<SearchRow>(),
+        key1 = vm.results,
+        key2 = pool,
+    ) {
+        value = withContext(Dispatchers.Default) { buildRows(vm.results, pool) }
+    }
 
     // Título "Buscar" e botão de transmitir ficam recolhidos enquanto o teclado está
     // aberto ou enquanto a pessoa rola o conteúdo para baixo. Reaparecem com uma

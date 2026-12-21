@@ -32,7 +32,6 @@ object ArchiveSource {
             cat("ia_horror", "Terror clássico"),
             cat("ia_comedy", "Comédias antigas"),
             cat("ia_animation", "Animação e cartoons"),
-            cat("ia_ad", "Audiodescrição"),
         ),
         resources = listOf(
             ResourceDef("catalog", null, null),
@@ -49,7 +48,6 @@ object ArchiveSource {
         "ia_horror" to "collection:feature_films AND mediatype:movies AND subject:horror",
         "ia_comedy" to "collection:feature_films AND mediatype:movies AND subject:comedy",
         "ia_animation" to "collection:animationandcartoons AND mediatype:movies",
-        "ia_ad" to "mediatype:(movies OR software) AND (title:(audiodescri* OR audiodescrito OR \"audio description\" OR \"audio descriptions\" OR \"áudio descrição\" OR \"audio descrição\" OR \"audiodescrição\" OR \"audiodescricao\" OR \"descriptive audio\" OR \"descriptive video\" OR \"audio described\" OR \"descriptive version\" OR \"described video\") OR subject:(audiodescri* OR \"audio description\" OR \"audio descriptions\" OR \"áudio descrição\" OR \"descriptive audio\" OR \"descriptive video\" OR \"described video\"))",
     )
 
     private fun poster(ident: String) = "https://archive.org/services/img/${Uri.encode(ident)}"
@@ -68,11 +66,7 @@ object ArchiveSource {
         withContext(Dispatchers.Default) {
             val base = queries[catalogId] ?: queries.getValue("ia_popular")
             val clean = search?.replace(Regex("[^\\p{L}\\p{N} ]"), " ")?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
-            val q = when {
-                clean.isEmpty() -> base
-                catalogId == "ia_ad" -> "$base AND title:($clean)"
-                else -> "collection:feature_films AND mediatype:movies AND title:($clean)"
-            }
+            val q = if (clean.isEmpty()) base else "collection:feature_films AND mediatype:movies AND title:($clean)"
             val url = "https://archive.org/advancedsearch.php?q=${Uri.encode(q)}" +
                 "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=year&fl%5B%5D=description" +
                 "&rows=$PAGE&page=${skip / PAGE + 1}" +

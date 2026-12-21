@@ -43,7 +43,8 @@ data class UserData(
     val list: List<SavedTitle> = emptyList(),
     val history: Map<String, WatchEntry> = emptyMap(),
     val searches: List<String> = emptyList(),
-    val ad: Boolean = false,
+    /** Títulos/séries com audiodescrição ativada (chave canônica do título, não do episódio). */
+    val adTitles: Set<String> = emptySet(),
     /** Avaliação por título: -1 não gostei, 1 gostei, 2 amei. */
     val ratings: Map<String, Int> = emptyMap(),
     /** Títulos cujo trailer o usuário assistiu, do mais recente para o mais antigo. */
@@ -88,6 +89,7 @@ data class UserData(
             ratedTitles = nextRated,
             ratings = nextRatings,
             history = nextHist,
+            adTitles = adTitles.map { normalizeStateKey(it) }.filter { it.isNotBlank() }.toSet(),
         )
     }
 
@@ -95,7 +97,7 @@ data class UserData(
         val o = JSONObject()
         o.put("name", name)
         o.put("ts", ts)
-        o.put("ad", ad)
+        o.put("adTitles", JSONArray(adTitles.toList().sorted()))
         o.put("searches", JSONArray(searches))
         val rt = JSONObject()
         ratings.forEach { (k, v) -> rt.put(k, v) }
@@ -214,7 +216,7 @@ data class UserData(
                 ratedTitles = ratedTitles,
                 history = hist,
                 searches = o.optJSONArray("searches")?.strList() ?: emptyList(),
-                ad = o.optBoolean("ad", false),
+                adTitles = o.optJSONArray("adTitles")?.strList()?.toSet() ?: emptySet(),
                 ratings = o.optJSONObject("ratings")?.let { r -> r.keys().asSequence().associateWith { k -> r.optInt(k, 0) }.filterValues { it != 0 } } ?: emptyMap(),
             ).canonicalized()
         }
