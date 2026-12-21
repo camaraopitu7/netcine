@@ -429,6 +429,7 @@ private fun MainContent(vm: AppViewModel) {
                     onProgress = { key, pos, dur -> vm.saveProgress(key, pos, dur) },
                     onNext = if (req.hasNext) ({ vm.playNext() }) else null,
                     onPrefetchNext = { vm.prefetchNext() },
+                    onAdUnavailable = { vm.notifyAdUnavailable() },
                     onEpisode = { id -> vm.playEpisode(id) },
                     onFail = { vm.onPlayerFailed() },
                     profile = vm.user?.name,
@@ -444,7 +445,7 @@ private fun MainContent(vm: AppViewModel) {
                     },
                     episodeSeasonName = { s, eps -> vm.seasonNameOf(eps, s) },
                     episodeOverview = { v -> vm.episodeOverview(v) },
-                    translate = { vm.pt(it) },
+                    translate = { vm.title(it) },
                 )
             }
         }

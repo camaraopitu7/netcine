@@ -138,7 +138,7 @@ fun UpdateHost() {
             return@LaunchedEffect
         }
         val found = AppUpdateChecker.check(ctx) ?: return@LaunchedEffect
-        if (found.version == dismissed) return@LaunchedEffect
+        if (found.version == dismissed || found.version == UpdateRuntime.skipVersion) return@LaunchedEffect
         // Com o APK já baixado, abre o instalador na hora mesmo se o download
         // automático tiver sido desligado depois.
         autoStart = AppUpdateChecker.autoUpdateEnabled(ctx) ||
@@ -297,6 +297,9 @@ fun UpdateFlowDialog(update: AppUpdate, autoStart: Boolean, onClose: () -> Unit)
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (installerLaunched) {
+                    // O APK já cumpriu o papel (ou o instalador foi fechado); não reabre
+                    // o pop-up nem baixa tudo de novo sozinho nesta sessão.
+                    UpdateRuntime.skipVersion = update.version
                     AppUpdateChecker.deleteFile(apk)
                     AppUpdateChecker.clearUpdates(ctx)
                     installerLaunched = false

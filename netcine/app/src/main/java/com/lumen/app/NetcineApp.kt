@@ -18,6 +18,14 @@ import java.util.concurrent.TimeUnit
 class NetcineApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
+        // Uma falha numa thread de apoio (rede, disco) não precisa fechar o app inteiro:
+        // registra e segue. Erros na thread principal e Errors graves continuam como antes.
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            val main = t === android.os.Looper.getMainLooper().thread
+            if (!main && e !is Error) android.util.Log.w("Netcine", "falha em ${t.name}", e)
+            else previous?.uncaughtException(t, e)
+        }
         AutoUpdate.schedule(this)
     }
 

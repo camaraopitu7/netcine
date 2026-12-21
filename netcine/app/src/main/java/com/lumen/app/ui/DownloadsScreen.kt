@@ -358,7 +358,7 @@ private fun TitleDownloads(vm: AppViewModel, id: String, onBack: () -> Unit) {
                         }
                     }
                     Column(Modifier.weight(1f).padding(start = 14.dp, end = 6.dp)) {
-                        val t = if (d.isEpisode) "${d.episode}. ${d.epTitle.ifBlank { "Episódio ${d.episode}" }}" else vm.title(d.name)
+                        val t = if (d.isEpisode) "${d.episode}. ${vm.title(d.epTitle).ifBlank { "Episódio ${d.episode}" }}" else vm.title(d.name)
                         Text(t, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         val sub = when (d.status) {
                             "done" -> (if (d.isEpisode) "T${d.season} | " else "") + fmtSize(vm.dlBytes(d.key))

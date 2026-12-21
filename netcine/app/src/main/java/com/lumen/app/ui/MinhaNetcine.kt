@@ -98,7 +98,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val w = tvWidth(maxWidth, 0.30f, 250.dp)
                 LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    items(cont, key = { it.key }, contentType = { "continue" }) { e -> ContinueTile(vm, e, w) }
+                    items(cont.distinctBy { it.key }, key = { it.key }, contentType = { "continue" }) { e -> ContinueTile(vm, e, w) }
                 }
             }
         }
@@ -108,7 +108,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val w = tvWidth(maxWidth, 0.30f, 240.dp)
                 LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    items(liked, key = { it.id }, contentType = { "liked" }) { m ->
+                    items(liked.distinctBy { it.id }, key = { it.id }, contentType = { "liked" }) { m ->
                         Column(Modifier.width(w)) {
                             PosterTile(m, w) { vm.openDetail(m) }
                             Row(
@@ -136,7 +136,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val w = tvWidth(maxWidth, 0.40f, 280.dp)
                 LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(u.list, key = { it.id }, contentType = { "list" }) { s ->
+                    items(u.list.distinctBy { it.id }, key = { it.id }, contentType = { "list" }) { s ->
                         val m = s.toMeta()
                         PosterTile(m, w) { vm.openDetail(m) }
                     }
@@ -149,7 +149,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val w = tvWidth(maxWidth, 0.30f, 240.dp)
                 LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    items(u.trailers, key = { it.id }, contentType = { "trailer" }) { s ->
+                    items(u.trailers.distinctBy { it.id }, key = { it.id }, contentType = { "trailer" }) { s ->
                         val m = s.toMeta()
                         PosterTile(m, w) { vm.openDetail(m) }
                     }
@@ -162,7 +162,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val w = tvWidth(maxWidth, 0.56f, 380.dp)
                 LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(history.take(12), key = { it.key }, contentType = { "recent" }) { e -> RecentTile(vm, e, w) }
+                    items(history.take(12).distinctBy { it.key }, key = { it.key }, contentType = { "recent" }) { e -> RecentTile(vm, e, w) }
                 }
             }
         }
@@ -178,7 +178,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val w = tvWidth(maxWidth, 0.31f, 240.dp)
                 LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(behind, key = { it.id }, contentType = { "behind" }) { m ->
+                    items(behind.distinctBy { it.id }, key = { it.id }, contentType = { "behind" }) { m ->
                         Column(Modifier.width(w).bounceClick { vm.openDetail(m) }.clip(RoundedCornerShape(4.dp)).background(Card)) {
                             Cover(
                                 m.poster ?: m.background, m.name, Modifier.fillMaxWidth().aspectRatio(1f / 1.1f),
@@ -341,7 +341,7 @@ private fun ContinueTile(vm: AppViewModel, e: WatchEntry, w: Dp) {
 @Composable
 private fun RecentTile(vm: AppViewModel, e: WatchEntry, w: Dp) {
     var menu by remember { mutableStateOf(false) }
-    val caption = if (e.type == "series" && e.season > 0) "T${e.season}:E${e.episode} ${vm.pt(e.epTitle) ?: ""}".trim() else vm.title(e.name)
+    val caption = if (e.type == "series" && e.season > 0) "T${e.season}:E${e.episode} ${vm.title(e.epTitle)}".trim() else vm.title(e.name)
     Column(Modifier.width(w)) {
         Box(Modifier.fillMaxWidth().aspectRatio(RECENT_RATIO).clip(RoundedCornerShape(4.dp)).bounceClick { vm.openDetail(e.toMeta()) }) {
             Cover(

@@ -595,10 +595,15 @@ object AddonApi {
             // Alguns add-ons servem HLS em caminhos sem ".m3u8" (o FenixFlix usa
             // ".../m"). O player precisa saber para escolher o leitor de HLS.
             val cleanPath = url.substringBefore('?').substringBefore('#').trimEnd('/')
-            val streamText = ((s.str("name") ?: "") + " " + (s.str("title") ?: "")).lowercase()
+            val descText = (s.str("description") ?: "") + " " + (s.str("filename") ?: "")
             val hls = cleanPath.endsWith("/m", true) || cleanPath.endsWith(".m3u8", true) ||
                 cleanPath.endsWith("/mast", true) || cleanPath.contains("/hls", true) ||
-                streamText.contains("hls")
+                ((s.str("name") ?: "") + " " + (s.str("title") ?: "")).lowercase().contains("hls")
+            // Vários add-ons marcam a audiodescrição em campos próprios ou no nome/descrição da fonte.
+            val adFlag = s.optBoolean("audioDescription", false) || s.optBoolean("ad", false) ||
+                hints?.optBoolean("audioDescription", false) == true || hints?.optBoolean("ad", false) == true ||
+                Regex("audio ?-?descri|áudio ?-?descri|audiodescri|descriptive (audio|video)|described video|descri[çc][aã]o de [aá]udio|\\bdvs\\b", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(descText + " " + (s.str("name") ?: "") + " " + (s.str("title") ?: ""))
 
             out += JSONObject()
                 .put("addon", a.name)
@@ -609,6 +614,7 @@ object AddonApi {
                 .put("headers", headers)
                 .put("provider", provider)
                 .put("hls", hls)
+                .put("audioDescription", adFlag)
                 .put("notWebReady", hints?.optBoolean("notWebReady", false) ?: false)
         }
         RawStreams(out, torrents, others)

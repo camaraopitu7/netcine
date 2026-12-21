@@ -138,7 +138,7 @@ fun TrailerPlayer(
         // Começa a tocar com pouco buffer (primeiro quadro mais rápido) e mantém
         // uma reserva maior depois, para o clipe não engasgar no meio.
         val load = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(600, 15_000, 200, 500)
+            .setBufferDurationsMs(8_000, 30_000, 800, 2_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         ExoPlayer.Builder(context)
@@ -186,6 +186,27 @@ fun TrailerPlayer(
     val active = playing && lifeOn
     LaunchedEffect(exo, active) {
         if (exo.playWhenReady != active) exo.playWhenReady = active
+    }
+    // Se o clipe travar no buffer (rede instável), avisa para pular ao próximo
+    // em vez de deixar a tela parada na mesma cena.
+    LaunchedEffect(exo, active, clip.id) {
+        var stalled = 0L
+        while (true) {
+            delay(1_000)
+            if (active && exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING) {
+                stalled += 1_000L
+                if (stalled >= 15_000L) {
+                    TrailerSources.forget(clip.id)
+                    if (!failed) {
+                        failed = true
+                        failedCb?.invoke()
+                    }
+                    break
+                }
+            } else {
+                stalled = 0L
+            }
+        }
     }
     LaunchedEffect(exo, sound) {
         exo.volume = if (sound) 1f else 0f

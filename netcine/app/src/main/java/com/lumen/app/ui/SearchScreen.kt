@@ -124,7 +124,7 @@ private fun buildRows(query: String, results: List<Meta>, pool: List<Meta>): Lis
         }
     }
     val like = Recs.similar(best, all.filter { it.id !in shown }, 15)
-    if (like.size >= 4) rows += SearchRow("Parecidos com ${best.name}", like)
+    if (like.size >= 4) rows += SearchRow("Parecidos com ${com.lumen.app.Titles.localizeName(best.name)}", like)
 
     val moreSeries = sorted.drop(12).filter { it.type == "series" }.take(20)
     if (moreSeries.size >= 3) rows += SearchRow("Mais séries", moreSeries)
@@ -332,7 +332,7 @@ fun SearchScreen(vm: AppViewModel) {
                         )
                     }
                     if (suggestions.isEmpty()) item { Text("Carregando sugestões…", color = Muted, modifier = Modifier.padding(13.dp)) }
-                    items(suggestions, key = { "g_" + it.id }) { m ->
+                    items(suggestions.distinctBy { it.id }, key = { "g_" + it.id }) { m ->
                         Box(Modifier.padding(horizontal = 13.dp)) { TitleRow(m, { vm.openDetail(m) }, { vm.quickPlay(m) }, title = vm.title(m.name)) }
                     }
                 }
@@ -344,7 +344,7 @@ fun SearchScreen(vm: AppViewModel) {
                     if (vm.searched && !vm.searching && vm.results.isEmpty()) item {
                         Text("Nada encontrado para “${vm.query}”.", color = Muted, modifier = Modifier.padding(13.dp).padding(top = 12.dp))
                     }
-                    items(rows, key = { "row_" + it.title }) { row -> CategoryRow(row, vm) }
+                    items(rows.distinctBy { it.title }, key = { "row_" + it.title }) { row -> CategoryRow(row, vm) }
                 }
             }
         }
@@ -375,7 +375,7 @@ private fun CategoryRow(row: SearchRow, vm: AppViewModel) {
                 contentPadding = PaddingValues(horizontal = if (BuildConfig.TV) 48.dp else 13.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 16.dp else 6.dp),
             ) {
-                items(row.items, key = { it.id }) { m ->
+                items(row.items.distinctBy { it.id }, key = { it.id }) { m ->
                     val ch = Artwork.isChannel(m)
                     Box(
                         Modifier.width(card).aspectRatio(if (landscape) 16f / 9f else 2f / 3f)

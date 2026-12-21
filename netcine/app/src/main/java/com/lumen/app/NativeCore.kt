@@ -42,8 +42,10 @@ internal object KotlinFallback {
     private val dubMarks = listOf("dublado", "dual", "pt-br", "ptbr", "dub pt", "audio pt", "\uD83C\uDDE7\uD83C\uDDF7")
     private val badMarks = listOf("hdcam", "camrip", "telesync", "hdts", "telecine", " cam ")
     private val adMarks = listOf(
-        "audiodescri", "audio descri", "audio-descri", "descriptive audio",
-        "audiodescripci", "descriptive video",
+        "audiodescri", "audio descri", "audio-descri", "audio description", "audio-description",
+        "audio described", "áudio descrição", "áudio-descrição", "audio descricao", "audio-descricao",
+        "descrição de áudio", "descricao de audio", "audiodescricao", "audiodescrição",
+        "descriptive audio", "descriptive video", "described video", "dvs",
     )
 
     private fun resolution(text: String): Int = when {
@@ -67,7 +69,7 @@ internal object KotlinFallback {
             val text = (o.optString("name") + " " + o.optString("title") + " " + o.optString("description")).lowercase()
             val res = resolution(text)
             val dubbed = dubMarks.any { it in text }
-            val ad = adMarks.any { it in text }
+            val ad = o.optBoolean("audioDescription") || o.optBoolean("ad") || adMarks.any { it in text }
             val hdr = "hdr" in text
             val bad = badMarks.any { it in text }
             var s = when (res) { 2160 -> 380; 1080 -> 400; 720 -> 300; 480 -> 150; 360 -> 80; else -> 120 }

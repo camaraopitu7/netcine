@@ -24,13 +24,25 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 // "português" sozinho não vale: aparece também em "legendado em português".
 const DUB_MARKS: [&str; 7] = ["dublado", "dual", "pt-br", "ptbr", "dub pt", "audio pt", "🇧🇷"];
 const BAD_MARKS: [&str; 6] = ["hdcam", "camrip", "telesync", "hdts", "telecine", " cam "];
-const AD_MARKS: [&str; 6] = [
+const AD_MARKS: [&str; 18] = [
     "audiodescri",
     "audio descri",
     "audio-descri",
+    "audio description",
+    "audio-description",
+    "audio described",
+    "áudio descrição",
+    "áudio-descrição",
+    "audio descricao",
+    "audio-descricao",
+    "descrição de áudio",
+    "descricao de audio",
+    "audiodescricao",
+    "audiodescrição",
     "descriptive audio",
-    "audiodescripci",
     "descriptive video",
+    "described video",
+    "dvs",
 ];
 
 #[inline]
@@ -145,7 +157,8 @@ pub fn rank_streams(input: &str) -> String {
         let res = resolution(&text);
         let dubbed = has_any(&text, &DUB_MARKS);
         let hdr = text.contains("hdr");
-        let audio_description = has_any(&text, &AD_MARKS);
+        let flag = |k: &str| obj.get(k).and_then(Value::as_bool).unwrap_or(false);
+        let audio_description = flag("audioDescription") || flag("ad") || has_any(&text, &AD_MARKS);
         let bad = has_any(&text, &BAD_MARKS);
         let sc = score(res, dubbed, hdr, bad);
 

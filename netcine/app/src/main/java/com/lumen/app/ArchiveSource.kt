@@ -32,6 +32,7 @@ object ArchiveSource {
             cat("ia_horror", "Terror clássico"),
             cat("ia_comedy", "Comédias antigas"),
             cat("ia_animation", "Animação e cartoons"),
+            cat("ia_ad", "Audiodescrição"),
         ),
         resources = listOf(
             ResourceDef("catalog", null, null),
@@ -48,6 +49,7 @@ object ArchiveSource {
         "ia_horror" to "collection:feature_films AND mediatype:movies AND subject:horror",
         "ia_comedy" to "collection:feature_films AND mediatype:movies AND subject:comedy",
         "ia_animation" to "collection:animationandcartoons AND mediatype:movies",
+        "ia_ad" to "mediatype:(movies OR software) AND (title:(audiodescri* OR audiodescrito OR \"audio description\" OR \"audio descriptions\" OR \"áudio descrição\" OR \"audio descrição\" OR \"audiodescrição\" OR \"audiodescricao\" OR \"descriptive audio\" OR \"descriptive video\" OR \"audio described\" OR \"descriptive version\" OR \"described video\") OR subject:(audiodescri* OR \"audio description\" OR \"audio descriptions\" OR \"áudio descrição\" OR \"descriptive audio\" OR \"descriptive video\" OR \"described video\"))",
     )
 
     private fun poster(ident: String) = "https://archive.org/services/img/${Uri.encode(ident)}"
@@ -66,10 +68,10 @@ object ArchiveSource {
         withContext(Dispatchers.Default) {
             val base = queries[catalogId] ?: queries.getValue("ia_popular")
             val clean = search?.replace(Regex("[^\\p{L}\\p{N} ]"), " ")?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
-            val q = if (clean.isEmpty()) {
-                base
-            } else {
-                "collection:feature_films AND mediatype:movies AND title:($clean)"
+            val q = when {
+                clean.isEmpty() -> base
+                catalogId == "ia_ad" -> "$base AND title:($clean)"
+                else -> "collection:feature_films AND mediatype:movies AND title:($clean)"
             }
             val url = "https://archive.org/advancedsearch.php?q=${Uri.encode(q)}" +
                 "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=year&fl%5B%5D=description" +
@@ -114,38 +116,58 @@ object ArchiveSource {
         )
     }
 
+    private data class IaFile(val name: String, val size: Long, val format: String, val ad: Boolean)
+
+    private val adRe = Regex(
+        "audio ?-?descri|áudio ?-?descri|audiodescri|descriptive (audio|video)|described video|descri[çc][aã]o de [aá]udio|\\bdvs\\b",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Texto que identifica um arquivo/item com audiodescrição (nome, título, descrição ou assunto). */
+    private fun hasAdMark(values: List<String?>): Boolean =
+        values.any { v -> !v.isNullOrBlank() && adRe.containsMatchIn(v) }
+
     suspend fun streams(id: String): List<JSONObject> = withContext(Dispatchers.Default) {
         val ident = id.removePrefix("ia:")
-        val files = JSONObject(Http.get("https://archive.org/metadata/${Uri.encode(ident)}"))
-            .optJSONArray("files") ?: return@withContext emptyList()
+        val root = JSONObject(Http.get("https://archive.org/metadata/${Uri.encode(ident)}"))
+        val meta = root.optJSONObject("metadata")
+        val files = root.optJSONArray("files") ?: return@withContext emptyList()
+        val itemText = listOfNotNull(
+            meta?.opt("title")?.let { plain(it) },
+            meta?.opt("description")?.let { plain(it) },
+            meta?.opt("subject")?.let { s ->
+                (s as? JSONArray)?.strList()?.joinToString(" ") ?: s.toString()
+            },
+        )
+        val itemAd = hasAdMark(itemText)
         val allowed = setOf("mp4", "m4v", "mkv", "webm")
-        val found = ArrayList<Triple<String, Long, String>>()
+        val found = ArrayList<IaFile>()
         for (i in 0 until files.length()) {
             val f = files.optJSONObject(i) ?: continue
             val name = f.str("name") ?: continue
             val ext = name.substringAfterLast('.', "").lowercase()
             if (ext !in allowed) continue
             val size = f.optString("size").toLongOrNull() ?: 0L
-            found += Triple(name, size, f.str("format") ?: ext.uppercase())
+            val fileAd = itemAd || hasAdMark(listOf(name, f.str("title"), f.str("description")))
+            found += IaFile(name, size, f.str("format") ?: ext.uppercase(), fileAd)
         }
         // mp4/m4v de até 2,5 GB tocam melhor no celular; depois os maiores, webm e o resto.
-        fun rank(f: Triple<String, Long, String>): Int {
-            val ext = f.first.substringAfterLast('.', "").lowercase()
-            return when {
-                (ext == "mp4" || ext == "m4v") && f.second in 1L..2_500_000_000L -> 0
-                ext == "mp4" || ext == "m4v" -> 1
-                ext == "webm" -> 2
-                else -> 3
-            }
+        fun isMp4(f: IaFile) = f.name.substringAfterLast('.', "").lowercase().let { it == "mp4" || it == "m4v" }
+        fun rank(f: IaFile): Int = when {
+            isMp4(f) && f.size in 1L..2_500_000_000L -> 0
+            isMp4(f) -> 1
+            f.name.substringAfterLast('.', "").lowercase() == "webm" -> 2
+            else -> 3
         }
-        found.sortedWith(compareBy<Triple<String, Long, String>>({ rank(it) }, { -it.second })).map { (name, size, format) ->
+        found.sortedWith(compareBy<IaFile>({ rank(it) }, { -it.size })).map { f ->
             JSONObject()
                 .put("addon", "Internet Archive")
                 .put("name", "Internet Archive")
-                .put("title", "$name · $format · ${humanSize(size)}")
-                .put("url", "https://archive.org/download/${Uri.encode(ident)}/${Uri.encode(name, "/")}")
+                .put("title", "${f.name} · ${f.format} · ${humanSize(f.size)}" + if (f.ad) " · Audiodescrição" else "")
+                .put("url", "https://archive.org/download/${Uri.encode(ident)}/${Uri.encode(f.name, "/")}")
                 .put("headers", JSONObject())
                 .put("notWebReady", false)
+                .put("audioDescription", f.ad)
         }
     }
 

@@ -126,6 +126,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -181,7 +182,7 @@ private fun renderersFor(context: Context) = DefaultRenderersFactory(context)
 
 /** Player pequeno, mudo e só de imagem, para mostrar a cena enquanto a pessoa arrasta a barra. */
 private fun buildPreview(context: Context, req: PlayRequest): ExoPlayer {
-    val load = DefaultLoadControl.Builder().setBufferDurationsMs(1_500, 6_000, 400, 800).build()
+    val load = DefaultLoadControl.Builder().setBufferDurationsMs(1_000, 4_000, 300, 500).build()
     return ExoPlayer.Builder(context)
         .setLoadControl(load)
         .setMediaSourceFactory(DefaultMediaSourceFactory(mediaFactory(context, req)))
@@ -192,7 +193,7 @@ private fun buildPreview(context: Context, req: PlayRequest): ExoPlayer {
             trackSelectionParameters = trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                .setMaxVideoSize(480, 270)
+                .setMaxVideoSize(320, 180)
                 .build()
             // O caminho de alguns add-ons não termina em ".m3u8" (ex.: ".../m"),
             // então o tipo HLS precisa vir explícito para o Media3 escolher o leitor certo.
@@ -281,6 +282,23 @@ private fun NfSeekBar(
 
 private class TrackOpt(val group: Tracks.Group, val index: Int, val label: String, val selected: Boolean)
 
+private val AD_TRACK_RE = Regex(
+    "audio ?-?descri|áudio ?-?descri|audiodescri|descri[çc][aã]o de [aá]udio|" +
+        "descriptive (audio|video)|described video|\\bdvs\\b|" +
+        "(^|[\\s_\\-\\[(/])ad([\\s_\\-\\])/]|$)",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * A faixa é de audiodescrição? Muitos arquivos não marcam o papel (roleFlags) da
+ * faixa, então o nome/rótulo/idioma da faixa também é considerado.
+ */
+private fun isAdFormat(f: Format): Boolean {
+    if (f.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0) return true
+    val text = listOfNotNull(f.label, f.language, f.id, f.codecs, f.sampleMimeType).joinToString(" ")
+    return AD_TRACK_RE.containsMatchIn(text)
+}
+
 private fun langName(code: String?, fallback: String): String {
     if (code.isNullOrBlank() || code == "und") return fallback
     val n = Locale(code).getDisplayLanguage(Locale("pt", "BR"))
@@ -297,7 +315,7 @@ private fun trackOpts(tracks: Tracks, type: Int, kind: String): List<TrackOpt> {
             n++
             val f = g.getTrackFormat(i)
             var label = langName(f.language, "$kind $n")
-            if (f.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0) label += " - Audiodescrição"
+            if (type == C.TRACK_TYPE_AUDIO && isAdFormat(f)) label += " - Audiodescrição"
             out += TrackOpt(g, i, label, g.isTrackSelected(i))
         }
     }
@@ -359,6 +377,7 @@ fun PlayerOverlay(
     onProgress: (String, Long, Long) -> Unit,
     onNext: (() -> Unit)?,
     onPrefetchNext: () -> Unit = {},
+    onAdUnavailable: () -> Unit = {},
     onEpisode: (String) -> Unit,
     onFail: () -> Boolean,
     profile: String? = null,
@@ -395,9 +414,12 @@ fun PlayerOverlay(
     var playingNow by remember(req) { mutableStateOf(true) }
     var buffering by remember(req) { mutableStateOf(true) }
     var seeking by remember(req) { mutableStateOf(false) }
+    var resumeAfterScrub by remember(req) { mutableStateOf(false) }
     var seekPos by remember(req) { mutableFloatStateOf(0f) }
     var touch by remember(req) { mutableIntStateOf(0) }
-    var ripple by remember(req) { mutableStateOf<Int?>(null) } // -1 esquerda, 1 direita
+    // Contadores das animações dos botões de ±10 s (cada toque ou duplo toque anima o botão).
+    var fxBack by remember(req) { mutableIntStateOf(0) }
+    var fxFwd by remember(req) { mutableIntStateOf(0) }
     var tracks by remember(req) { mutableStateOf(Tracks.EMPTY) }
     var brightness by remember(req) { mutableFloatStateOf(0.7f) }
     var started by remember(req) { mutableStateOf(false) }
@@ -414,10 +436,10 @@ fun PlayerOverlay(
         // ao vivo o buffer é ainda menor, para entrar perto do tempo real.
         val load = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                if (req.live) 800 else 20_000,
+                if (req.live) 800 else 30_000,
                 if (req.live) 12_000 else 90_000,
-                if (req.live) 250 else 600,
-                if (req.live) 600 else 1_200,
+                if (req.live) 250 else 800,
+                if (req.live) 600 else 2_500,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -493,6 +515,8 @@ fun PlayerOverlay(
 
     var autoSubDone by remember(req) { mutableStateOf(false) }
     var autoAudioDone by remember(req) { mutableStateOf(false) }
+    var adNoticeDone by remember(req) { mutableStateOf(false) }
+    var adMissing by remember(req) { mutableStateOf(false) }
 
     // Informa o ponto atual (inclusive um salto recém-feito na barra) antes de
     // fechar, trocar de vídeo ou sair do aplicativo. A chave do pedido vai junto
@@ -556,26 +580,31 @@ fun PlayerOverlay(
                     }
                 }
                 // Audiodescrição só toca se a pessoa ligou. Sem isso, escolhe a faixa normal.
-                if (!autoAudioDone) {
-                    val all = trackOpts(t, C.TRACK_TYPE_AUDIO, "Áudio")
-                    if (all.isNotEmpty()) {
-                        autoAudioDone = true
-                        fun isAd(o: TrackOpt) = o.group.getTrackFormat(o.index).roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0
-                        val sel = all.firstOrNull { it.selected }
-                        val want: TrackOpt? = if (req.adOn) {
-                            if (sel == null || !isAd(sel)) all.firstOrNull { isAd(it) } else null
-                        } else {
-                            if (sel != null && isAd(sel)) {
-                                val lang = sel.group.getTrackFormat(sel.index).language
-                                all.firstOrNull { !isAd(it) && it.group.getTrackFormat(it.index).language == lang } ?: all.firstOrNull { !isAd(it) }
-                            } else null
-                        }
-                        if (want != null) {
-                            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
-                                .setOverrideForType(TrackSelectionOverride(want.group.mediaTrackGroup, want.index))
-                                .build()
-                        }
+                val all = trackOpts(t, C.TRACK_TYPE_AUDIO, "Áudio")
+                if (all.isNotEmpty()) {
+                    fun isAd(o: TrackOpt) = isAdFormat(o.group.getTrackFormat(o.index))
+                    fun select(o: TrackOpt) {
+                        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                            .setOverrideForType(TrackSelectionOverride(o.group.mediaTrackGroup, o.index))
+                            .build()
                     }
+                    val adTracks = all.filter { isAd(it) }
+                    val sel = all.firstOrNull { it.selected }
+                    if (!autoAudioDone) {
+                        autoAudioDone = true
+                        if (req.adOn) {
+                            if (sel == null || !isAd(sel)) adTracks.firstOrNull()?.let { select(it) }
+                        } else if (sel != null && isAd(sel)) {
+                            val lang = sel.group.getTrackFormat(sel.index).language
+                            val normal = all.firstOrNull { !isAd(it) && it.group.getTrackFormat(it.index).language == lang }
+                                ?: all.firstOrNull { !isAd(it) }
+                            normal?.let { select(it) }
+                        }
+                    } else if (req.adOn && sel != null && !isAd(sel) && adTracks.isNotEmpty()) {
+                        // A lista de faixas pode chegar em etapas (HLS): assim que a de AD aparece, ela assume.
+                        select(adTracks.first())
+                    }
+                    adMissing = req.adOn && adTracks.isEmpty()
                 }
                 // Áudio que não é português: liga a legenda em português, se existir.
                 if (!autoSubDone) {
@@ -644,7 +673,8 @@ fun PlayerOverlay(
         var asked = false
         while (!asked) {
             val d = if (dur > 0) dur else req.durMs
-            if (d > 0L && (pos >= 5_000L || d - pos <= 150_000L)) {
+            // Só perto do fim: evita buscar fontes e ocupar a rede no meio do filme.
+            if (d > 0L && d - pos <= 150_000L) {
                 asked = true
                 onPrefetchNext()
             }
@@ -710,6 +740,28 @@ fun PlayerOverlay(
         }
     }
 
+    // Já estava tocando e o buffer travou de vez: em vez de ficar parado, tenta outra fonte.
+    LaunchedEffect(buffering, started, error) {
+        if (buffering && started && error == null) {
+            delay(20_000)
+            if (buffering && started && error == null && exo.playWhenReady) {
+                if (!onFail()) error = "A reprodução travou nesta fonte. Tente novamente ou escolha outra."
+            }
+        }
+    }
+
+    // Dá um tempo para a lista de faixas terminar de chegar (HLS/DASH) antes de
+    // avisar que a fonte não tem audiodescrição.
+    LaunchedEffect(req, adMissing, adNoticeDone) {
+        if (adMissing && req.adOn && !adNoticeDone) {
+            delay(3_500)
+            if (adMissing && req.adOn && !adNoticeDone) {
+                adNoticeDone = true
+                onAdUnavailable()
+            }
+        }
+    }
+
     // Tocando, mas nenhuma imagem apareceu: a fonte é ruim, passa para a próxima.
     LaunchedEffect(started, hasVideoTrack, firstFrame, error) {
         if (started && hasVideoTrack && !firstFrame && error == null && !req.live) {
@@ -727,12 +779,6 @@ fun PlayerOverlay(
         if (visible && !locked && playingNow && panel == null && !seeking && error == null) {
             delay(4000)
             visible = false
-        }
-    }
-    LaunchedEffect(ripple) {
-        if (ripple != null) {
-            delay(550)
-            ripple = null
         }
     }
     // O cadeado aparece ao bloquear e some sozinho depois de dois segundos.
@@ -820,6 +866,11 @@ fun PlayerOverlay(
         pos = t
         seeking = false
         remote = false
+        // A reprodução ficou pausada enquanto a prévia era mostrada; volta se estava tocando.
+        if (resumeAfterScrub) {
+            resumeAfterScrub = false
+            exo.play()
+        }
         reportProgress(t)
     }
 
@@ -830,6 +881,11 @@ fun PlayerOverlay(
         if (req.live || locked) return
         val d = if (dur > 0) dur else if (req.durMs > 0) req.durMs else Long.MAX_VALUE / 4
         val base = if (seeking) seekPos.toLong() else exo.currentPosition
+        if (!seeking && exo.playWhenReady) {
+            // Pausa o vídeo principal enquanto a prévia usa o decodificador.
+            resumeAfterScrub = true
+            exo.pause()
+        }
         val step = 10_000L * (1 + (repeat / 4).coerceAtMost(5))
         seekPos = (base + dir * step).coerceIn(0L, (d - 1_000L).coerceAtLeast(0L)).toFloat()
         seeking = true
@@ -883,7 +939,7 @@ fun PlayerOverlay(
         if (!locked && panel == null && !req.live) {
             val right = off.x > width / 2
             seekBy(if (right) 10_000L else -10_000L)
-            ripple = if (right) 1 else -1
+            if (right) fxFwd++ else fxBack++
             touch++
             visible = true
         }
@@ -956,14 +1012,6 @@ fun PlayerOverlay(
         // Toques: um toque mostra ou esconde, dois toques pulam 10 s.
         Box(Modifier.playerTapLayer())
 
-        ripple?.let { side ->
-            Box(
-                Modifier.align(if (side > 0) Alignment.CenterEnd else Alignment.CenterStart).padding(horizontal = 60.dp)
-                    .size(110.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.2f)),
-                contentAlignment = Alignment.Center,
-            ) { Text(if (side > 0) "+10 s" else "-10 s", color = Color.White, fontWeight = FontWeight.Bold) }
-        }
-
         if (buffering && error == null) {
             androidx.compose.material3.CircularProgressIndicator(color = Gold, modifier = Modifier.align(Alignment.Center).size(44.dp))
         }
@@ -1016,11 +1064,13 @@ fun PlayerOverlay(
                 }
 
                 // brilho (só faz sentido com toque; na televisão o controle é o brilho da própria TV)
-                if (!com.lumen.app.BuildConfig.TV) Column(Modifier.align(Alignment.CenterStart).graphicsLayer { alpha = chrome }.padding(start = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    LIcon("sun", Color.White, 22.dp)
-                    Text("${(brightness * 100).toInt()}%", fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f), modifier = Modifier.padding(top = 3.dp))
+                if (!com.lumen.app.BuildConfig.TV) Column(
+                    Modifier.align(Alignment.CenterStart).offset(y = (-30).dp).graphicsLayer { alpha = chrome }.width(26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    LIcon("sun", Color.White, 26.dp, stroke = 1.8f)
                     Box(
-                        Modifier.padding(top = 8.dp).width(46.dp).height(150.dp).pointerInput(Unit) {
+                        Modifier.padding(top = 10.dp).width(26.dp).height(130.dp).pointerInput(Unit) {
                             detectVerticalDragGestures(onDragStart = { bumpTouch.value() }) { change, _ ->
                                 dragBrightness.value((1f - change.position.y / size.height).coerceIn(0.05f, 1f))
                                 change.consume()
@@ -1028,13 +1078,8 @@ fun PlayerOverlay(
                         },
                         contentAlignment = Alignment.BottomCenter,
                     ) {
-                        Box(Modifier.width(5.dp).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.3f)))
-                        Box(Modifier.width(5.dp).fillMaxHeight(brightness.coerceIn(0.05f, 1f)).clip(RoundedCornerShape(3.dp)).background(Gold))
-                        Box(
-                            Modifier.align(Alignment.BottomCenter)
-                                .offset(y = -(150.dp * brightness.coerceIn(0.05f, 1f) - 8.dp))
-                                .size(16.dp).clip(CircleShape).background(Color.White),
-                        )
+                        Box(Modifier.width(7.dp).fillMaxHeight().clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = 0.35f)))
+                        Box(Modifier.width(7.dp).fillMaxHeight(brightness.coerceIn(0.05f, 1f)).clip(RoundedCornerShape(4.dp)).background(Color.White))
                     }
                 }
 
@@ -1043,7 +1088,7 @@ fun PlayerOverlay(
                     Modifier.align(Alignment.Center).graphicsLayer { alpha = chrome },
                     horizontalArrangement = Arrangement.spacedBy(56.dp), verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (!req.live) SeekIcon("replay", onFocus = { touch++; visible = true }) { seekBy(-10_000L); touch++ }
+                    if (!req.live) SeekIcon("replay", fxBack, onFocus = { touch++; visible = true }) { seekBy(-10_000L); fxBack++; touch++ }
                     var playFocused by remember { mutableStateOf(false) }
                     Box(
                         Modifier.size(72.dp).clip(CircleShape)
@@ -1057,7 +1102,7 @@ fun PlayerOverlay(
                             .clickable { togglePlay() },
                         contentAlignment = Alignment.Center,
                     ) { LIcon(if (playingNow) "pause" else "play", Color.White, 58.dp) }
-                    if (!req.live) SeekIcon("forward", onFocus = { touch++; visible = true }) { seekBy(10_000L); touch++ }
+                    if (!req.live) SeekIcon("forward", fxFwd, onFocus = { touch++; visible = true }) { seekBy(10_000L); fxFwd++; touch++ }
                 }
 
                 // prévia da cena enquanto arrasta a barra
@@ -1098,7 +1143,16 @@ fun PlayerOverlay(
                             NfSeekBar(
                                 fraction = fraction,
                                 active = seeking || barFocused,
-                                onStart = { f -> if (shownDur > 0) { seeking = true; remote = false; seekPos = f * shownDur; touch++ } },
+                                onStart = { f ->
+                                    if (shownDur > 0) {
+                                        if (!seeking && exo.playWhenReady) {
+                                            // Evita dois decodificadores disputando o aparelho durante o arrasto.
+                                            resumeAfterScrub = true
+                                            exo.pause()
+                                        }
+                                        seeking = true; remote = false; seekPos = f * shownDur; touch++
+                                    }
+                                },
                                 onMove = { f -> if (shownDur > 0) { seekPos = f * shownDur; touch++ } },
                                 onEnd = { f -> if (shownDur > 0) { seekPos = f * shownDur; commitScrub() } else seeking = false },
                                 modifier = Modifier.weight(1f)
@@ -1269,22 +1323,63 @@ private fun IconTap(icon: String, size: androidx.compose.ui.unit.Dp, onFocus: ()
     }
 }
 
+/**
+ * Botão de ±10 s. A cada toque: um círculo cinza aparece atrás e some devagar, o "10"
+ * some, a seta gira uma volta (para o lado do salto), "+10"/"-10" aparece ao lado e,
+ * no fim, o "10" volta.
+ */
 @Composable
-private fun SeekIcon(icon: String, onFocus: () -> Unit = {}, onClick: () -> Unit) {
+private fun SeekIcon(icon: String, fx: Int, onFocus: () -> Unit = {}, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    Box(
-        Modifier.size(56.dp).clip(CircleShape)
-            .onFocusChanged {
-                val now = it.isFocused
-                if (now && !focused) onFocus()
-                focused = now
+    val forward = icon == "forward"
+    val circle = remember { Animatable(0f) }
+    val spin = remember { Animatable(0f) }
+    val digits = remember { Animatable(1f) }
+    val label = remember { Animatable(0f) }
+    LaunchedEffect(fx) {
+        if (fx == 0) return@LaunchedEffect
+        kotlinx.coroutines.coroutineScope {
+            launch { circle.snapTo(0.6f); circle.animateTo(0f, tween(700)) }
+            launch {
+                spin.snapTo(0f)
+                spin.animateTo(if (forward) 360f else -360f, tween(760, easing = androidx.compose.animation.core.FastOutSlowInEasing))
             }
-            .then(if (focused) Modifier.border(2.dp, Color.White, CircleShape) else Modifier)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        LIcon(icon, Color.White, 46.dp, stroke = 1.8f)
-        Text("10", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            launch {
+                digits.animateTo(0f, tween(70))
+                delay(950)
+                digits.animateTo(1f, tween(220))
+            }
+            launch {
+                label.animateTo(1f, tween(130))
+                delay(650)
+                label.animateTo(0f, tween(260))
+            }
+        }
+    }
+    Box(contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.size(56.dp).clip(CircleShape)
+                .drawBehind { if (circle.value > 0.001f) drawCircle(Color(0xFFB8B8B8).copy(alpha = circle.value)) }
+                .onFocusChanged {
+                    val now = it.isFocused
+                    if (now && !focused) onFocus()
+                    focused = now
+                }
+                .then(if (focused) Modifier.border(2.dp, Color.White, CircleShape) else Modifier)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            LIcon(icon, Color.White, 46.dp, stroke = 1.8f, rotate = spin.value)
+            Text(
+                "10", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                modifier = Modifier.graphicsLayer { alpha = digits.value },
+            )
+        }
+        Text(
+            if (forward) "+10" else "-10",
+            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+            modifier = Modifier.offset(x = if (forward) 46.dp else (-46).dp).graphicsLayer { alpha = label.value },
+        )
     }
 }
 

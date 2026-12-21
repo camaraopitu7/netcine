@@ -292,7 +292,7 @@ private fun ListPage(vm: AppViewModel) {
                 )
             } else {
                 LazyColumn(contentPadding = PaddingValues(start = 13.dp, end = 13.dp, bottom = 130.dp)) {
-                    items(shown, key = { it.id }) { sv ->
+                    items(shown.distinctBy { it.id }, key = { it.id }) { sv ->
                         val m = sv.toMeta()
                         // Mesma linha da busca: capa 16:9, nome em negrito e botão redondo.
                         TitleRow(
@@ -317,7 +317,7 @@ private fun HistoryPage(vm: AppViewModel) {
         return
     }
     LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 130.dp)) {
-        items(hist, key = { it.id }) { e ->
+        items(hist.distinctBy { it.id }, key = { it.id }) { e ->
             val frac = if (e.dur > 0) e.pos.toFloat() / e.dur else 0f
             Row(
                 Modifier.fillMaxWidth().clickable { vm.openDetail(e.toMeta()) }.padding(vertical = 8.dp),

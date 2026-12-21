@@ -145,7 +145,7 @@ fun AddonsScreen(vm: AppViewModel) {
 
         if (!isUrl) {
             item { SectionLabel("Instalados") }
-            items(installed, key = { it.transportUrl }) { a ->
+            items(installed.distinctBy { it.transportUrl }, key = { it.transportUrl }) { a ->
                 AddonCard(
                     a,
                     onRemove = { vm.removeAddon(a) },
@@ -172,7 +172,7 @@ fun AddonsScreen(vm: AppViewModel) {
                     }
                 }
                 store.isEmpty() -> item { Text("Nenhum add-on encontrado.", color = Muted) }
-                else -> items(store, key = { it.url }) { e ->
+                else -> items(store.distinctBy { it.url }, key = { it.url }) { e ->
                     DirectoryCard(e, installed = e.url in installedUrls, enabled = !vm.installBusy) {
                         vm.installAddon(e.url)
                     }

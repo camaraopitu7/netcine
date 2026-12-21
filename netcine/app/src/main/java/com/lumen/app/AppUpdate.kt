@@ -50,6 +50,12 @@ object UpdateRuntime {
     @Volatile var dialogActive: Boolean = false
     /** Versão que o aviso de atualização pronta pediu para instalar ao ser tocado. */
     var installRequested by mutableStateOf<String?>(null)
+    /**
+     * Versão que já abriu o instalador do sistema nesta sessão. Voltar do instalador
+     * (mesmo sem concluir) não reabre o pop-up nem baixa o APK de novo em looping;
+     * uma nova abertura do app ou a verificação manual nas Configurações mostram de novo.
+     */
+    @Volatile var skipVersion: String? = null
 }
 
 sealed class UpdateCheck {
@@ -305,6 +311,9 @@ object AppUpdateChecker {
         val uri: Uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
         return Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
+            // O ClipData garante a permissão de leitura também em instaladores/OEMs que
+            // olham só o clip em vez do data.
+            clipData = android.content.ClipData.newUri(ctx.contentResolver, "apk", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -365,7 +374,8 @@ class ApkDownloader(private val ctx: Context) {
         val tmp = File(dir, out.name + ".part")
         try {
             runCatching { if (tmp.exists()) tmp.delete() }
-            runCatching { if (out.exists()) out.delete() }
+            // O APK completo de um download anterior só é trocado no final: se este
+            // tentativa falhar ou for cancelada, ele continua disponível.
             val req = Request.Builder()
                 .url(update.apkUrl)
                 .header("User-Agent", "Netcine/${BuildConfig.VERSION_NAME}")
@@ -399,6 +409,15 @@ class ApkDownloader(private val ctx: Context) {
                     }
                 }
                 if (cancelled || !isActive) throw IOException("Cancelado")
+                // Um download cortado no meio não pode virar um APK "pronto": confere o
+                // tamanho anunciado e a assinatura ZIP (todo APK é um ZIP: começa com "PK").
+                if (headerTotal > 0L && done != headerTotal) throw IOException("Download incompleto")
+                if (done <= 0L) throw IOException("Arquivo vazio")
+                val head = ByteArray(2)
+                java.io.FileInputStream(tmp).use { input -> input.read(head) }
+                if (head[0] != 'P'.code.toByte() || head[1] != 'K'.code.toByte()) {
+                    throw IOException("O arquivo baixado não parece um APK válido")
+                }
                 if (!tmp.renameTo(out)) {
                     tmp.copyTo(out, overwrite = true)
                     runCatching { tmp.delete() }
@@ -408,7 +427,6 @@ class ApkDownloader(private val ctx: Context) {
             }
         } catch (t: Throwable) {
             runCatching { if (tmp.exists()) tmp.delete() }
-            runCatching { if (out.exists()) out.delete() }
             throw t
         } finally {
             call = null

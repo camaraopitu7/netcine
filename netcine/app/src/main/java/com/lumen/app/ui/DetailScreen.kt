@@ -306,7 +306,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                         val e = t.entry
                         val frac = if (e != null && e.dur > 0) e.pos.toFloat() / e.dur else 0f
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("T${t.video.season}:E${t.video.episode} \"${vm.pt(t.video.title) ?: ""}\"", fontWeight = FontWeight.Bold)
+                            Text("T${t.video.season}:E${t.video.episode} \"${vm.title(t.video.title)}\"", fontWeight = FontWeight.Bold)
                             ProgressLine(if (t.isNext) 0f else frac)
                             Text(
                                 if (t.isNext) "Próximo episódio" else if (e != null) "Tempo restante: ${remaining(e.pos, e.dur)}" else "",
@@ -387,7 +387,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                         color = Muted, modifier = Modifier.padding(16.dp),
                     )
                 }
-                items(trailers.size, key = { "trailer_" + trailers[it].id }) { i ->
+                items(trailers.size, key = { "trailer_" + trailers[it].id + "#" + it }) { i ->
                     val clip = trailers[i]
                     TrailerRow(clip, clip.id == activeClip?.id, m.background ?: m.poster) {
                         picked = clip.id
@@ -751,7 +751,7 @@ private fun EpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
                 if (frac > 0f) ProgressLine(frac, Modifier.align(Alignment.BottomCenter))
             }
             Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("${if (v.episode > 0) v.episode else n}. ${vm.pt(v.title) ?: ""}", fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("${if (v.episode > 0) v.episode else n}. ${vm.title(v.title)}", fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 // Só a duração real do episódio (nunca a duração média da série).
                 runtimeShort(v.runtime)?.let { Text(it, color = Muted, fontSize = 13.sp) }
             }

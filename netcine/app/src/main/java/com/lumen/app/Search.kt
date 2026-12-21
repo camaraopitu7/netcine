@@ -111,7 +111,7 @@ object SearchRank {
         if (qn.isEmpty()) return list
         val qts = qn.split(' ')
         val aff = if (u != null) Recs.affinity(u) else emptyMap()
-        val scored = list.mapIndexed { i, m ->
+        val scored = list.distinctBy { it.id }.mapIndexed { i, m ->
             var s = score(m, qn, qts)
             if (s > 0) {
                 if (aff.isNotEmpty() && m.genres.isNotEmpty()) {
@@ -131,7 +131,7 @@ object SearchRank {
         val qn = norm(query)
         if (qn.length < 2) return emptyList()
         val qts = qn.split(' ')
-        return pool.map { it to score(it, qn, qts) }
+        return pool.distinctBy { it.id }.map { it to score(it, qn, qts) }
             .filter { it.second >= 40.0 }
             .sortedByDescending { it.second }
             .map { it.first }

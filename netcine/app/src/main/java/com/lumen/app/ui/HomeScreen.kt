@@ -153,7 +153,7 @@ fun HomeScreen(vm: AppViewModel) {
                     item { SectionTitle("Continuar assistindo") }
                     item {
                         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(cont, key = { it.key }, contentType = { "continue" }) { e -> ContinueCard(e, vm) }
+                            items(cont.distinctBy { it.key }, key = { it.key }, contentType = { "continue" }) { e -> ContinueCard(e, vm) }
                         }
                     }
                 }
@@ -169,7 +169,7 @@ fun HomeScreen(vm: AppViewModel) {
                         item { PosterRow(sim, vm) }
                     }
                 }
-                items(rows, key = { it.title }, contentType = { "row" }) { row ->
+                items(rows.distinctBy { it.title }, key = { it.title }, contentType = { "row" }) { row ->
                     Column {
                         SectionTitle(row.title)
                         PosterRow(row.items, vm)
@@ -224,7 +224,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.gridRows(list: List<M
     // (deitada quando canal é maioria): nada de retângulo alto ao lado de um baixo.
     val cols = if (BuildConfig.TV) 6 else 3
     val chunks = list.chunked(cols)
-    items(chunks.size, key = { i -> chunks[i].first().id }, contentType = { "grid" }) { i ->
+    items(chunks.size, key = { i -> "grid$i" }, contentType = { "grid" }) { i ->
         val land = chunks[i].count { Artwork.isChannel(it) } > chunks[i].size / 2
         Row(
             Modifier.fillMaxWidth()

@@ -319,7 +319,7 @@ private fun TvHomeBody(vm: AppViewModel, type: String?, active: Boolean) {
                     Column {
                         TvRowTitle("Continuar assistindo")
                         LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            items(cont, key = { it.key }, contentType = { "continue" }) { e -> TvContinueCard(e, vm, memory, "cont") }
+                            items(cont.distinctBy { it.key }, key = { it.key }, contentType = { "continue" }) { e -> TvContinueCard(e, vm, memory, "cont") }
                         }
                     }
                 }
@@ -494,7 +494,7 @@ fun TvSearchScreen(vm: AppViewModel) {
                 first = firstKey,
             )
             LazyColumn(Modifier.padding(top = 10.dp), contentPadding = PaddingValues(bottom = 40.dp)) {
-                items(genres, key = { it }) { g ->
+                items(genres.distinct(), key = { it }) { g ->
                     var f by remember { mutableStateOf(false) }
                     Text(
                         genrePt(g),
@@ -526,7 +526,7 @@ fun TvSearchScreen(vm: AppViewModel) {
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    gridItems(shown, key = { it.id }) { m ->
+                    gridItems(shown.distinctBy { it.id }, key = { it.id }) { m ->
                         PosterCard(m, Modifier.fillMaxWidth(), focusMemory = memory, focusKey = "s:${m.id}", title = vm.title(m.name)) { vm.openDetail(m) }
                     }
                 }
@@ -609,7 +609,7 @@ fun TvMyNetcine(vm: AppViewModel) {
                 Column {
                     TvRowTitle("Minha lista")
                     LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(list, key = { it.id }) { s ->
+                        items(list.distinctBy { it.id }, key = { it.id }) { s ->
                             val m = s.toMeta()
                             if (s.id == list.first().id) PosterCard(m, Modifier.width(400.dp), fixedLandscape = true, focusMemory = memory, focusKey = "l:${s.id}", title = vm.title(m.name)) { vm.openDetail(m) }
                             else PosterCard(m, Modifier.width(150.dp), focusMemory = memory, focusKey = "l:${s.id}", title = vm.title(m.name)) { vm.openDetail(m) }
@@ -638,7 +638,7 @@ fun TvMyNetcine(vm: AppViewModel) {
             Column {
                 TvRowTitle("Continuar assistindo")
                 LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(cont, key = { it.key }) { e -> TvContinueCard(e, vm, memory, "mc") }
+                    items(cont.distinctBy { it.key }, key = { it.key }) { e -> TvContinueCard(e, vm, memory, "mc") }
                 }
             }
         }
@@ -652,7 +652,7 @@ fun TvMyNetcine(vm: AppViewModel) {
             Column {
                 TvRowTitle("Assistidos recentemente")
                 LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(hist, key = { it.key }) { e ->
+                    items(hist.distinctBy { it.key }, key = { it.key }) { e ->
                         val m = e.toMeta()
                         PosterCard(m, Modifier.width(230.dp), fixedLandscape = true, focusMemory = memory, focusKey = "h:${e.key}", title = vm.title(m.name)) { vm.openDetail(m) }
                     }
@@ -908,7 +908,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                                 contentPadding = PaddingValues(horizontal = TV_SIDE.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                items(seasons, key = { it }) { s ->
+                                items(seasons.distinct(), key = { it }) { s ->
                                     TvSeasonChip(vm.seasonLabel(m, s), s == season) { d.season = s }
                                 }
                             }
@@ -992,7 +992,7 @@ private fun TvEpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int, memory: Tv
             Column(Modifier.weight(1f).padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        vm.pt(v.title) ?: "", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        vm.title(v.title), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                     )
                     runtimeShort(v.runtime)?.let { Text(it, color = Color.White, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp)) }
