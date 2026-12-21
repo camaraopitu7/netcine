@@ -78,7 +78,7 @@ private const val RECENT_RATIO = 16f / 9f
 fun MinhaNetcineHome(vm: AppViewModel) {
     val u = vm.user ?: return
     val pool = remember(vm.homeRows) {
-        dedupeMetas(vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) })
+        vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) }
     }
     val history = vm.historyList()
     val cont = vm.continueList()

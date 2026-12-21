@@ -324,6 +324,40 @@ object Titles {
 
     private fun norm(s: String): String = SearchRank.norm(s)
 
+    /**
+     * Índice reverso para a busca de trailers: para cada nome normalizado,
+     * os nomes originais/alternativos em inglês que apontam para ele, na mesma
+     * ordem em que apareciam em CURATED. Antes cada chamada varria a tabela
+     * inteira e normalizava todos os valores (isto travava a tela inicial).
+     */
+    private val ENGLISH_ALIASES_NORM: Map<String, List<String>> = run {
+        val out = HashMap<String, MutableList<String>>()
+        for ((k, list) in ENGLISH_ALIASES) {
+            val nk = norm(k)
+            val dst = out.getOrPut(nk) { ArrayList() }
+            dst.addAll(list)
+        }
+        out
+    }
+
+    private val REVERSE_TITLE_NAMES: Map<String, List<String>> = run {
+        val entries = CURATED.map { Triple(it.key, it.value, norm(it.value)) }
+        val byNorm = HashMap<String, MutableList<String>>()
+        for ((en, _, np) in entries) byNorm.getOrPut(np) { ArrayList() }.add(en)
+        val out = HashMap<String, List<String>>()
+        // Para uma chave curada, a regra antiga incluía também os nomes cujo
+        // valor em pt-BR era exatamente o título curado daquela chave.
+        for ((k, curated) in CURATED) {
+            val list = ArrayList<String>()
+            for ((en, pt, np) in entries) {
+                if (pt == curated || np == k) list.add(en)
+            }
+            out[k] = list
+        }
+        for ((k, list) in byNorm) if (k !in out) out[k] = list
+        out
+    }
+
     /** Nome em pt-BR quando conhecido (ou o próprio texto, se não houver versão consagrada). */
     fun curatedTitle(text: String?): String? {
         if (text == null) return null
@@ -348,10 +382,8 @@ object Titles {
         add(clean)
         val curated = CURATED[k]
         if (curated != null) add(curated)
-        ENGLISH_ALIASES[k]?.forEach { add(it) }
-        for ((en, pt) in CURATED) {
-            if ((curated != null && pt == curated) || norm(pt) == k) add(en)
-        }
+        ENGLISH_ALIASES_NORM[k]?.forEach { add(it) }
+        REVERSE_TITLE_NAMES[k]?.forEach { add(it) }
         return out.take(5)
     }
 
@@ -366,8 +398,9 @@ object Titles {
         if (clean.isEmpty()) return clean
         val rawId = id?.trim()?.lowercase().orEmpty()
         val imdb = Artwork.imdbId(id)?.lowercase()
-        for ((tt, title) in BY_IMDB) {
-            if (imdb == tt || rawId.startsWith("$tt:")) return title
+        if (imdb != null) BY_IMDB[imdb]?.let { return it }
+        if (rawId.startsWith("tt") && ':' in rawId) {
+            BY_IMDB[rawId.substringBefore(':')]?.let { return it }
         }
         val k = norm(clean)
         if (k == "avatar the last airbender") {

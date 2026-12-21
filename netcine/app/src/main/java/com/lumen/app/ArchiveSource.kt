@@ -118,14 +118,9 @@ object ArchiveSource {
 
     private data class IaFile(val name: String, val size: Long, val format: String, val ad: Boolean)
 
-    private val adRe = Regex(
-        "audio ?-?descri|áudio ?-?descri|audiodescri|descriptive (audio|video)|described video|descri[çc][aã]o de [aá]udio|\\bdvs\\b",
-        RegexOption.IGNORE_CASE,
-    )
-
     /** Texto que identifica um arquivo/item com audiodescrição (nome, título, descrição ou assunto). */
     private fun hasAdMark(values: List<String?>): Boolean =
-        values.any { v -> !v.isNullOrBlank() && adRe.containsMatchIn(v) }
+        values.any { v -> AudioDescription.matches(v) }
 
     suspend fun streams(id: String): List<JSONObject> = withContext(Dispatchers.Default) {
         val ident = id.removePrefix("ia:")

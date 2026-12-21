@@ -42,10 +42,12 @@ internal object KotlinFallback {
     private val dubMarks = listOf("dublado", "dual", "pt-br", "ptbr", "dub pt", "audio pt", "\uD83C\uDDE7\uD83C\uDDF7")
     private val badMarks = listOf("hdcam", "camrip", "telesync", "hdts", "telecine", " cam ")
     private val adMarks = listOf(
-        "audiodescri", "audio descri", "audio-descri", "audio description", "audio-description",
-        "audio described", "áudio descrição", "áudio-descrição", "audio descricao", "audio-descricao",
-        "descrição de áudio", "descricao de audio", "audiodescricao", "audiodescrição",
-        "descriptive audio", "descriptive video", "described video", "dvs",
+        "audiodescri", "audiodescrito", "audiodescrita", "audionarra",
+        "audio descri", "audio-descri", "audio descrito", "audio description", "audio-description",
+        "audio described", "audio narração", "audio narracao", "áudio descrição", "áudio-descrição",
+        "áudio descrito", "audio descricao", "audio-descricao", "descrição de áudio", "descricao de audio",
+        "audiodescricao", "audiodescrição", "descriptive audio", "descriptive video", "descriptive version",
+        "described video", "narração descritiva", "narracao descritiva", "dvs",
     )
 
     private fun resolution(text: String): Int = when {

@@ -9,15 +9,52 @@ import kotlin.math.sqrt
  * nome exato e ao começo do nome, e usa nota do título e gosto da pessoa para desempatar.
  */
 object SearchRank {
-    private val MARKS = Regex("\\p{M}+")
-    private val NON_ALNUM = Regex("[^a-z0-9]+")
+    // Normalização é o caminho mais quente do app (títulos, variantes, dedupe e
+    // busca). O antigo Normalizer + duas regex ICU travava a thread principal;
+    // agora é um laço simples com cache limitado para textos repetidos.
+    private val normCache = object : LinkedHashMap<String, String>(512, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 8192
+    }
 
     /** Texto sem acento, minúsculo, só letras e números separados por um espaço. */
-    fun norm(s: String): String =
-        java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
-            .replace(MARKS, "")
-            .replace(NON_ALNUM, " ")
-            .trim()
+    fun norm(s: String): String {
+        if (s.isEmpty()) return ""
+        if (s.length > 240) return computeNorm(s)
+        synchronized(normCache) { normCache[s]?.let { return it } }
+        val out = computeNorm(s)
+        synchronized(normCache) { normCache[s] = out }
+        return out
+    }
+
+    private fun computeNorm(s: String): String {
+        var ascii = true
+        for (i in s.indices) {
+            if (s[i].code >= 128) { ascii = false; break }
+        }
+        val raw = s.lowercase(java.util.Locale.ROOT)
+        val lowered = if (ascii) raw else java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFD)
+        val out = StringBuilder(lowered.length)
+        var pendingSpace = false
+        var i = 0
+        while (i < lowered.length) {
+            val cp = lowered.codePointAt(i)
+            i += Character.charCount(cp)
+            val type = Character.getType(cp)
+            if (type == Character.NON_SPACING_MARK.toInt() ||
+                type == Character.COMBINING_SPACING_MARK.toInt() ||
+                type == Character.ENCLOSING_MARK.toInt()
+            ) continue
+            val keep = cp < 128 && ((cp >= 'a'.code && cp <= 'z'.code) || (cp >= '0'.code && cp <= '9'.code))
+            if (keep) {
+                if (pendingSpace && out.isNotEmpty()) out.append(' ')
+                pendingSpace = false
+                out.append(cp.toChar())
+            } else {
+                pendingSpace = true
+            }
+        }
+        return out.toString()
+    }
 
     fun tokens(q: String): List<String> = norm(q).split(' ').filter { it.isNotEmpty() }
 
@@ -116,8 +153,14 @@ object SearchRank {
      * original só desempatam dentro da mesma faixa. Títulos apenas semelhantes
      * entram depois dos melhores, sem nunca passar na frente deles.
      */
-    fun rank(list: List<Meta>, query: String, u: UserData? = null, limit: Int = 80): List<Meta> {
-        val pool = dedupeMetas(list)
+    fun rank(
+        list: List<Meta>,
+        query: String,
+        u: UserData? = null,
+        limit: Int = 80,
+        alreadyUnique: Boolean = false,
+    ): List<Meta> {
+        val pool = if (alreadyUnique) list else dedupeMetas(list)
         val qn = norm(query)
         if (qn.isEmpty()) return pool.take(limit)
         val qts = qn.split(' ')
@@ -143,11 +186,11 @@ object SearchRank {
     }
 
     /** Resultados instantâneos, só com o que o app já carregou (sem rede). */
-    fun local(pool: List<Meta>, query: String): List<Meta> {
+    fun local(pool: List<Meta>, query: String, alreadyUnique: Boolean = false): List<Meta> {
         val qn = norm(query)
         if (qn.length < 2) return emptyList()
-        val unique = dedupeMetas(pool)
-        return rank(unique, query, null, unique.size)
+        val unique = if (alreadyUnique) pool else dedupeMetas(pool)
+        return rank(unique, query, null, unique.size, alreadyUnique = true)
             .filter { score(it, query) >= 40.0 }
             .take(30)
     }

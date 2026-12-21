@@ -169,15 +169,17 @@ object Recs {
         u: UserData,
         now: Long = System.currentTimeMillis(),
         extra: List<Meta> = emptyList(),
+        alreadyUnique: Boolean = false,
     ): List<Meta> {
-        val aff = affinity(u, now, pool, extra)
+        val uniquePool = if (alreadyUnique) pool else dedupeMetas(pool)
+        val aff = affinity(u, now, uniquePool, extra)
         val seen = seenMetas(u)
-        val cands = dedupeMetas(pool)
-            .filter { m ->
-                !ContentFilter.isGame(m.id, m.name) &&
-                    seen.none { sameTitle(it, m) } &&
-                    u.ratingFor(m) != -1
-            }
+        val seenMatcher = sameTitleMatcher(seen)
+        val cands = uniquePool.filter { m ->
+            !ContentFilter.isGame(m.id, m.name) &&
+                !seenMatcher(m) &&
+                u.ratingFor(m) != -1
+        }
         if (cands.isEmpty()) return cands
 
         // Gêneros raros pesam mais: acertar "Documentário" diz mais do que acertar "Drama".
@@ -214,9 +216,16 @@ object Recs {
     }
 
     /** Títulos parecidos com `base`: gêneros em comum, mesmo tipo, nomes da mesma franquia e nota. */
-    fun similar(base: Meta, pool: List<Meta>, limit: Int = 12): List<Meta> {
+    fun similar(
+        base: Meta,
+        pool: List<Meta>,
+        limit: Int = 12,
+        alreadyUnique: Boolean = false,
+    ): List<Meta> {
+        val uniquePool = if (alreadyUnique) pool else dedupeMetas(pool)
         val baseWords = SearchRank.tokens(base.name).filter { it.length >= 4 }.toSet()
-        return dedupeMetas(pool).filter { !sameTitle(it, base) }
+        val isBase = sameTitleMatcher(base)
+        return uniquePool.filter { !isBase(it) }
             .map { m ->
                 val shared = SearchRank.tokens(m.name).count { it in baseWords }
                 val s = overlap(m, base) * 3.0 + (if (shared > 0) 1.2 else 0.0) +

@@ -114,7 +114,7 @@ private fun buildRows(results: List<Meta>, pool: List<Meta>): List<SearchRow> {
             }
         }
     }
-    val like = Recs.similar(best, all.filter { metaStateKey(it) !in shown }, 15)
+    val like = Recs.similar(best, all.filter { metaStateKey(it) !in shown }, 15, alreadyUnique = true)
     if (like.size >= 4) rows += SearchRow("Parecidos com ${com.lumen.app.Titles.localizeName(best.name)}", like)
 
     val moreSeries = ranked.drop(12).filter { it.type == "series" }.take(20)
@@ -134,11 +134,11 @@ fun SearchScreen(vm: AppViewModel) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
     val pool = remember(vm.homeRows) {
-        dedupeMetas(vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) })
+        vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) }
     }
     // Recomendações estáveis da sessão, adaptadas ao consumo/buscas recentes.
     // Lista ampliada (era 12): mais que o dobro para rolar sem parar cedo.
-    val suggestions = remember(vm.recs) { dedupeMetas(vm.recs).take(28) }
+    val suggestions = remember(vm.recs) { vm.recs.take(28) }
     val rows = remember(vm.results, pool, vm.query) { buildRows(vm.results, pool) }
 
     // Título "Buscar" e botão de transmitir ficam recolhidos enquanto o teclado está
@@ -336,7 +336,7 @@ fun SearchScreen(vm: AppViewModel) {
                         Text("Nada encontrado para “${vm.query}”.", color = Muted, modifier = Modifier.padding(13.dp).padding(top = 12.dp))
                     }
                     items(rows.distinctBy { it.title }, key = { "row_" + it.title }) { row ->
-                        CategoryRow(SearchRow(row.title, dedupeMetas(row.items)), vm)
+                        CategoryRow(row, vm)
                     }
                 }
             }

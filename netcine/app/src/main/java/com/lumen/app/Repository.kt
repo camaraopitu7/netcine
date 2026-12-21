@@ -285,8 +285,8 @@ class Repository(private val context: Context) {
 
     // ------------------------------------------------------------ catálogos
 
-    fun homeCatalogs(addons: List<Addon>): List<CatalogRef> =
-        addons.filter { !it.builtin }.flatMap { a ->
+    fun homeCatalogs(addons: List<Addon>, includeArchiveAd: Boolean = false): List<CatalogRef> {
+        val external = addons.filter { !it.builtin }.flatMap { a ->
             // Até três fileiras por add-on: mais títulos para explorar no Início
             // sem que um único add-on ocupe todas as fileiras. A tela inicial é de
             // filmes e séries; catálogos de canais (IPTV) continuam disponíveis na
@@ -294,7 +294,14 @@ class Repository(private val context: Context) {
             a.catalogs.filter {
                 it.requiredExtras.isEmpty() && (it.type == "movie" || it.type == "series")
             }.take(3).map { CatalogRef(a, it) }
-        }.take(26)
+        }
+        return if (includeArchiveAd) {
+            val ad = ArchiveSource.addon.catalogs.firstOrNull { it.id == "ia_ad" }
+            if (ad == null) external else listOf(CatalogRef(ArchiveSource.addon, ad)) + external.take(25)
+        } else {
+            external.take(26)
+        }
+    }
 
     suspend fun fetchCatalog(ref: CatalogRef, search: String? = null, skip: Int = 0): List<Meta> {
         val items = limited(10_000) {
@@ -359,8 +366,8 @@ class Repository(private val context: Context) {
     }
 
     /** Linhas da tela inicial já guardadas, para aparecerem antes da internet responder. */
-    suspend fun cachedHomeRows(addons: List<Addon>): List<HomeRow> = withContext(Dispatchers.IO) {
-        homeCatalogs(addons).mapNotNull { ref ->
+    suspend fun cachedHomeRows(addons: List<Addon>, includeArchiveAd: Boolean = false): List<HomeRow> = withContext(Dispatchers.IO) {
+        homeCatalogs(addons, includeArchiveAd).mapNotNull { ref ->
             val items = cachedCatalog(ref)
             if (items.isEmpty()) null else HomeRow(rowTitle(ref), items)
         }
@@ -379,7 +386,7 @@ class Repository(private val context: Context) {
      * canais de TV fica só o catálogo principal de cada add-on (os demais repetem
      * os mesmos canais e só atrasavam a busca).
      */
-    private fun searchRefs(addons: List<Addon>): List<CatalogRef> {
+    private fun searchRefs(addons: List<Addon>, includeArchiveAd: Boolean = false): List<CatalogRef> {
         val all = addons.filter { !it.builtin }.flatMap { a ->
             a.catalogs
                 .filter { it.searchable && it.requiredExtras.all { r -> r == "search" || r == "skip" } }
@@ -389,7 +396,10 @@ class Repository(private val context: Context) {
         val keptTv = tv.groupBy { it.addon.transportUrl }.flatMap { (_, list) ->
             listOfNotNull(list.firstOrNull { it.catalog.id == "kingcine-tv" } ?: list.firstOrNull())
         }
-        return main + keptTv
+        val base = main + keptTv
+        if (!includeArchiveAd) return base
+        val ad = ArchiveSource.addon.catalogs.firstOrNull { it.id == "ia_ad" } ?: return base
+        return listOf(CatalogRef(ArchiveSource.addon, ad)) + base
     }
 
     private suspend fun searchCatalog(ref: CatalogRef, text: String): List<Meta> =
@@ -401,8 +411,12 @@ class Repository(private val context: Context) {
         } ?: emptyList()
 
     /** Resultados em etapas: cada add-on que responde já faz a lista crescer, sem esperar o mais lento. */
-    fun searchStream(addons: List<Addon>, query: String): Flow<List<Meta>> = channelFlow {
-        val refs = searchRefs(addons)
+    fun searchStream(
+        addons: List<Addon>,
+        query: String,
+        includeArchiveAd: Boolean = false,
+    ): Flow<List<Meta>> = channelFlow {
+        val refs = searchRefs(addons, includeArchiveAd)
         val acc = ArrayList<Meta>()
         val lock = Mutex()
         refs.map { ref ->
@@ -416,8 +430,12 @@ class Repository(private val context: Context) {
         }.joinAll()
     }
 
-    suspend fun search(addons: List<Addon>, query: String): List<Meta> = coroutineScope {
-        val refs = searchRefs(addons)
+    suspend fun search(
+        addons: List<Addon>,
+        query: String,
+        includeArchiveAd: Boolean = false,
+    ): List<Meta> = coroutineScope {
+        val refs = searchRefs(addons, includeArchiveAd)
         val lists = refs
             .map { ref -> async { runCatching { fetchCatalog(ref, query) }.getOrDefault(emptyList()) } }
             .awaitAll()

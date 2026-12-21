@@ -36,6 +36,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,7 +66,9 @@ import com.lumen.app.toMeta
 fun HomeScreen(vm: AppViewModel) {
     val u = vm.user ?: return
     val rows = vm.homeRows
-    val pool = remember(rows) { dedupeMetas(rows.flatMap { it.items }) }
+    // homeRows já sai canônico (sem repetidos e com nomes em pt-BR) do loadHome;
+    // refazer o dedupe aqui na thread principal era um dos picos do ANR.
+    val pool = remember(rows) { rows.flatMap { it.items } }
     // Recomendações estáveis da sessão: só mudam por consumo, busca, lista ou avaliação.
     val ranked = vm.recs
     // O destaque só é trocado quando os catálogos terminam de chegar: antes cada
@@ -90,9 +94,25 @@ fun HomeScreen(vm: AppViewModel) {
     // dentro da lista (travando a rolagem); agora só quando os dados mudam.
     val cont = remember(u.history) { vm.continueList() }
     val loved = remember(u.ratings, u.list, ranked) { Recs.lovedBase(u) }
-    val likeLoved = remember(loved, ranked) { if (loved != null) Recs.similar(loved, ranked, 14) else emptyList() }
+    // As semelhanças varrem o catálogo inteiro: saem da thread principal para a
+    // abertura ficar fluida mesmo com histórico e lista grandes.
+    var likeLoved by remember { mutableStateOf(emptyList<Meta>()) }
+    LaunchedEffect(loved, ranked) {
+        likeLoved = if (loved != null) {
+            withContext(Dispatchers.Default) { Recs.similar(loved, ranked, 14, alreadyUnique = true) }
+        } else {
+            emptyList()
+        }
+    }
     val lw = remember(u.history) { Recs.lastWatched(u) }
-    val sim = remember(lw, pool) { if (lw != null) Recs.similar(lw.toMeta(), pool) else emptyList() }
+    var sim by remember { mutableStateOf(emptyList<Meta>()) }
+    LaunchedEffect(lw, pool) {
+        sim = if (lw != null) {
+            withContext(Dispatchers.Default) { Recs.similar(lw.toMeta(), pool, alreadyUnique = true) }
+        } else {
+            emptyList()
+        }
+    }
     HomePreload(rows, ranked)
 
     Box(Modifier.fillMaxSize()) {
@@ -403,7 +423,9 @@ fun BigButton(text: String, icon: String, primary: Boolean, modifier: Modifier =
 private fun PosterRow(list: List<Meta>, vm: AppViewModel) {
     // Uma geometria só por fileira, decidida pela maioria: canal de TV ao lado
     // de filme/série nunca fica menor nem maior que os vizinhos.
-    val distinct = remember(list) { dedupeMetas(list) }
+    // Todas as listas recebidas aqui já são canônicas (fileiras do Início ou
+    // resultado de Recs.similar), então não precisa deduplicar na composição.
+    val distinct = list
     val channels = remember(distinct) { distinct.count { Artwork.isChannel(it) } > distinct.size / 2 }
     val cardWidth = when {
         BuildConfig.TV && channels -> 320.dp

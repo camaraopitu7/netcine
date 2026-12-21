@@ -24,15 +24,22 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 // "português" sozinho não vale: aparece também em "legendado em português".
 const DUB_MARKS: [&str; 7] = ["dublado", "dual", "pt-br", "ptbr", "dub pt", "audio pt", "🇧🇷"];
 const BAD_MARKS: [&str; 6] = ["hdcam", "camrip", "telesync", "hdts", "telecine", " cam "];
-const AD_MARKS: [&str; 18] = [
+const AD_MARKS: [&str; 28] = [
     "audiodescri",
+    "audiodescrito",
+    "audiodescrita",
+    "audionarra",
     "audio descri",
     "audio-descri",
+    "audio descrito",
     "audio description",
     "audio-description",
     "audio described",
+    "audio narração",
+    "audio narracao",
     "áudio descrição",
     "áudio-descrição",
+    "áudio descrito",
     "audio descricao",
     "audio-descricao",
     "descrição de áudio",
@@ -41,7 +48,10 @@ const AD_MARKS: [&str; 18] = [
     "audiodescrição",
     "descriptive audio",
     "descriptive video",
+    "descriptive version",
     "described video",
+    "narração descritiva",
+    "narracao descritiva",
     "dvs",
 ];
 

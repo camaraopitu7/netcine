@@ -602,8 +602,9 @@ object AddonApi {
             // Vários add-ons marcam a audiodescrição em campos próprios ou no nome/descrição da fonte.
             val adFlag = s.optBoolean("audioDescription", false) || s.optBoolean("ad", false) ||
                 hints?.optBoolean("audioDescription", false) == true || hints?.optBoolean("ad", false) == true ||
-                Regex("audio ?-?descri|áudio ?-?descri|audiodescri|descriptive (audio|video)|described video|descri[çc][aã]o de [aá]udio|\\bdvs\\b", RegexOption.IGNORE_CASE)
-                    .containsMatchIn(descText + " " + (s.str("name") ?: "") + " " + (s.str("title") ?: ""))
+                AudioDescription.matches(
+                    descText + " " + (s.str("name") ?: "") + " " + (s.str("title") ?: ""),
+                )
 
             out += JSONObject()
                 .put("addon", a.name)

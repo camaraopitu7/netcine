@@ -56,6 +56,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
+import com.lumen.app.AudioDescription
 import com.lumen.app.Video
 import com.lumen.app.runtimeShort
 import kotlinx.coroutines.launch
@@ -282,13 +283,6 @@ private fun NfSeekBar(
 
 private class TrackOpt(val group: Tracks.Group, val index: Int, val label: String, val selected: Boolean)
 
-private val AD_TRACK_RE = Regex(
-    "audio ?-?descri|áudio ?-?descri|audiodescri|descri[çc][aã]o de [aá]udio|" +
-        "descriptive (audio|video)|described video|\\bdvs\\b|" +
-        "(^|[\\s_\\-\\[(/])ad([\\s_\\-\\])/]|$)",
-    RegexOption.IGNORE_CASE,
-)
-
 /**
  * A faixa é de audiodescrição? Muitos arquivos não marcam o papel (roleFlags) da
  * faixa, então o nome/rótulo/idioma da faixa também é considerado.
@@ -296,7 +290,7 @@ private val AD_TRACK_RE = Regex(
 private fun isAdFormat(f: Format): Boolean {
     if (f.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0) return true
     val text = listOfNotNull(f.label, f.language, f.id, f.codecs, f.sampleMimeType).joinToString(" ")
-    return AD_TRACK_RE.containsMatchIn(text)
+    return AudioDescription.matchesTrack(text)
 }
 
 private fun langName(code: String?, fallback: String): String {

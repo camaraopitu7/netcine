@@ -1770,7 +1770,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val pool = dedupeMetas(
                     rowsNow.flatMap { it.items }.filter { !Artwork.isChannel(it) && !ContentFilter.isGame(it.id, it.name) },
                 )
-                if (pool.isEmpty()) null else Recs.rank(pool, cur, extra = seed)
+                if (pool.isEmpty()) null else Recs.rank(pool, cur, extra = seed, alreadyUnique = true)
             } ?: return@launch
             recs = ranked.take(80)
             recsBuiltFor = cur.name
@@ -1896,7 +1896,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         homeJob = viewModelScope.launch(safeHandler) {
             if (homeRows.isEmpty()) homeLoading = true
             // Primeiro as linhas guardadas: a tela acende preenchida, sem esqueleto cinza.
-            val cachedRows = dedupeHomeRows(runCatching { repo.cachedHomeRows(addons) }.getOrDefault(emptyList()))
+            // A junção canônica varre centenas de títulos e fica fora da thread principal.
+            val adOn = adPreferred
+            val cachedRaw = runCatching { repo.cachedHomeRows(addons, adOn) }.getOrDefault(emptyList())
+            val cachedRows = withContext(Dispatchers.Default) { dedupeHomeRows(cachedRaw) }
             if (cachedRows.isNotEmpty() && homeRows.isEmpty()) {
                 homeRows = cachedRows
                 homeLoading = false
@@ -1916,7 +1919,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun loadHome() {
         if (homeRows.isEmpty()) homeLoading = true
-        val refs = repo.homeCatalogs(addons)
+        val adOn = adPreferred
+        val refs = repo.homeCatalogs(addons, adOn)
         val done = ConcurrentHashMap<Int, HomeRow>()
         // Mantém as linhas atuais até cada catálogo novo chegar.
         homeRows.forEach { row ->
@@ -1924,7 +1928,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (i >= 0) done[i] = row
         }
         if (homeRows.isEmpty()) {
-            val cachedRows = dedupeHomeRows(runCatching { repo.cachedHomeRows(addons) }.getOrDefault(emptyList()))
+            val cachedRaw = runCatching { repo.cachedHomeRows(addons, adOn) }.getOrDefault(emptyList())
+            val cachedRows = withContext(Dispatchers.Default) { dedupeHomeRows(cachedRaw) }
             if (cachedRows.isNotEmpty()) {
                 homeRows = cachedRows
                 homeLoading = false
@@ -1935,7 +1940,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         coroutineScope {
             refs.forEachIndexed { i, ref ->
                 launch {
-                    val items = dedupeMetas(runCatching { repo.fetchCatalog(ref) }.getOrDefault(emptyList()))
+                    val raw = runCatching { repo.fetchCatalog(ref) }.getOrDefault(emptyList())
+                    val items = withContext(Dispatchers.Default) { dedupeMetas(raw) }
                     if (items.isNotEmpty()) {
                         warmCatalogTranslations(items)
                         done[i] = HomeRow(repo.rowTitle(ref), items)
@@ -1944,7 +1950,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         val now = System.currentTimeMillis()
                         if (homeRows.isEmpty() || now - lastEmit > 160) {
                             lastEmit = now
-                            homeRows = dedupeHomeRows(done.toSortedMap().values.toList())
+                            val snap = done.toSortedMap().values.toList()
+                            homeRows = withContext(Dispatchers.Default) { dedupeHomeRows(snap) }
                         }
                         // Assim que a primeira linha chega a tela já sai do esqueleto.
                         homeLoading = false
@@ -1952,7 +1959,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        val finalRows = dedupeHomeRows(done.toSortedMap().values.toList())
+        val finalSnap = done.toSortedMap().values.toList()
+        val finalRows = withContext(Dispatchers.Default) { dedupeHomeRows(finalSnap) }
         homeRows = finalRows.ifEmpty { homeRows }
         homeLoading = false
         // Deixa os trailers dos primeiros títulos prontos em segundo plano, para
@@ -1979,12 +1987,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         list.forEach { m -> SearchRank.tokens(m.name).filter { it.length >= 3 }.forEach { vocab.add(it) } }
     }
 
+    private var localPoolRows: List<HomeRow>? = null
+    private var localPoolUser: UserData? = null
+    private var localPoolCache: List<Meta> = emptyList()
+
     private fun localPool(): List<Meta> {
         val u = user
-        return dedupeMetas(
+        if (localPoolCache.isNotEmpty() && localPoolRows === homeRows && localPoolUser === u) return localPoolCache
+        val out = dedupeMetas(
             homeRows.flatMap { it.items } + (u?.list?.map { it.toMeta() } ?: emptyList()) +
                 (u?.history?.values?.map { it.toMeta() } ?: emptyList()) + (u?.ratedTitles?.map { it.toMeta() } ?: emptyList()),
         )
+        localPoolRows = homeRows
+        localPoolUser = u
+        localPoolCache = out
+        return out
     }
 
     /** Guarda no perfil as buscas que deram certo: elas viram sinal de gosto nas recomendações. */
@@ -2021,14 +2038,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val cached = searchCache[key].orEmpty()
         val pool = localPool()
         learnVocab(pool)
-        val local = SearchRank.local(pool, text)
+        val local = SearchRank.local(pool, text, alreadyUnique = true)
         val initial = mergeMetas(local, cached)
         val u = user
-        results = SearchRank.rank(initial, text, u)
+        results = SearchRank.rank(initial, text, u, alreadyUnique = true)
         warmCatalogTranslations(initial)
         searched = initial.isNotEmpty()
         searching = true
         val sources = addons
+        val searchAd = adPreferred
 
         // 2) Os add-ons respondem aos poucos: a lista aparece e melhora a cada resposta.
         searchJob = viewModelScope.launch(safeHandler) {
@@ -2043,13 +2061,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 var received = false
                 suspend fun run(t: String) {
                     try {
-                        repo.searchStream(sources, t).collect { got ->
+                        repo.searchStream(sources, t, includeArchiveAd = searchAd).collect { got ->
                             if (got.isNotEmpty()) received = true
                             acc = mergeMetas(acc, got)
                             learnVocab(got)
                             warmCatalogTranslations(got)
                             if (seq == searchSeq) {
-                                results = SearchRank.rank(acc, text, u)
+                                results = SearchRank.rank(acc, text, u, alreadyUnique = true)
                                 searched = true
                             }
                         }
@@ -2079,7 +2097,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     run(plain)
                 }
                 if (seq != searchSeq) return@launch
-                val final = SearchRank.rank(acc, text, u)
+                val final = SearchRank.rank(acc, text, u, alreadyUnique = true)
                 results = final
                 searched = true
                 if (final.isNotEmpty()) {
@@ -2236,8 +2254,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         reloadHomeOnly()
     }
 
-    private val adRegex = Regex("audio ?-?descri|áudio ?-?descri|descriptive (audio|video)|described video|descri[çc][aã]o de [aá]udio", RegexOption.IGNORE_CASE)
-
     /** Aviso único (com folga) de que a fonte atual não trouxe audiodescrição. */
     private var adNoticeAt = 0L
     fun notifyAdUnavailable() {
@@ -2249,12 +2265,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Liga ou desliga a audiodescrição. Ao ligar, instala sozinho um add-on com audiodescrição, se faltar. */
     fun setAdPreferred(on: Boolean) {
+        if (adPreferred == on) return
         update { it.copy(ad = on) }
+        // Com AD ligada, o catálogo de audiodescrição entra no Início e na busca.
+        reloadHomeOnly()
         if (!on) {
             toast("Audiodescrição desligada")
             return
         }
-        if (addons.any { adRegex.containsMatchIn(it.name + " " + it.description) }) {
+        if (addons.any { AudioDescription.matches(it.name + " " + it.description) }) {
             toast("Audiodescrição ligada")
             return
         }
@@ -2264,8 +2283,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 toast("Audiodescrição ligada. Fontes com AD têm prioridade.")
                 return@launch
             }
-            val hit = dir.firstOrNull { adRegex.containsMatchIn(it.name + " " + it.description) && "stream" in it.resources }
-                ?: dir.firstOrNull { adRegex.containsMatchIn(it.name + " " + it.description) }
+            val hit = dir.firstOrNull { AudioDescription.matches(it.name + " " + it.description) && "stream" in it.resources }
+                ?: dir.firstOrNull { AudioDescription.matches(it.name + " " + it.description) }
             if (hit == null) {
                 toast("Audiodescrição ligada. Fontes com AD têm prioridade; o catálogo Internet Archive tem uma seção de audiodescrição.")
                 return@launch

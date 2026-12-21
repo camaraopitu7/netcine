@@ -1,13 +1,13 @@
 package com.lumen.app
 
-import java.text.Normalizer
-
 /**
  * Junção de metadados vindos de fontes diferentes (mesmo título em add-ons distintos).
  * Prefere texto em português e sinopses mais completas, sem perder episódios.
  */
+private val YEAR_RE = Regex("(19|20)\\d{2}")
+
 internal fun titleYear(m: Meta): String? =
-    Regex("(19|20)\\d{2}").find(m.releaseInfo.orEmpty())?.value
+    YEAR_RE.find(m.releaseInfo.orEmpty())?.value
 
 /** Id do IMDb embutido no id do título (tt1234567 ou tt1234567:2:5), em minúsculas. */
 internal fun metaImdbId(m: Meta): String? = Artwork.imdbId(m.id)?.lowercase()
@@ -52,15 +52,17 @@ internal fun normalizeStateKey(key: String): String {
 /** Chave única para listas já sem duplicatas. */
 internal fun metaKey(m: Meta): String = metaStateKey(m)
 
+private val ARTICLE_WORDS = setOf("the", "a", "an", "o", "os", "as", "um", "uma")
+
 private fun nameVariants(m: Meta): Set<String> {
     val out = LinkedHashSet<String>()
     fun add(raw: String) {
         val n = SearchRank.norm(Titles.localizeName(raw, m.id, m.releaseInfo, m.genres))
         if (n.isEmpty()) return
         out += n
-        val toks = n.split(' ').toMutableList()
-        if (toks.size > 1 && toks[0] in setOf("the", "a", "an", "o", "os", "as", "um", "uma")) {
-            out += toks.drop(1).joinToString(" ")
+        val sp = n.indexOf(' ')
+        if (sp > 0 && n.substring(0, sp) in ARTICLE_WORDS) {
+            out += n.substring(sp + 1)
         }
     }
     add(m.name)
@@ -73,9 +75,7 @@ private val TITLE_NOISE = setOf(
     "filme", "movie", "film", "serie", "series", "show", "temporada", "season",
 )
 
-private fun namesCompatible(a: Meta, b: Meta): Boolean {
-    val va = nameVariants(a)
-    val vb = nameVariants(b)
+private fun namesCompatible(va: Set<String>, vb: Set<String>): Boolean {
     if (va.isEmpty() || vb.isEmpty()) return false
     if (va.any { it in vb }) return true
     // Tolera só um qualificador genérico no fim ("... Filme", "... Série"), nunca
@@ -89,24 +89,56 @@ private fun namesCompatible(a: Meta, b: Meta): Boolean {
     return false
 }
 
-/** Mesmo título: mesmo IMDb ou, sem IMDb divergente, nomes compatíveis e anos próximos. */
-internal fun sameTitle(a: Meta, b: Meta): Boolean {
-    val ia = metaImdbId(a)
-    val ib = metaImdbId(b)
+/**
+ * Fatos de identidade calculados uma única vez por registro durante uma operação
+ * de dedupe/junção. Antes cada comparação com o índice recalculava nome
+ * localizado, variantes (varrendo a tabela de títulos) e chaves-base.
+ */
+private class MetaFacts(val meta: Meta) {
+    val imdb: String? = metaImdbId(meta)
+    val type: String = metaTypeKey(meta)
+    val year: Int? = titleYear(meta)?.toIntOrNull()
+    val baseName: String by lazy { canonicalTitleName(meta) }
+    val baseKey: String by lazy {
+        val n = baseName
+        if (n.isEmpty()) "id:${meta.id}|$type" else "$n|$type"
+    }
+    val variants: Set<String> by lazy { nameVariants(meta) }
+}
+
+/** Compara [m] com um título-base computando os fatos do base uma única vez. */
+internal fun sameTitleMatcher(base: Meta): (Meta) -> Boolean {
+    val bf = MetaFacts(base)
+    return { m -> sameTitle(MetaFacts(m), bf) }
+}
+
+/** Compara [m] com uma lista de títulos já conhecidos, sem recalcular os fatos deles. */
+internal fun sameTitleMatcher(others: List<Meta>): (Meta) -> Boolean {
+    if (others.isEmpty()) return { false }
+    val fs = others.map { MetaFacts(it) }
+    return { m ->
+        val f = MetaFacts(m)
+        fs.any { sameTitle(it, f) }
+    }
+}
+
+private fun yearsClose(a: Int?, b: Int?): Boolean =
+    a == null || b == null || kotlin.math.abs(a - b) <= 1
+
+private fun sameTitle(a: MetaFacts, b: MetaFacts): Boolean {
+    val ia = a.imdb
+    val ib = b.imdb
     if (ia != null && ib != null && ia != ib) return false
     if (ia != null && ib != null) return true
-    if (metaBaseKey(a) == metaBaseKey(b)) {
-        val ya = titleYear(a)
-        val yb = titleYear(b)
-        return ya == null || yb == null || kotlin.math.abs(ya.toInt() - yb.toInt()) <= 1
-    }
-    if (!namesCompatible(a, b)) return false
+    if (a.baseKey == b.baseKey) return yearsClose(a.year, b.year)
+    if (!namesCompatible(a.variants, b.variants)) return false
     // Tipos diferentes (filme x série) só são a mesma obra quando compartilham IMDb.
-    if (metaTypeKey(a) != metaTypeKey(b)) return false
-    val ya = titleYear(a)
-    val yb = titleYear(b)
-    return ya == null || yb == null || kotlin.math.abs(ya.toInt() - yb.toInt()) <= 1
+    if (a.type != b.type) return false
+    return yearsClose(a.year, b.year)
 }
+
+/** Mesmo título: mesmo IMDb ou, sem IMDb divergente, nomes compatíveis e anos próximos. */
+internal fun sameTitle(a: Meta, b: Meta): Boolean = sameTitle(MetaFacts(a), MetaFacts(b))
 
 /**
  * Qualidade/riqueza de um registro para escolher qual fica como principal na
@@ -170,20 +202,21 @@ internal fun combineMeta(a: Meta, b: Meta): Meta {
 /** Índice de títulos únicos por IMDb e por nome+tipo, com busca por [sameTitle]. */
 private class MetaSlots {
     val items = ArrayList<Meta>()
+    private val facts = ArrayList<MetaFacts>()
     private val byImdb = HashMap<String, MutableList<Int>>()
     private val byBase = HashMap<String, MutableList<Int>>()
     private val byToken = HashMap<String, MutableList<Int>>()
 
-    private fun register(m: Meta, idx: Int) {
-        metaImdbId(m)?.let { imdb ->
+    private fun register(f: MetaFacts, idx: Int) {
+        f.imdb?.let { imdb ->
             val list = byImdb.getOrPut(imdb) { ArrayList(1) }
             if (idx !in list) list += idx
         }
-        val list = byBase.getOrPut(metaBaseKey(m)) { ArrayList(1) }
+        val list = byBase.getOrPut(f.baseKey) { ArrayList(1) }
         if (idx !in list) list += idx
         // Indexa também pela primeira palavra de cada variante do nome: assim um
         // título com "Filme"/"Série" no fim ou artigo diferente ainda é encontrado.
-        for (v in nameVariants(m)) {
+        for (v in f.variants) {
             val tok = v.substringBefore(' ')
             if (tok.isEmpty()) continue
             val bucket = byToken.getOrPut(tok) { ArrayList(1) }
@@ -191,30 +224,32 @@ private class MetaSlots {
         }
     }
 
-    fun find(m: Meta): Int {
+    fun find(f: MetaFacts): Int {
         val cands = LinkedHashSet<Int>()
-        metaImdbId(m)?.let { byImdb[it] }?.let { cands += it }
-        byBase[metaBaseKey(m)]?.let { cands += it }
-        for (v in nameVariants(m)) {
+        f.imdb?.let { byImdb[it] }?.let { cands += it }
+        byBase[f.baseKey]?.let { cands += it }
+        for (v in f.variants) {
             val tok = v.substringBefore(' ')
             if (tok.isNotEmpty()) byToken[tok]?.let { cands += it }
         }
         for (i in cands) {
-            if (i in items.indices && sameTitle(items[i], m)) return i
+            if (i in items.indices && sameTitle(facts[i], f)) return i
         }
         return -1
     }
 
-    fun add(m: Meta): Int {
+    fun add(m: Meta, f: MetaFacts): Int {
         val idx = items.size
         items += m
-        register(m, idx)
+        facts += f
+        register(f, idx)
         return idx
     }
 
-    fun replace(idx: Int, merged: Meta) {
+    fun replace(idx: Int, merged: Meta, f: MetaFacts) {
         items[idx] = merged
-        register(merged, idx)
+        facts[idx] = f
+        register(f, idx)
     }
 }
 
@@ -230,16 +265,15 @@ internal fun dedupeMetas(list: List<Meta>): List<Meta> {
     for (raw in list) {
         if (ContentFilter.isGame(raw.id, raw.name)) continue
         val m = Titles.localizeMeta(raw)
-        val idx = slots.find(m)
+        val f = MetaFacts(m)
+        val idx = slots.find(f)
         if (idx >= 0) {
-            val merged = combineMeta(slots.items[idx], m)
-            slots.replace(idx, merged)
-            // Substitui no lugar da primeira aparição (out acompanha slots.items).
-            while (out.size <= idx) out += slots.items[out.size]
+            val merged = combineMeta(out[idx], m)
             out[idx] = merged
+            slots.replace(idx, merged, MetaFacts(merged))
         } else {
-            val ni = slots.add(m)
-            out += slots.items[ni]
+            out += m
+            slots.add(m, f)
         }
     }
     return out
@@ -265,29 +299,25 @@ internal fun dedupeHomeRows(rows: List<HomeRow>): List<HomeRow> {
         for (raw in row.items) {
             if (ContentFilter.isGame(raw.id, raw.name)) continue
             val m = Titles.localizeMeta(raw)
-            val idx = slots.find(m)
+            val f = MetaFacts(m)
+            val idx = slots.find(f)
             if (idx >= 0) {
                 val (ori, oii) = locs[idx]
                 val merged = combineMeta(out[ori].items[oii], m)
                 out[ori].items[oii] = merged
-                slots.replace(idx, merged)
+                slots.replace(idx, merged, MetaFacts(merged))
             } else {
                 out[ri].items += m
                 locs += ri to (out[ri].items.size - 1)
-                slots.add(m)
+                slots.add(m, f)
             }
         }
     }
     return out.mapNotNull { r -> if (r.items.isEmpty()) null else HomeRow(r.title, r.items) }
 }
 
-private val marks = Regex("\\p{M}+")
-
 private fun wordsOf(text: String): List<String> =
-    Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD)
-        .replace(marks, "")
-        .split(Regex("[^a-z0-9]+"))
-        .filter { it.length >= 2 }
+    SearchRank.norm(text).split(' ').filter { it.length >= 2 }
 
 private val ptHints = setOf(
     "que", "nao", "uma", "para", "com", "por", "dos", "das", "nos", "nas", "seu", "sua",

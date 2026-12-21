@@ -95,6 +95,9 @@ object Translator {
         return hits >= 2 && hits.toDouble() / words.size >= 0.16
     }
 
+    private val WORD_RE = Regex("[^a-z']+")
+    private val shortEnglish = setOf("up", "it", "flow")
+
     /** Parece inglês? Cobre títulos curtos, sinopses e nomes de episódios. */
     fun looksEnglish(text: String): Boolean {
         val raw = text.trim()
@@ -103,7 +106,7 @@ object Translator {
         val curated = Titles.curatedTitle(raw)
         if (curated != null) return SearchRank.norm(curated) != SearchRank.norm(raw)
         if (looksPortuguese(raw)) return false
-        val words = raw.lowercase().split(Regex("[^a-z']+")).filter { it.isNotEmpty() }
+        val words = raw.lowercase().split(WORD_RE).filter { it.isNotEmpty() }
         if (words.isEmpty()) return false
         var hits = 0
         for (w in words) if (w in englishWords) hits++
@@ -111,7 +114,7 @@ object Translator {
         if (words.size >= 3) return hits >= 2 && ratio >= 0.12
         if (words.size == 2) return hits >= 1
         // Uma palavra só: só arrisca com títulos claramente em inglês, nunca nomes próprios curtos.
-        if (words[0] in setOf("up", "it", "flow")) return false
+        if (words[0] in shortEnglish) return false
         return words[0] in englishWords
     }
 

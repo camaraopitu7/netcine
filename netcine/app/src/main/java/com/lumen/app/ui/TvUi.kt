@@ -355,7 +355,8 @@ private fun TvHomeBody(vm: AppViewModel, type: String?, active: Boolean) {
 
 @Composable
 private fun TvPosterRow(list: List<Meta>, vm: AppViewModel, memory: TvFocusMemory? = null, rowKey: String = "") {
-    val distinct = remember(list) { dedupeMetas(list) }
+    // As listas das fileiras da TV já são canônicas; não refaz o dedupe a cada linha.
+    val distinct = list
     val channels = remember(distinct) { distinct.count { Artwork.isChannel(it) } > distinct.size / 2 }
     LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         items(distinct, key = { metaKey(it) }, contentType = { "poster" }) { m ->
@@ -453,7 +454,7 @@ private fun TvHero(m: Meta, vm: AppViewModel, focus: FocusRequester) {
 @Composable
 fun TvSearchScreen(vm: AppViewModel) {
     val pool = remember(vm.homeRows) {
-        dedupeMetas(vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) })
+        vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) }
     }
     val genres = remember(pool) {
         pool.flatMap { it.genres }.map { it.trim() }.filter { it.isNotEmpty() }
@@ -465,13 +466,11 @@ fun TvSearchScreen(vm: AppViewModel) {
     val recs = vm.recs
     // Calculado só quando algo muda (antes refazia o filtro e o distinctBy a cada letra digitada).
     val shown: List<Meta> = remember(query, genre, pool, results, recs) {
-        dedupeMetas(
-            when {
-                query.isNotBlank() -> results
-                genre != null -> pool.filter { m -> m.genres.any { it.equals(genre, true) } }
-                else -> recs.take(32)
-            },
-        )
+        when {
+            query.isNotBlank() -> results
+            genre != null -> pool.filter { m -> m.genres.any { it.equals(genre, true) } }
+            else -> recs.take(32)
+        }
     }
     val title = when {
         query.isNotBlank() -> "Resultados para “$query”"
@@ -760,8 +759,8 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     val eps = remember(m, season) { vm.sortedVideos(m).filter { it.season == season && season > 0 } }
     val inList = vm.inList(m)
     val rating = vm.ratingOf(m)
-    val pool = remember(vm.homeRows) { dedupeMetas(vm.homeRows.flatMap { it.items }) }
-    val similar = remember(m.id, pool) { Recs.similar(m, pool, 12) }
+    val pool = remember(vm.homeRows) { vm.homeRows.flatMap { it.items } }
+    val similar = remember(m.id, pool) { Recs.similar(m, pool, 12, alreadyUnique = true) }
     val sound = TrailerSound.enabled
     // Ao abrir os detalhes o trailer fica parado na capa, com o botão de play.
     // O player só é montado depois que a pessoa aperta o play.
