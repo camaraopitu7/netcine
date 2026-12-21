@@ -16,6 +16,23 @@ fun WatchEntry.toMeta() = Titles.localizeMeta(Meta(
     background = Artwork.background(background), genres = genres,
 ))
 
+/** Chave canônica do título guardado, independente do id do add-on de origem. */
+fun SavedTitle.canonicalStateKey(): String = metaStateKey(toMeta())
+fun WatchEntry.canonicalStateKey(): String = metaStateKey(toMeta())
+
+/**
+ * Nota do título: procura pela chave canônica, por chaves antigas com o id cru
+ * e, quando o título salvo veio de um add-on sem IMDb, pelo mesmo título salvo.
+ */
+fun UserData.ratingFor(m: Meta): Int {
+    ratings[metaStateKey(m)]?.let { return it }
+    ratings[normalizeStateKey(m.id)]?.let { return it }
+    val same = listOf(ratedTitles, list, trailers).asSequence().flatten()
+        .firstOrNull { sameTitle(it.toMeta(), m) } ?: return 0
+    val saved = same.toMeta()
+    return ratings[metaStateKey(saved)] ?: ratings[normalizeStateKey(same.id)] ?: 0
+}
+
 /**
  * Recomendações no estilo dos serviços de streaming. Sinais do gosto da pessoa:
  * o que terminou, o que largou no começo, o que guardou, trailers vistos e as notas
@@ -57,12 +74,12 @@ object Recs {
         u.trailers.forEachIndexed { i, s -> add(s.genres, s.type, 0.35 * 0.93.pow(i)) }
 
         val known = HashMap<String, Pair<List<String>, String>>()
-        u.history.values.forEach { known[it.id] = it.genres to it.type }
-        u.list.forEach { known[it.id] = it.genres to it.type }
-        u.trailers.forEach { known[it.id] = it.genres to it.type }
-        u.ratedTitles.forEach { known[it.id] = it.genres to it.type }
-        u.ratings.forEach { (id, r) ->
-            val (genres, type) = known[id] ?: return@forEach
+        u.history.values.forEach { known[it.canonicalStateKey()] = it.genres to it.type }
+        u.list.forEach { known[it.canonicalStateKey()] = it.genres to it.type }
+        u.trailers.forEach { known[it.canonicalStateKey()] = it.genres to it.type }
+        u.ratedTitles.forEach { known[it.canonicalStateKey()] = it.genres to it.type }
+        u.ratings.forEach { (rawId, r) ->
+            val (genres, type) = known[normalizeStateKey(rawId)] ?: return@forEach
             add(genres, type, when (r) { 2 -> 2.6; 1 -> 1.4; else -> -2.4 })
         }
 
@@ -120,15 +137,11 @@ object Recs {
     }
 
     /** Títulos já conhecidos (assistidos, na lista, avaliados ou com trailer visto) saem das escolhas. */
-    private fun seenIds(u: UserData): Set<String> {
-        val out = HashSet<String>()
-        u.history.values.forEach { out += it.id }
-        u.list.forEach { out += it.id }
-        u.ratedTitles.forEach { out += it.id }
-        u.trailers.forEach { out += it.id }
-        u.ratings.keys.forEach { out += it }
-        return out
-    }
+    private fun seenMetas(u: UserData): List<Meta> =
+        dedupeMetas(
+            u.history.values.map { it.toMeta() } + u.list.map { it.toMeta() } +
+                u.ratedTitles.map { it.toMeta() } + u.trailers.map { it.toMeta() },
+        )
 
     /** Variação estável de cada dia: o mesmo título tem o mesmo "empurrãozinho" o dia todo. */
     private fun jitter(id: String, profile: String, now: Long): Double {
@@ -158,9 +171,13 @@ object Recs {
         extra: List<Meta> = emptyList(),
     ): List<Meta> {
         val aff = affinity(u, now, pool, extra)
-        val seen = seenIds(u)
+        val seen = seenMetas(u)
         val cands = dedupeMetas(pool)
-            .filter { !ContentFilter.isGame(it.id, it.name) && it.id !in seen && u.ratings[it.id] != -1 }
+            .filter { m ->
+                !ContentFilter.isGame(m.id, m.name) &&
+                    seen.none { sameTitle(it, m) } &&
+                    u.ratingFor(m) != -1
+            }
         if (cands.isEmpty()) return cands
 
         // Gêneros raros pesam mais: acertar "Documentário" diz mais do que acertar "Drama".
@@ -223,10 +240,10 @@ object Recs {
         val loved = u.ratings.filterValues { it >= 1 }
         if (loved.isEmpty()) return null
         val byId = HashMap<String, Meta>()
-        u.ratedTitles.forEach { byId[it.id] = it.toMeta() }
-        u.list.forEach { byId.putIfAbsent(it.id, it.toMeta()) }
-        u.history.values.forEach { byId.putIfAbsent(it.id, it.toMeta()) }
-        val cands = loved.entries.sortedByDescending { it.value }.mapNotNull { byId[it.key] }
+        u.ratedTitles.forEach { byId[it.canonicalStateKey()] = it.toMeta() }
+        u.list.forEach { byId.putIfAbsent(it.canonicalStateKey(), it.toMeta()) }
+        u.history.values.forEach { byId.putIfAbsent(it.canonicalStateKey(), it.toMeta()) }
+        val cands = loved.entries.sortedByDescending { it.value }.mapNotNull { byId[normalizeStateKey(it.key)] }
         if (cands.isEmpty()) return null
         val top = cands.take(3)
         return top[((now / DAY).toLong() % top.size).toInt()]

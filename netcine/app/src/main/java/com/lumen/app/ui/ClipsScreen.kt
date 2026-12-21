@@ -264,7 +264,7 @@ fun ClipsScreen(vm: AppViewModel) {
         // Botões fixos do clipe atual: ficam fora do paginador para o foco não se perder ao trocar de vídeo.
         val currentPick = picks.getOrNull(state.currentPage)
         if (currentPick != null) {
-            val inList = vm.inList(currentPick.id)
+            val inList = vm.inList(currentPick)
             Column(
                 Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 14.dp, bottom = 120.dp),
                 verticalArrangement = Arrangement.spacedBy(22.dp),

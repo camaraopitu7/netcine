@@ -49,7 +49,7 @@ object ClipCurator {
             u.history.values
                 .filter { !it.done && it.dur > 0 && it.pos > 15_000 && it.pos < it.dur * 0.97 }
                 .sortedByDescending { it.t }
-                .distinctBy { it.id }
+                .distinctBy { it.canonicalStateKey() }
                 .map { it.toMeta() },
         ).take(4)
 

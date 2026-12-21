@@ -74,6 +74,7 @@ import com.lumen.app.Video
 import com.lumen.app.dedupeMetas
 import com.lumen.app.genrePt
 import com.lumen.app.metaKey
+import com.lumen.app.ratingFor
 import com.lumen.app.runtimeShort
 import com.lumen.app.toMeta
 import androidx.compose.ui.text.withStyle
@@ -402,7 +403,7 @@ private fun TvContinueCard(e: com.lumen.app.WatchEntry, vm: AppViewModel, memory
 @Composable
 private fun TvHero(m: Meta, vm: AppViewModel, focus: FocusRequester) {
     val t = remember(m, vm.user) { vm.target(m) }
-    val inList = vm.inList(m.id)
+    val inList = vm.inList(m)
     Box(
         Modifier.fillMaxWidth().padding(horizontal = TV_SIDE.dp).height(330.dp)
             .clip(RoundedCornerShape(20.dp)),
@@ -580,7 +581,7 @@ fun TvMyNetcine(vm: AppViewModel) {
     val list = remember(u.list) { dedupeMetas(u.list.reversed().map { it.toMeta() }) }
     val cont = remember(u.history) { vm.continueList() }
     val hist = remember(u.history) { vm.historyList().take(20) }
-    val liked = remember(u.ratedTitles, u.ratings) { u.ratedTitles.filter { (u.ratings[it.id] ?: 0) > 0 } }
+    val liked = remember(u.ratedTitles, u.ratings) { u.ratedTitles.filter { u.ratingFor(it.toMeta()) > 0 } }
     val likedMetas = remember(liked) { dedupeMetas(liked.map { it.toMeta() }) }
     val first = remember { FocusRequester() }
     val memory = remember { TvFocusMemory() }
@@ -757,14 +758,18 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     val seasons = remember(m) { vm.seasonsOf(m).filter { it > 0 } }
     val season = if (d.season > 0) d.season else ((t.video?.season ?: 0).takeIf { it > 0 } ?: seasons.firstOrNull() ?: 1)
     val eps = remember(m, season) { vm.sortedVideos(m).filter { it.season == season && season > 0 } }
-    val inList = vm.inList(m.id)
-    val rating = vm.ratingOf(m.id)
+    val inList = vm.inList(m)
+    val rating = vm.ratingOf(m)
     val pool = remember(vm.homeRows) { dedupeMetas(vm.homeRows.flatMap { it.items }) }
     val similar = remember(m.id, pool) { Recs.similar(m, pool, 12) }
     val sound = TrailerSound.enabled
-    var trailerPaused by remember(m.id) { mutableStateOf(false) }
-    var trailerControls by remember(m.id) { mutableStateOf(false) }
+    // Ao abrir os detalhes o trailer fica parado na capa, com o botão de play.
+    // O player só é montado depois que a pessoa aperta o play.
+    var trailerPaused by remember(m.id) { mutableStateOf(true) }
+    var trailerStarted by remember(m.id) { mutableStateOf(false) }
+    var trailerControls by remember(m.id) { mutableStateOf(true) }
     var trailerTouch by remember(m.id) { mutableStateOf(0) }
+    var trailerPlayFocused by remember(m.id) { mutableStateOf(false) }
     val trailerCtl = remember(m.id) { TrailerController() }
     val play = remember { FocusRequester() }
     val memory = remember { TvFocusMemory() }
@@ -786,18 +791,40 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     }
     val activeClip = vm.trailerClip(m)
     LaunchedEffect(activeClip?.id) {
-        trailerPaused = false
-        trailerControls = false
+        trailerPaused = true
+        trailerStarted = false
+        trailerControls = true
         trailerCtl.reset()
     }
-    LaunchedEffect(trailerControls, trailerPaused, trailerTouch) {
-        if (trailerControls && !trailerPaused) {
-            delay(4000)
-            trailerControls = false
+    val trailerOn = activeClip != null && vm.playing == null && ProfilePrefs.autoPreview(vm.user?.name)
+    LaunchedEffect(trailerOn) {
+        if (!trailerOn) {
+            trailerPaused = true
+            trailerStarted = false
+            trailerControls = true
+            trailerPlayFocused = false
+            trailerCtl.reset()
         }
     }
-    val trailerOn = activeClip != null && vm.playing == null && ProfilePrefs.autoPreview(vm.user?.name)
-    LaunchedEffect(trailerOn, m.id) { if (trailerOn) vm.trailerSeen(m) }
+    // Marca "trailer visto" apenas quando o player foi iniciado pela pessoa e está tocando.
+    LaunchedEffect(trailerOn, trailerStarted, trailerPaused, m.id) {
+        if (trailerOn && trailerStarted && !trailerPaused) vm.trailerSeen(m)
+    }
+    // Se os controles sumirem com o foco no botão do trailer, o controle remoto pode
+    // ficar sem alvo: devolve o foco ao botão principal antes de esconder.
+    fun hideTrailerControls() {
+        if (trailerPlayFocused) {
+            trailerPlayFocused = false
+            runCatching { play.requestFocus() }
+        }
+        trailerControls = false
+    }
+    LaunchedEffect(trailerControls, trailerPaused, trailerTouch, trailerStarted, trailerPlayFocused) {
+        if (trailerStarted && trailerControls && !trailerPaused && !trailerPlayFocused) {
+            delay(4000)
+            hideTrailerControls()
+        }
+    }
 
     fun playMain() {
         if (isSeries && m.videos.isEmpty()) vm.quickPlay(m) else vm.playVideo(m, t.video)
@@ -820,23 +847,32 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                     )
                     if (trailerOn && activeClip != null) {
                         Box(Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f / 9f)) {
-                            TrailerPlayer(
-                                clip = activeClip, sound = sound,
-                                modifier = Modifier.fillMaxSize(),
-                                playing = !trailerPaused,
-                                controller = trailerCtl,
-                                onFailed = { vm.trailerFailed(m, activeClip) },
-                            )
+                            // Antes de apertar o play, a capa do título fica à mostra (nenhum
+                            // player montado, então não existe retângulo preto nem autoplay).
+                            if (trailerStarted) {
+                                TrailerPlayer(
+                                    clip = activeClip, sound = sound,
+                                    modifier = Modifier.fillMaxSize(),
+                                    playing = !trailerPaused,
+                                    controller = trailerCtl,
+                                    onFailed = { vm.trailerFailed(m, activeClip) },
+                                )
+                            }
                             TrailerOverlay(
                                 controller = trailerCtl,
                                 paused = trailerPaused,
-                                controlsShown = trailerControls,
+                                controlsShown = trailerControls || !trailerStarted,
                                 soundOn = sound,
                                 onTap = {
-                                    if (trailerControls) trailerControls = false else touchTrailer()
+                                    if (trailerControls && trailerStarted) hideTrailerControls() else touchTrailer()
                                 },
                                 onTogglePause = {
-                                    trailerPaused = !trailerPaused
+                                    if (!trailerStarted) {
+                                        trailerStarted = true
+                                        trailerPaused = false
+                                    } else {
+                                        trailerPaused = !trailerPaused
+                                    }
                                     touchTrailer()
                                 },
                                 onToggleSound = {
@@ -845,6 +881,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                                 },
                                 onSeek = { ms -> trailerCtl.seekTo(ms) },
                                 onInteract = { trailerTouch++ },
+                                onPlayFocusChanged = { trailerPlayFocused = it },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -962,7 +999,7 @@ private fun TvSeasonChip(label: String, selected: Boolean, onClick: () -> Unit) 
 
 @Composable
 private fun TvEpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int, memory: TvFocusMemory) {
-    val e = vm.entryFor(v.id)
+    val e = vm.entryFor(v, m)
     val frac = when {
         e == null -> 0f
         e.done -> 1f

@@ -269,7 +269,7 @@ private fun Chips(vm: AppViewModel) {
 @Composable
 private fun HeroCard(m: Meta, vm: AppViewModel) {
     val t = vm.target(m)
-    val inList = vm.inList(m.id)
+    val inList = vm.inList(m)
     if (BuildConfig.TV) {
         HeroCardTv(m, vm, t.resume, inList)
         return

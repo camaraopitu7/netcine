@@ -81,8 +81,8 @@ import com.lumen.app.Meta
 import com.lumen.app.Recs
 import com.lumen.app.dedupeMetas
 import com.lumen.app.genrePt
-import com.lumen.app.metaBaseKey
 import com.lumen.app.metaKey
+import com.lumen.app.metaStateKey
 import kotlinx.coroutines.delay
 
 private class SearchRow(val title: String, val items: List<Meta>)
@@ -100,21 +100,21 @@ private fun buildRows(results: List<Meta>, pool: List<Meta>): List<SearchRow> {
     val top = ranked.take(12)
     val rows = ArrayList<SearchRow>()
     rows += SearchRow("Principais sugestões", top)
-    val shown = top.map { metaBaseKey(it) }.toMutableSet()
+    val shown = top.map { metaStateKey(it) }.toMutableSet()
     val all = dedupeMetas(ranked + pool)
     val best = top.first()
 
     // Mesmos gêneros do melhor resultado, separados em séries e filmes.
     best.genres.take(3).forEach { g ->
         listOf("series" to "Séries de", "movie" to "Filmes de").forEach { (type, label) ->
-            val list = all.filter { it.type == type && g in it.genres && metaBaseKey(it) !in shown }.take(15)
+            val list = all.filter { it.type == type && g in it.genres && metaStateKey(it) !in shown }.take(15)
             if (list.size >= 4) {
                 rows += SearchRow("$label ${genrePt(g).lowercase()}", list)
-                shown += list.take(6).map { metaBaseKey(it) }
+                shown += list.take(6).map { metaStateKey(it) }
             }
         }
     }
-    val like = Recs.similar(best, all.filter { metaBaseKey(it) !in shown }, 15)
+    val like = Recs.similar(best, all.filter { metaStateKey(it) !in shown }, 15)
     if (like.size >= 4) rows += SearchRow("Parecidos com ${com.lumen.app.Titles.localizeName(best.name)}", like)
 
     val moreSeries = ranked.drop(12).filter { it.type == "series" }.take(20)

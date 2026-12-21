@@ -338,6 +338,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val trailerFullLoading = HashSet<String>()
     private val trailerFailedIds = ConcurrentHashMap<String, MutableSet<String>>()
 
+    // O mesmo título pode vir de add-ons com ids diferentes; trailer, lista e
+    // falhas usam a identidade canônica para reaproveitar o trabalho entre eles.
+    private fun trailerKey(m: Meta): String = metaStateKey(m)
+
     // Recomendações: trabalho de montagem e sinais da última busca.
     private var recsJob: Job? = null
     private var recsBuiltFor: String? = null
@@ -456,11 +460,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun clipRaw(c: TrailerClip): String = c.sourceTitle ?: c.title
 
-    /** O título da fonte indica áudio dublado em português? */
+    private fun clipDesc(c: TrailerClip): String = SearchRank.norm(c.description.orEmpty())
+
+    private fun hasDubMark(t: String): Boolean =
+        t.contains("dublado") || t.contains("dublada") || t.contains("dublagem") ||
+            t.contains("dual audio") || t.contains("audio em portugues") ||
+            t.contains("audio portugues") || t.contains("audio pt br") ||
+            Regex("\\bdub\\b").containsMatchIn(t)
+
+    /**
+     * O título (ou, quando o título omite, a descrição) indica áudio dublado em
+     * português? O campo language do Dailymotion é pouco confiável: canais
+     * marcam trailer dublado como "en" e trailer original como "pt".
+     */
     private fun isDubbed(c: TrailerClip): Boolean {
         val t = SearchRank.norm(clipRaw(c))
-        return t.contains("dublado") || t.contains("dublada") || t.contains("dublagem") ||
-            Regex("\\bdub\\b").containsMatchIn(t)
+        if (hasDubMark(t)) return true
+        if (t.contains("legendado") || t.contains("legendada") || t.contains("subtitled") ||
+            t.contains("original") || t.contains("vose")
+        ) return false
+        val d = clipDesc(c)
+        return hasDubMark(d)
     }
 
     /** O título da fonte indica português (dublado, legendado ou produção nacional)? */
@@ -531,6 +551,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         "ative o sininho", "sininho", "notificacoes", "no canal", "do canal", "nosso canal",
         "meu canal", "youtube", "youtuber", "top 10", "top10", "assistir online",
         "como baixar", "tutorial", "dublado completo", "trailer completo",
+        // Edições de fã, concept trailers, montagens e vídeos de análise/clickbait.
+        "fan edit", "fanedit", "fan trailer", "fan made trailer", "criado por fa", "criada por fa",
+        "feito por fa", "feita por fa", "edicao de fa", "concept trailer", "trailer conceitual",
+        "trailer conceito", "mashup", "recut", "reeditado", "re editado", "reedicao",
+        "breakdown", "analise do trailer", "trailer analisado", "explicando o trailer",
+        "final explicado", "ending explained", "easter egg", "easter eggs",
+        "cena pos creditos", "cenas pos creditos", "post creditos", "post credits",
+        "cena deletada", "cenas deletadas", "deleted scene", "vazamento", "leaked",
+        "rumor", "noticia", "novidade", "reagindo", "reacao ao trailer", "reacao trailer",
+        "primeira reacao", "assistindo o trailer", "comentando o trailer",
+        "voce nao viu", "voce nao percebeu", "nao acredito", "chocante", "surpreendente",
+        "inacreditavel", "imperdivel", "melhor trailer", "tudo sobre", "quem e",
+        "o que significa", "o que acontece", "assista antes", "nunca notou",
+        "featurette", "making of oficial", "official clip", "clip oficial", "cena oficial",
+        "trecho oficial", "first clip", "primeiro clipe", "exclusive clip", "clipe exclusivo",
+    )
+    private val clipDescBad = listOf(
+        "fan edit", "fanedit", "fan made", "fanmade", "criado por fa", "feito por fa",
+        "concept trailer", "trailer conceitual", "mashup", "recut", "reeditado",
+        "nao oficial", "not official", "unnofficial", "unofficial", "breakdown",
+        "final explicado", "ending explained", "easter eggs", "pos creditos",
+        "deleted scene", "cena deletada", "parodia", "parody",
     )
 
     // Palavras curtas que precisam de limite de palavra para não bloquear títulos
@@ -796,11 +838,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return dedupeClips(relevant)
     }
 
-    /** Título do vídeo indica anúncio/data/vinheta em vez de trailer puro? */
+    // Nomes de personagens/franquias usados como isca em títulos de vídeos que não
+    // são o trailer do título pedido ("Vingadores ... | THOR ..."). Só barra quando
+    // o nome não faz parte do título/aliases originais.
+    private val clipClickbaitNames = listOf(
+        "thor", "loki", "thanos", "hulk", "coringa", "batman", "superman", "homem aranha",
+        "homem de ferro", "capitao america", "doutor estranho", "feiticeira escarlate",
+        "pantera negra", "deadpool", "wolverine", "venom", "flash", "aquaman",
+        "mulher maravilha", "goku", "naruto", "luffy", "sonic", "mario",
+    )
+
+    /** Título do vídeo indica anúncio/data/vinheta/fan edit em vez de trailer puro? */
     private fun isPromoOrAnnouncement(c: TrailerClip): Boolean {
         val t = SearchRank.norm(clipRaw(c))
         if (clipBad.any { t.contains(it) }) return true
-        return clipBadWords.containsMatchIn(t)
+        if (clipBadWords.containsMatchIn(t)) return true
+        val d = clipDesc(c)
+        return clipDescBad.any { d.contains(it) }
+    }
+
+    private fun hasClickbaitName(aliases: List<String>, c: TrailerClip): Boolean {
+        val t = SearchRank.norm(clipRaw(c))
+        val known = aliases.joinToString(" ") { SearchRank.norm(it) }
+        fun has(text: String, n: String): Boolean =
+            Regex("(?<![a-z0-9])" + Regex.escape(n) + "(?![a-z0-9])").containsMatchIn(text)
+        return clipClickbaitNames.any { n -> has(t, n) && !has(known, n) }
     }
 
     /** O resultado realmente é trailer do título pedido (e não resumo, reação, sequência ou outro filme)? */
@@ -809,6 +871,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val t = SearchRank.norm(raw)
         if (c.spam) return false
         if (isPromoOrAnnouncement(c)) return false
+        if (hasClickbaitName(aliases, c)) return false
         if (!(t.contains("trailer") || t.contains("teaser") || t.contains("avance") ||
                 t.contains("previa") || t.contains("previas"))
         ) return false
@@ -862,19 +925,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Clipe principal do título (já pronto para o player), ou null se ainda não há trailer. */
     fun trailerClip(m: Meta): TrailerClip? {
-        val list = trailerLists[m.id] ?: return null
-        val id = trailerCache[m.id]
+        val key = trailerKey(m)
+        val list = trailerLists[key] ?: return null
+        val id = trailerCache[key]
         return list.firstOrNull { it.id == id } ?: list.firstOrNull()
     }
 
     fun trailerOf(m: Meta): String? = trailerClip(m)?.id
 
     /** Verdadeiro enquanto a busca do trailer deste título ainda não terminou. */
-    fun trailerPending(m: Meta): Boolean =
-        trailerCache[m.id] == null && trailerLists[m.id] == null
+    fun trailerPending(m: Meta): Boolean {
+        val key = trailerKey(m)
+        return trailerCache[key] == null && trailerLists[key] == null
+    }
 
     /** Lista para a aba "Trailers e mais". */
-    fun trailersFor(m: Meta): List<TrailerClip> = trailerLists[m.id].orEmpty()
+    fun trailersFor(m: Meta): List<TrailerClip> = trailerLists[trailerKey(m)].orEmpty()
 
     private fun yearOf(m: Meta): String? =
         m.releaseInfo?.take(4)?.takeIf { it.length == 4 && it.all { ch -> ch.isDigit() } }
@@ -886,7 +952,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun quickTrailerList(m: Meta): List<TrailerClip> = coroutineScope {
         if (Artwork.isChannel(m) || m.name.isBlank()) return@coroutineScope emptyList()
-        val key = m.id
+        val key = trailerKey(m)
         val failed = trailerFailedIds[key]
         fun ok(c: TrailerClip) = c.id.isNotBlank() && failed?.contains(c.id) != true
         val year = yearOf(m)
@@ -900,22 +966,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val aliases = aliasesFor(m, year)
         val aliasNames = aliases.drop(1)
             .filter { SearchRank.norm(it) != SearchRank.norm(m.name) }
-            .take(2)
-        val firstQueries = listOf("${m.name} trailer dublado") +
-            aliasNames.take(1).map { "$it trailer dublado" }
+            .take(3)
+        // Várias formas de pedir o trailer dublado: quando existe versão dublada,
+        // ela aparece mesmo que a busca por uma frase só traga trailer original.
+        val firstQueries = (listOf(
+            "${m.name} trailer dublado",
+            "${m.name} trailer oficial dublado",
+            "${m.name} dublado",
+        ) + aliasNames.take(2).flatMap { listOf("$it trailer dublado", "$it dublado") })
+            .distinct().take(6)
         val first = coroutineScope {
-            firstQueries.map { q -> async { search(q, 6) } }.awaitAll().flatten()
+            firstQueries.map { q -> async { search(q, 8) } }.awaitAll().flatten()
         }
         var list = rankedRelevant(first, aliases, year, isSeries, ::ok)
         // Só para cedo quando já achou dublado; senão procura o trailer em português
         // (legendado/oficial) e pelos nomes originais antes de desistir.
         if (list.none { isDubbed(it) }) {
-            val extraQueries = listOf(
+            val extraQueries = (listOf(
                 "${m.name} trailer oficial",
                 "${m.name} trailer legendado",
-            ) + aliasNames.map { "$it trailer" }
+                "${m.name} trailer",
+            ) + aliasNames.map { "$it trailer" }).distinct().take(5)
             val extra = coroutineScope {
-                extraQueries.take(4).map { q -> async { search(q, 6) } }.awaitAll().flatten()
+                extraQueries.map { q -> async { search(q, 7) } }.awaitAll().flatten()
             }
             list = rankedRelevant(first + extra, aliases, year, isSeries, ::ok)
         }
@@ -932,7 +1005,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * (por temporada, oficial, dublado e legendado) e Internet Archive como reserva.
      */
     fun requestTrailers(m: Meta) {
-        val key = m.id
+        val key = trailerKey(m)
         val cached = trailerListCache[key]
         if (cached != null) {
             if (trailerLists[key] !== cached) trailerLists[key] = cached
@@ -971,7 +1044,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun buildTrailerList(m: Meta): List<TrailerClip> {
         if (Artwork.isChannel(m) || m.name.isBlank()) return emptyList()
-        val failed = trailerFailedIds[m.id]
+        val failed = trailerFailedIds[trailerKey(m)]
         fun ok(c: TrailerClip) = c.id.isNotBlank() && failed?.contains(c.id) != true
         val isSeries = m.type == "series"
         val year = yearOf(m)
@@ -989,13 +1062,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         add("${m.name} trailer dublado", null)
         aliases.drop(1).take(3).forEach { add("$it trailer dublado", null) }
+        add("${m.name} trailer oficial dublado", null)
+        aliases.drop(1).take(2).forEach { add("$it dublado", null) }
         add("${m.name} trailer legendado", null)
         ptName?.let { add("$it trailer legendado", null) }
         add("${m.name} trailer oficial", null)
 
         val sem = Semaphore(6)
         val results = coroutineScope {
-            queries.take(16).map { (q, season) ->
+            queries.take(20).map { (q, season) ->
                 async {
                     val clips = sem.withPermit {
                         runCatching { withTimeoutOrNull(4_500) { TrailerSources.searchDailymotion(q, 8) } }
@@ -1075,7 +1150,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Busca o trailer principal para o feed de clipes e para os detalhes.
      *  Roda junto com a busca completa, sem esperar por ela. */
     suspend fun loadTrailer(m: Meta) {
-        val key = m.id
+        val key = trailerKey(m)
         if (trailerCache[key] != null) return
         trailerLists[key]?.firstOrNull()?.let { c ->
             trailerCache[key] = c.id
@@ -1086,7 +1161,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (trailerListCache[key] == null) {
             val failedNow = trailerFailedIds[key]
             val saved = TrailerSources.cachedList(key)
-                ?.filter { failedNow?.contains(it.id) != true && !isPromoOrAnnouncement(it) }
+                ?.filter { failedNow?.contains(it.id) != true && !isPromoOrAnnouncement(it) && !it.spam }
             if (!saved.isNullOrEmpty()) {
                 trailerLists[key] = saved
                 trailerCache[key] = saved.first().id
@@ -1135,7 +1210,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun warmHomeTrailers() {
         val picks = homeRows.take(2).flatMap { it.items }
             .filter { !Artwork.isChannel(it) && !ContentFilter.isGame(it.id, it.name) && it.name.isNotBlank() }
-            .distinctBy { it.id }
+            .distinctBy { metaStateKey(it) }
             .take(6)
         picks.forEach { m -> warmTrailer(m) }
     }
@@ -1143,7 +1218,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Aquece um título para o feed de clipes: procura o trailer e já resolve o stream. */
     private fun warmTrailer(m: Meta) {
         if (Artwork.isChannel(m) || m.name.isBlank()) return
-        val key = m.id
+        val key = trailerKey(m)
         if (!warmedTrailers.add(key)) {
             // Já aquecido: garante só o endereço, caso o trailer já tenha chegado.
             trailerClip(m)?.let { c -> viewModelScope.launch(safeHandler) { runCatching { TrailerSources.resolve(c) } } }
@@ -1163,7 +1238,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** O player recusou o clipe (fonte fora do ar ou sem permissão): passa para o próximo. */
     fun trailerFailed(m: Meta, clip: TrailerClip) {
         TrailerSources.forget(clip.id)
-        val key = m.id
+        val key = trailerKey(m)
         val failed = trailerFailedIds.getOrPut(key) { ConcurrentHashMap.newKeySet<String>() }
         if (failed.size < 10) failed += clip.id
         val rest = trailerLists[key].orEmpty().filter { it.id != clip.id && it.id !in failed }
@@ -1187,7 +1262,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Tenta buscar o trailer de novo, usado pelo botão "Tentar de novo" dos clipes. */
     fun retryTrailer(m: Meta) {
-        val key = m.id
+        val key = trailerKey(m)
         warmedTrailers.remove(key)
         trailerFailedIds.remove(key)?.forEach { TrailerSources.reset(it) }
         trailerCache.remove(key)
@@ -1418,37 +1493,81 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- Minha lista e histórico
 
-    fun inList(id: String) = user?.list?.any { it.id == id } == true
+    /** Título está em "Minha lista"? Compara pela identidade canônica, não pelo id cru. */
+    fun inList(m: Meta): Boolean {
+        val key = metaStateKey(m)
+        return user?.list?.any { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) } == true
+    }
+
+    fun inList(id: String): Boolean {
+        val norm = normalizeStateKey(id)
+        return user?.list?.any { it.id == id || normalizeStateKey(it.id) == norm } == true
+    }
 
     /** Registra que o trailer deste título foi assistido (aparece em "Trailers assistidos"). */
     fun trailerSeen(m: Meta) {
         val u = user ?: return
-        if (u.trailers.firstOrNull()?.id == m.id) return
+        val key = metaStateKey(m)
+        if (u.trailers.firstOrNull()?.let { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) } == true) return
         update { x ->
-            x.copy(trailers = (listOf(SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres)) + x.trailers.filter { it.id != m.id }).take(20))
+            x.copy(
+                trailers = (listOf(SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres)) +
+                    x.trailers.filterNot { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) }).take(20),
+            )
         }
     }
 
     fun toggleList(m: Meta) {
-        val had = inList(m.id)
+        val had = inList(m)
+        val key = metaStateKey(m)
         update { u ->
-            if (had) u.copy(list = u.list.filter { it.id != m.id })
-            else u.copy(list = u.list + SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres))
+            if (had) {
+                u.copy(list = u.list.filterNot { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) })
+            } else {
+                u.copy(
+                    list = u.list.filterNot { metaStateKey(it.toMeta()) == key } +
+                        SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres),
+                )
+            }
         }
         toast(if (had) "Removido da sua lista" else "Adicionado à sua lista")
         refreshRecs(450, force = true)
     }
 
-    fun ratingOf(id: String): Int = user?.ratings?.get(id) ?: 0
+    fun ratingOf(m: Meta): Int = user?.ratingFor(m) ?: 0
+
+    fun ratingOf(id: String): Int {
+        val u = user ?: return 0
+        val norm = normalizeStateKey(id)
+        return u.ratings[norm] ?: u.ratings[id] ?: 0
+    }
 
     /** Avalia o título: -1 não gostei, 1 gostei, 2 amei. Tocar de novo na mesma nota remove. */
     fun rate(m: Meta, value: Int) {
-        val cur = ratingOf(m.id)
+        val cur = ratingOf(m)
         update { u ->
-            val map = u.ratings.toMutableMap()
-            if (cur == value) map.remove(m.id) else map[m.id] = value
+            val key = metaStateKey(m)
+            val related = u.ratedTitles.filter { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) }
+            val oldKeys = buildSet {
+                add(key)
+                add(normalizeStateKey(m.id))
+                related.forEach {
+                    add(normalizeStateKey(it.id))
+                    add(metaStateKey(it.toMeta()))
+                }
+                u.ratings.keys.filter { k ->
+                    val saved = related.firstOrNull { it.id == k }
+                    saved != null && normalizeStateKey(saved.id) == normalizeStateKey(k)
+                }.forEach { add(it) }
+            }
+            val map = u.ratings.filterKeys { it !in oldKeys }.toMutableMap()
+            if (cur != value) map[key] = value
             val saved = SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres)
-            val titles = if (cur == value) u.ratedTitles.filter { it.id != m.id } else (u.ratedTitles.filter { it.id != m.id } + saved)
+            val titles = if (cur == value) {
+                u.ratedTitles.filterNot { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) }
+            } else {
+                u.ratedTitles.filterNot { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) } + saved
+            }
             u.copy(ratings = map, ratedTitles = titles)
         }
         toast(
@@ -1464,14 +1583,48 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun entryFor(key: String): WatchEntry? = user?.history?.get(key)
 
-    /** Último registro de qualquer episódio (ou do filme) desse título. */
+    /** Registro do episódio mesmo se o título foi aberto por outro add-on (id diferente). */
+    fun entryFor(v: Video, m: Meta): WatchEntry? {
+        val u = user ?: return null
+        u.history[v.id]?.let { return it }
+        val key = metaStateKey(m)
+        return u.history.values.filter { e ->
+            (metaStateKey(e.toMeta()) == key || sameTitle(e.toMeta(), m)) &&
+                if (v.season > 0 && v.episode > 0) e.season == v.season && e.episode == v.episode else true
+        }.maxByOrNull { it.t }
+    }
+
+    /** Último registro de qualquer episódio (ou do filme) desse título, por identidade canônica. */
+    fun latestFor(m: Meta): WatchEntry? {
+        val u = user ?: return null
+        val key = metaStateKey(m)
+        return u.history.values.filter {
+            it.id == m.id || metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m)
+        }.maxByOrNull { it.t }
+    }
+
     fun latestFor(id: String): WatchEntry? =
         user?.history?.values?.filter { it.id == id }?.maxByOrNull { it.t }
+
+    private fun historyFor(m: Meta, video: Video?): WatchEntry? {
+        val u = user ?: return null
+        val direct = if (video != null) u.history[video.id] else u.history[m.id]
+        if (direct != null) return direct
+        val key = metaStateKey(m)
+        return u.history.values.filter { e ->
+            val same = metaStateKey(e.toMeta()) == key || sameTitle(e.toMeta(), m)
+            same && if (video != null && video.season > 0 && video.episode > 0) {
+                e.season == video.season && e.episode == video.episode
+            } else true
+        }.maxByOrNull { it.t }
+    }
+
+    private fun canonicalWatchKey(e: WatchEntry): String = metaStateKey(e.toMeta())
 
     fun continueList(): List<WatchEntry> {
         val u = user ?: return emptyList()
         return distinctWatches(
-            u.history.values.groupBy { it.id }
+            u.history.values.groupBy { canonicalWatchKey(it) }
                 .map { (_, v) -> v.maxByOrNull { it.t }!! }
                 // Posição 0 é um título/episódio que a pessoa voltou para o começo: não há o que continuar.
                 .filter { !it.done && it.dur > 0 && it.pos > 15_000 && !Artwork.isLive(it.id, it.type) }
@@ -1482,7 +1635,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun historyList(): List<WatchEntry> {
         val u = user ?: return emptyList()
         return distinctWatches(
-            u.history.values.groupBy { it.id }
+            u.history.values.groupBy { canonicalWatchKey(it) }
                 .map { (_, v) -> v.maxByOrNull { it.t }!! }
                 .filter { !Artwork.isLive(it.id, it.type) }
                 .sortedByDescending { it.t },
@@ -1493,21 +1646,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun distinctWatches(sorted: List<WatchEntry>): List<WatchEntry> {
         if (sorted.size <= 1) return sorted
         val out = ArrayList<WatchEntry>(sorted.size)
-        val slots = HashMap<String, MutableList<Int>>()
         for (e in sorted) {
             val m = Titles.localizeMeta(e.toMeta())
-            val base = metaBaseKey(m)
-            val y = titleYear(m)
-            val candidates = slots.getOrPut(base) { ArrayList(1) }
-            var dup = false
-            for (ci in candidates) {
-                val oy = titleYear(out[ci].toMeta())
-                if (oy == null || y == null || oy == y) { dup = true; break }
-            }
-            if (!dup) {
-                candidates += out.size
-                out += e
-            }
+            if (out.none { sameTitle(Titles.localizeMeta(it.toMeta()), m) }) out += e
         }
         return out
     }
@@ -1549,8 +1690,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun removeFromHistory(m: Meta) {
+        val key = metaStateKey(m)
+        update { u ->
+            u.copy(
+                history = u.history.filterValues { e ->
+                    e.id != m.id && metaStateKey(e.toMeta()) != key && !sameTitle(e.toMeta(), m)
+                },
+            )
+        }
+    }
+
     fun removeFromHistory(id: String) {
-        update { u -> u.copy(history = u.history.filterValues { it.id != id }) }
+        val target = user?.history?.values?.firstOrNull { it.id == id }?.toMeta()
+        if (target != null) {
+            removeFromHistory(target)
+        } else {
+            update { u -> u.copy(history = u.history.filterValues { it.id != id }) }
+        }
     }
 
     /** Episódios de temporadas de verdade. Extras/especiais (temporada 0) ficam de fora. */
@@ -1579,12 +1736,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun target(m: Meta): ResumeTarget {
         if (m.type != "series" || m.videos.isEmpty()) {
-            val e = entryFor(m.id)
+            val e = historyFor(m, null)
             return ResumeTarget(null, e, e != null && !e.done && e.pos > 15_000, false)
         }
         val vids = sortedVideos(m)
-        val last = latestFor(m.id) ?: return ResumeTarget(vids.firstOrNull(), null, false, false)
-        val cur = vids.firstOrNull { it.id == last.key } ?: return ResumeTarget(vids.firstOrNull(), null, false, false)
+        val last = latestFor(m) ?: return ResumeTarget(vids.firstOrNull(), null, false, false)
+        val cur = vids.firstOrNull { it.id == last.key }
+            ?: vids.firstOrNull { last.season > 0 && it.season == last.season && it.episode == last.episode }
+            ?: return ResumeTarget(vids.firstOrNull(), null, false, false)
         if (!last.done) return ResumeTarget(cur, last, last.pos > 15_000, false)
         val idx = vids.indexOf(cur)
         val nxt = vids.getOrNull(idx + 1)
@@ -1623,6 +1782,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Um título tem trailer principal? 2 = dublado em pt-BR, 1 = outro idioma, 0 = sem trailer. */
     private suspend fun probeClip(m: Meta): Int {
+        val key = trailerKey(m)
         try {
             withTimeoutOrNull(6_000) { loadTrailer(m) }
         } catch (e: CancellationException) {
@@ -1631,7 +1791,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         // Se outra tela começou a mesma busca, espera ela terminar um pouco.
         var wait = 0
-        while (trailerCache[m.id] == null && trailerQuickLoading.contains(m.id) && wait < 15) {
+        while (trailerCache[key] == null && trailerQuickLoading.contains(key) && wait < 15) {
             delay(100)
             wait++
         }
@@ -1661,11 +1821,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // Já tem trailer guardado no aparelho: confere na hora. Sem cache, testa
             // os primeiros candidatos (mais bem colocados) em paralelo, com teto de tempo.
             val fast = candidates.filter {
-                TrailerSources.cachedList(it.id) != null || trailerCache[it.id] != null ||
-                    trailerLists[it.id]?.isNotEmpty() == true
+                val k = metaStateKey(it)
+                TrailerSources.cachedList(k) != null || trailerCache[k] != null ||
+                    trailerLists[k]?.isNotEmpty() == true
             }
-            val slow = candidates.filter { m -> fast.none { it.id == m.id } }.take(12)
-            val toProbe = (fast + slow).distinctBy { it.id }
+            val slow = candidates.filter { m -> fast.none { metaStateKey(it) == metaStateKey(m) } }.take(12)
+            val toProbe = (fast + slow).distinctBy { metaStateKey(it) }
             val confirmed = ConcurrentHashMap<String, Int>()
             val sem = Semaphore(6)
             coroutineScope {
@@ -1673,7 +1834,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     async {
                         sem.withPermit {
                             val cls = probeClip(m)
-                            if (cls > 0) confirmed[m.id] = cls
+                            if (cls > 0) confirmed[metaStateKey(m)] = cls
                         }
                     }
                 }.awaitAll()
@@ -1689,7 +1850,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val out = ArrayList<Meta>()
                 for (m in candidates) {
                     if (out.size >= limit) break
-                    if (confirmed[m.id] != cls || m.id in usedMeta) continue
+                    val mKey = metaStateKey(m)
+                    if (confirmed[mKey] != cls || mKey in usedMeta) continue
                     val nameKey = SearchRank.norm(m.name)
                     if (nameKey in usedNames) continue
                     val clip = trailerClip(m) ?: continue
@@ -1697,7 +1859,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val sig = clipSignature(clip)
                     val titleKey = clipTitleKey(clip)
                     if (id in usedIds || sig in usedSigs || titleKey in usedTitleKeys) continue
-                    usedMeta += m.id
+                    usedMeta += mKey
                     usedNames += nameKey
                     Titles.titleSearchNames(m.name).forEach { usedNames += SearchRank.norm(it) }
                     usedIds += id
@@ -2184,7 +2346,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } else if (m.videos.isNotEmpty()) {
             target(m).video?.let { warmPlayback(m.type, it.id) }
         } else {
-            latestFor(m.id)?.takeIf { !it.done }?.key?.let { warmPlayback(m.type, it) }
+            latestFor(m)?.takeIf { !it.done }?.key?.let { warmPlayback(m.type, it) }
         }
         // O trailer começa a ser procurado já na abertura, para tocar sozinho
         // assim que a tela de detalhes aparece, sem tela preta esperando; o
@@ -2897,25 +3059,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         // Em andamento
         for (e in continueList().take(6)) {
-            if (!seenIds.add(e.id)) continue
+            if (!seenIds.add(e.canonicalStateKey())) continue
             if (e.type == "series") addSeries(e.toMeta(), e.key, true) else out += e.toMeta() to null
         }
         // Próximo depois do último visto
         for (e in historyList().take(8)) {
-            if (!seenIds.add(e.id)) continue
+            if (!seenIds.add(e.canonicalStateKey())) continue
             if (e.type == "series" && e.done) addSeries(e.toMeta(), e.key, false)
         }
         // Minha lista
         for (s in u.list.take(8)) {
-            if (!seenIds.add(s.id)) continue
+            if (!seenIds.add(s.canonicalStateKey())) continue
             if (s.type == "series") addSeries(s.toMeta(), null, false) else out += s.toMeta() to null
         }
         // Recomendações
         for (m in recs.take(12)) {
-            if (!seenIds.add(m.id) || Artwork.isChannel(m)) continue
+            if (!seenIds.add(metaStateKey(m)) || Artwork.isChannel(m)) continue
             if (m.type == "series") addSeries(m, null, false) else out += m to null
         }
-        return out.distinctBy { it.second?.id ?: it.first.id }
+        // Mantém episódio atual e o seguinte da mesma série, mas nunca a mesma obra
+        // repetida por ter vindo de add-ons diferentes.
+        return out.distinctBy { metaStateKey(it.first) + "|" + (it.second?.id ?: "") }
     }
 
     // ---------------------------------------------------------------- Notificações
@@ -2945,7 +3109,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 whenMs = e.t, thumb = e.background ?: e.poster, id = e.id, meta = e.toMeta(), stacked = true,
             )
         }
-        u.history.values.filter { it.done }.groupBy { it.id }.map { (_, v) -> v.maxByOrNull { it.t }!! }
+        u.history.values.filter { it.done }.groupBy { it.canonicalStateKey() }.map { (_, v) -> v.maxByOrNull { it.t }!! }
             .sortedByDescending { it.t }.take(6).forEach { e ->
                 out += NotifItem(
                     title = title(e.name), text = "O que você achou?",
@@ -3031,7 +3195,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 } else if (m.videos.isNotEmpty()) {
                     target(m).video?.let { warmPlayback(m.type, it.id) }
                 } else {
-                    latestFor(m.id)?.takeIf { !it.done }?.key?.let { warmPlayback(m.type, it) }
+                    latestFor(m)?.takeIf { !it.done }?.key?.let { warmPlayback(m.type, it) }
                 }
                 var full = m
                 if (m.type == "series" && m.videos.isEmpty()) {
@@ -3296,7 +3460,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .also { if (it.isNotEmpty()) subCache[subsKey] = it }
 
             val allEps = if (video != null) sortedVideos(m) else emptyList()
-            val entry = entryFor(key)
+            val entry = historyFor(m, video) ?: entryFor(key)
             val title = if (video != null) {
                 "T${video.season}:E${video.episode} \"${Titles.localizeName(video.title)}\""
             } else Titles.localizeName(m.name)
@@ -3349,22 +3513,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (at > 1_000L) markProviderGood(info.source)
         val done = at > dur * 0.95
         val u = user ?: return
-        val existing = u.history[key]
+        val infoMeta = Titles.localizeMeta(Meta(id = info.id, type = info.type, name = info.name, genres = info.genres))
+        val infoKey = metaStateKey(infoMeta)
+        fun sameTitleAsInfo(e: WatchEntry): Boolean {
+            if (e.id == info.id) return true
+            val m = e.toMeta()
+            return metaStateKey(m) == infoKey || sameTitle(m, infoMeta)
+        }
+        fun sameEpisodeAsInfo(e: WatchEntry): Boolean =
+            sameTitleAsInfo(e) && (info.season <= 0 || (e.season == info.season && e.episode == info.episode))
+        val existing = u.history[key] ?: u.history.values.firstOrNull { sameEpisodeAsInfo(it) }
         if (at < 15_000L && !done) {
             // Voltou para o começo (ou saiu antes de andar): o progresso antigo
             // precisa sumir, senão o título continuaria "no meio" e retomaria lá.
             if (existing == null || existing.done || existing.pos == 0L) return
             update { x ->
-                val cur = x.history[key]
-                if (cur == null || cur.done || cur.pos == 0L) x
-                else x.copy(history = x.history + (key to cur.copy(pos = 0L, dur = dur, t = System.currentTimeMillis(), done = false)))
+                val now = System.currentTimeMillis()
+                val changed = LinkedHashMap<String, WatchEntry>()
+                x.history.forEach { (k, cur) ->
+                    if ((k == key || sameEpisodeAsInfo(cur)) && !cur.done && cur.pos > 0L) {
+                        changed[k] = cur.copy(pos = 0L, dur = dur, t = now, done = false)
+                    }
+                }
+                if (changed.isEmpty()) x else x.copy(history = x.history + changed)
             }
             return
         }
         // Só guarda a fonte depois que o vídeo realmente andou: assim a próxima
         // abertura é instantânea sem arriscar fixar um link que não funciona.
         if (at > 20_000L) rememberSource(key, info.source)
-        val before = u.history.values.filter { it.id == info.id }
+        val before = u.history.values.filter { sameTitleAsInfo(it) }
         val firstSeen = before.isEmpty()
         val wasDone = before.any { it.done }
         update { x ->

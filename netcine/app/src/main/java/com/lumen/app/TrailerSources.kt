@@ -305,10 +305,16 @@ object TrailerSources {
     // abrir os detalhes sem esperar a busca (o stream ainda é resolvido na hora).
     private const val LIST_TTL = 7 * 24 * 3600_000L
 
+    // v3: escolhas antigas (trailers sem dublagem ou clipes de fã) são descartadas
+    // sozinhas depois da atualização, sem precisar limpar dados do aparelho.
+    private const val LIST_PREFIX = "l3:"
+    private fun listKey(key: String) = "list:$LIST_PREFIX$key"
+    private fun listAtKey(key: String) = "listAt:$LIST_PREFIX$key"
+
     fun cachedList(key: String): List<TrailerClip>? {
         val p = prefs ?: return null
-        val raw = p.getString("list:$key", null) ?: return null
-        if (System.currentTimeMillis() - p.getLong("listAt:$key", 0L) > LIST_TTL) return null
+        val raw = p.getString(listKey(key), null) ?: return null
+        if (System.currentTimeMillis() - p.getLong(listAtKey(key), 0L) > LIST_TTL) return null
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return null
         val out = ArrayList<TrailerClip>(arr.length())
         for (i in 0 until arr.length()) {
@@ -319,6 +325,7 @@ object TrailerSources {
                 id = id,
                 title = o.optString("title"),
                 sourceTitle = o.optString("sourceTitle").takeIf { it.isNotBlank() && it != "null" },
+                description = o.optString("description").takeIf { it.isNotBlank() && it != "null" },
                 duration = o.optString("duration").takeIf { it.isNotBlank() && it != "null" },
                 durationSeconds = o.optInt("durationSeconds", 0),
                 season = if (o.has("season") && !o.isNull("season")) o.optInt("season") else null,
@@ -344,6 +351,7 @@ object TrailerSources {
                 put("id", c.id)
                 put("title", c.title)
                 put("sourceTitle", c.sourceTitle ?: JSONObject.NULL)
+                put("description", c.description ?: JSONObject.NULL)
                 put("duration", c.duration ?: JSONObject.NULL)
                 put("durationSeconds", c.durationSeconds)
                 put("season", c.season ?: JSONObject.NULL)
@@ -357,11 +365,11 @@ object TrailerSources {
                 put("spam", c.spam)
             })
         }
-        p.edit().putString("list:$key", arr.toString()).putLong("listAt:$key", System.currentTimeMillis()).apply()
+        p.edit().putString(listKey(key), arr.toString()).putLong(listAtKey(key), System.currentTimeMillis()).apply()
     }
 
     fun removeList(key: String) {
-        prefs?.edit()?.remove("list:$key")?.remove("listAt:$key")?.apply()
+        prefs?.edit()?.remove(listKey(key))?.remove(listAtKey(key))?.apply()
     }
 
     /** Já resolvido e ainda válido, para o player abrir sem esperar rede. */
@@ -460,7 +468,8 @@ object TrailerSources {
                     val owner = jstr(o, "owner.screenname")
                     val verified = o.optBoolean("owner.verified", false)
                     val views = o.optLong("views_total", 0L)
-                    val desc = SearchRank.norm(jstr(o, "description").orEmpty())
+                    val descRaw = jstr(o, "description")
+                    val desc = SearchRank.norm(descRaw.orEmpty())
                     val creator = !verified && listOf(
                         "youtube", "youtu be", "se inscreva", "inscreva se", "sininho",
                         "curta e compartilhe", "like e compartilhe", "no canal", "do canal",
@@ -470,6 +479,7 @@ object TrailerSources {
                         id = "dm:$vid",
                         title = title,
                         sourceTitle = title,
+                        description = descRaw,
                         duration = fmtDuration(duration),
                         durationSeconds = duration,
                         poster = poster,

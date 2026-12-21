@@ -51,6 +51,46 @@ data class UserData(
     /** Dados básicos dos títulos avaliados, para recomendar mesmo sem histórico. */
     val ratedTitles: List<SavedTitle> = emptyList(),
 ) {
+    /**
+     * Junta títulos repetidos que ficaram salvos com ids diferentes (add-ons,
+     * nomes em inglês/português) e migra as notas antigas para a chave canônica.
+     * Roda ao carregar o perfil, sem depender da tela que abrir primeiro.
+     */
+    fun canonicalized(): UserData {
+        fun normSaved(src: List<SavedTitle>): List<SavedTitle> =
+            dedupeMetas(src.filter { !ContentFilter.isGame(it.id, it.name) }.map { it.toMeta() })
+                .map { SavedTitle(it.id, it.type, it.name, it.poster, it.background, it.genres) }
+
+        val byOld = HashMap<String, Meta>()
+        (list + trailers + ratedTitles).forEach { byOld[it.id] = it.toMeta() }
+        history.values.forEach { byOld[it.id] = it.toMeta() }
+        list.forEach { byOld[it.id] = it.toMeta() }
+        trailers.forEach { byOld[it.id] = it.toMeta() }
+        ratedTitles.forEach { byOld[it.id] = it.toMeta() }
+
+        val nextList = normSaved(list)
+        val nextTrailers = normSaved(trailers)
+        val nextRated = normSaved(ratedTitles)
+        val nextRatings = LinkedHashMap<String, Int>()
+        ratings.forEach { (rawKey, value) ->
+            if (value == 0) return@forEach
+            val key = byOld[rawKey]?.let { metaStateKey(it) } ?: normalizeStateKey(rawKey)
+            nextRatings[key] = value
+        }
+        // Mantém no máximo uma avaliação por obra, mesmo se duas chaves antigas convergirem.
+        val nextHist = LinkedHashMap<String, WatchEntry>()
+        history.forEach { (k, e) ->
+            if (!ContentFilter.isGame(e.id, e.name)) nextHist[k] = e
+        }
+        return copy(
+            list = nextList,
+            trailers = nextTrailers,
+            ratedTitles = nextRated,
+            ratings = nextRatings,
+            history = nextHist,
+        )
+    }
+
     fun toJson(): JSONObject {
         val o = JSONObject()
         o.put("name", name)
@@ -176,7 +216,7 @@ data class UserData(
                 searches = o.optJSONArray("searches")?.strList() ?: emptyList(),
                 ad = o.optBoolean("ad", false),
                 ratings = o.optJSONObject("ratings")?.let { r -> r.keys().asSequence().associateWith { k -> r.optInt(k, 0) }.filterValues { it != 0 } } ?: emptyMap(),
-            )
+            ).canonicalized()
         }
     }
 }

@@ -949,18 +949,19 @@ fun PlayerOverlay(
         touch++
     })
     val bumpTouch = rememberUpdatedState<() -> Unit>({ touch++ })
-    fun Modifier.playerTapLayer(): Modifier = this.fillMaxSize().pointerInput(Unit) {
-        detectTapGestures(
-            onTap = { tapOn.value() },
-            onDoubleTap = { off -> tapDouble.value(off, size.width) },
-        )
-    }
-
     Box(
         Modifier.fillMaxSize().background(Color.Black)
             .focusRequester(rootFocus)
             .onFocusChanged { rootFocused = it.isFocused }
             .focusable()
+            // Toque de fundo na raiz: os botões e a barra consomem o próprio toque,
+            // então pausar/continuar não é mais engolido pelo "mostrar controles".
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { tapOn.value() },
+                    onDoubleTap = { off -> tapDouble.value(off, size.width) },
+                )
+            }
             .onKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
                 val rep = ev.nativeKeyEvent.repeatCount
@@ -1008,9 +1009,6 @@ fun PlayerOverlay(
                 v.subtitleView?.let { styleSubs(it, ProfilePrefs.subSize(profile), ProfilePrefs.subStyle(profile)) }
             },
         )
-
-        // Toques: um toque mostra ou esconde, dois toques pulam 10 s.
-        Box(Modifier.playerTapLayer())
 
         if (buffering && error == null) {
             androidx.compose.material3.CircularProgressIndicator(color = Gold, modifier = Modifier.align(Alignment.Center).size(44.dp))

@@ -68,6 +68,7 @@ import com.lumen.app.Artwork
 import com.lumen.app.BuildConfig
 import com.lumen.app.dedupeMetas
 import com.lumen.app.metaKey
+import com.lumen.app.metaStateKey
 import com.lumen.app.toMeta
 import kotlinx.coroutines.delay
 
@@ -177,12 +178,12 @@ private fun ListPage(vm: AppViewModel) {
     var sort by remember { mutableStateOf(0) }
     var sortMenu by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf(false) }
-    val started = vm.historyList().map { it.id }.toSet()
+    val started = remember(vm.user?.history) { vm.historyList().map { metaStateKey(it.toMeta()) }.toSet() }
     val sortNames = listOf("Sugeridos", "A a Z", "Adicionados primeiro")
     var shown = saved.reversed()
     shown = when (filter) {
-        "new" -> shown.filter { it.id !in started }
-        "started" -> shown.filter { it.id in started }
+        "new" -> shown.filter { metaStateKey(it) !in started }
+        "started" -> shown.filter { metaStateKey(it) in started }
         "series" -> shown.filter { it.type == "series" }
         "movie" -> shown.filter { it.type == "movie" }
         else -> shown
@@ -320,7 +321,7 @@ private fun HistoryPage(vm: AppViewModel) {
         return
     }
     LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 130.dp)) {
-        items(hist.distinctBy { it.id }, key = { it.id }) { e ->
+        items(hist, key = { it.key }) { e ->
             val frac = if (e.dur > 0) e.pos.toFloat() / e.dur else 0f
             Row(
                 Modifier.fillMaxWidth().clickable { vm.openDetail(e.toMeta()) }.padding(vertical = 8.dp),
@@ -339,7 +340,7 @@ private fun HistoryPage(vm: AppViewModel) {
                         (if (e.done) "Assistido" else "${(frac * 100).toInt()}% assistido")
                     Text(sub, color = Muted, fontSize = 12.5.sp)
                 }
-                Box(Modifier.clickable { vm.removeFromHistory(e.id) }.padding(8.dp)) { LIcon("close", Muted, 18.dp) }
+                Box(Modifier.clickable { vm.removeFromHistory(e.toMeta()) }.padding(8.dp)) { LIcon("close", Muted, 18.dp) }
             }
         }
     }

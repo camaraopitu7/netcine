@@ -127,15 +127,18 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
         else -> d.tab
     }
     var rowTop by remember { mutableStateOf(0f) }
-    val inList = vm.inList(m.id)
+    val inList = vm.inList(m)
     var seasonOpen by remember { mutableStateOf(false) }
     var rateOpen by remember { mutableStateOf(false) }
-    val rating = vm.ratingOf(m.id)
+    val rating = vm.ratingOf(m)
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val sound = TrailerSound.enabled
-    var trailerPaused by remember(m.id) { mutableStateOf(false) }
-    var trailerControls by remember(m.id) { mutableStateOf(false) }
+    // Ao abrir os detalhes o trailer fica parado na capa, com o botão de play.
+    // O player só é montado depois que a pessoa aperta o play.
+    var trailerPaused by remember(m.id) { mutableStateOf(true) }
+    var trailerStarted by remember(m.id) { mutableStateOf(false) }
+    var trailerControls by remember(m.id) { mutableStateOf(true) }
     var trailerTouch by remember(m.id) { mutableStateOf(0) }
     val trailerCtl = remember(m.id) { TrailerController() }
     var picked by remember(m.id) { mutableStateOf<String?>(null) }
@@ -152,33 +155,43 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
     val trailers = vm.trailersFor(m)
     val activeClip = trailers.firstOrNull { it.id == picked } ?: vm.trailerClip(m) ?: trailers.firstOrNull()
     LaunchedEffect(activeClip?.id) {
-        trailerPaused = false
-        trailerControls = false
+        trailerPaused = true
+        trailerStarted = false
+        trailerControls = true
         trailerCtl.reset()
     }
     val trailerOn = activeClip != null && vm.playing == null && ProfilePrefs.autoPreview(vm.user?.name)
-    LaunchedEffect(trailerOn, m.id) { if (trailerOn) vm.trailerSeen(m) }
-    // O trailer toca sozinho no topo; ao rolar para baixo ele fica fora da tela
-    // e pausa sozinho, e volta a tocar ao retornar ao topo — sem recarregar.
+    LaunchedEffect(trailerOn) {
+        if (!trailerOn) {
+            trailerPaused = true
+            trailerStarted = false
+            trailerControls = true
+            trailerCtl.reset()
+        }
+    }
     var headerPx by remember { mutableStateOf(1) }
     // derivedStateOf: só recompõe quando o trailer realmente entra ou sai da tela,
     // e não a cada pixel rolado (era isso que deixava a rolagem dos detalhes pesada).
     val trailerVisible by remember {
         derivedStateOf {
             listState.firstVisibleItemIndex == 0 &&
-                listState.firstVisibleItemScrollOffset < (headerPx * 0.7f).toInt()
+                (headerPx <= 16 || listState.firstVisibleItemScrollOffset < (headerPx * 0.7f).toInt())
         }
     }
     val trailerPlaying = trailerOn && trailerVisible
+    // Marca "trailer visto" só quando o player foi iniciado pela pessoa e está tocando.
+    LaunchedEffect(trailerOn, trailerStarted, trailerPaused, trailerPlaying, m.id) {
+        if (trailerOn && trailerStarted && !trailerPaused && trailerPlaying) vm.trailerSeen(m)
+    }
     // Os controles do trailer somem sozinhos depois de alguns segundos tocando;
-    // pausado, eles ficam na tela até a pessoa continuar ou fechar.
-    LaunchedEffect(trailerControls, trailerPaused, trailerPlaying, trailerTouch, trailerVisible) {
-        if (trailerControls && !trailerPaused && trailerPlaying) {
+    // parado (inclusive na capa antes de começar), eles ficam na tela até a pessoa continuar.
+    LaunchedEffect(trailerControls, trailerPaused, trailerPlaying, trailerTouch, trailerVisible, trailerStarted) {
+        if (trailerStarted && trailerControls && !trailerPaused && trailerPlaying) {
             delay(4000)
             trailerControls = false
         }
     }
-    LaunchedEffect(trailerVisible) { if (!trailerVisible) trailerControls = false }
+    LaunchedEffect(trailerVisible) { if (!trailerVisible && trailerStarted) trailerControls = false }
     val eps = remember(m, season) { vm.sortedVideos(m).filter { it.season == season && season > 0 } }
     val seasonYear = eps.mapNotNull { it.released?.take(4)?.toIntOrNull() }.minOrNull()?.toString()
         ?: m.releaseInfo?.take(4)
@@ -222,28 +235,37 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                             val videoMod = if (BuildConfig.TV) Modifier.align(Alignment.Center).height(430.dp).aspectRatio(16f / 9f)
                             else Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f / 9f)
                             Box(videoMod) {
-                                TrailerPlayer(
-                                    clip = activeClip, sound = sound,
-                                    modifier = Modifier.fillMaxSize(),
-                                    playing = trailerPlaying && !trailerPaused,
-                                    controller = trailerCtl,
-                                    onFailed = { vm.trailerFailed(m, activeClip) },
-                                )
-                                Box(
-                                    Modifier.fillMaxSize().background(
-                                        Brush.verticalGradient(0.72f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.55f)),
-                                    ),
-                                )
+                                // Antes de apertar o play, a capa do título fica à mostra (nenhum
+                                // player montado, então não existe retângulo preto nem autoplay).
+                                if (trailerStarted) {
+                                    TrailerPlayer(
+                                        clip = activeClip, sound = sound,
+                                        modifier = Modifier.fillMaxSize(),
+                                        playing = trailerPlaying && !trailerPaused,
+                                        controller = trailerCtl,
+                                        onFailed = { vm.trailerFailed(m, activeClip) },
+                                    )
+                                    Box(
+                                        Modifier.fillMaxSize().background(
+                                            Brush.verticalGradient(0.72f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.55f)),
+                                        ),
+                                    )
+                                }
                                 TrailerOverlay(
                                     controller = trailerCtl,
                                     paused = trailerPaused,
-                                    controlsShown = trailerControls,
+                                    controlsShown = trailerControls || !trailerStarted,
                                     soundOn = sound,
                                     onTap = {
-                                        if (trailerControls) trailerControls = false else touchTrailer()
+                                        if (trailerControls && trailerStarted) trailerControls = false else touchTrailer()
                                     },
                                     onTogglePause = {
-                                        trailerPaused = !trailerPaused
+                                        if (!trailerStarted) {
+                                            trailerStarted = true
+                                            trailerPaused = false
+                                        } else {
+                                            trailerPaused = !trailerPaused
+                                        }
                                         touchTrailer()
                                     },
                                     onToggleSound = {
@@ -731,7 +753,7 @@ private fun SeasonOverlay(
 
 @Composable
 private fun EpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
-    val e = vm.entryFor(v.id)
+    val e = vm.entryFor(v, m)
     val frac = when {
         e == null -> 0f
         e.done -> 1f

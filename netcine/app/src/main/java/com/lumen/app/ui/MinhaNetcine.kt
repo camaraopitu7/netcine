@@ -51,6 +51,8 @@ import com.lumen.app.Recs
 import com.lumen.app.WatchEntry
 import com.lumen.app.dedupeMetas
 import com.lumen.app.metaKey
+import com.lumen.app.metaStateKey
+import com.lumen.app.normalizeStateKey
 import com.lumen.app.toMeta
 
 private val Hairline = Color(0xFF8E8E93)
@@ -83,11 +85,18 @@ fun MinhaNetcineHome(vm: AppViewModel) {
 
     // Títulos que o usuário curtiu ou amou (avaliação 1 ou 2), com capa de onde der para achar.
     val known = HashMap<String, Meta>()
-    pool.forEach { known[it.id] = it }
-    u.ratedTitles.forEach { known[it.id] = it.toMeta() }
-    u.list.forEach { known[it.id] = it.toMeta() }
-    history.forEach { known[it.id] = it.toMeta() }
-    val liked = dedupeMetas(u.ratings.filterValues { it > 0 }.keys.mapNotNull { known[it] })
+    fun putKnown(m: Meta) {
+        known.putIfAbsent(metaStateKey(m), m)
+        known.putIfAbsent(normalizeStateKey(m.id), m)
+    }
+    pool.forEach { putKnown(it) }
+    u.ratedTitles.forEach { putKnown(it.toMeta()) }
+    u.list.forEach { putKnown(it.toMeta()) }
+    history.forEach { putKnown(it.toMeta()) }
+    val liked = dedupeMetas(
+        u.ratings.filterValues { it > 0 }.keys
+            .mapNotNull { known[normalizeStateKey(it)] ?: known[it] },
+    )
     val saved = remember(u.list) { dedupeMetas(u.list.map { it.toMeta() }) }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -332,7 +341,7 @@ private fun ContinueTile(vm: AppViewModel, e: WatchEntry, w: Dp) {
             Box(Modifier.weight(1f).fillMaxHeight().clickable { menu = true }, contentAlignment = Alignment.Center) {
                 LIcon("kebab", Color.White, 24.dp, stroke = 1.6f)
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("Remover de Continuar assistindo") }, onClick = { menu = false; vm.removeFromHistory(e.id) })
+                    DropdownMenuItem(text = { Text("Remover de Continuar assistindo") }, onClick = { menu = false; vm.removeFromHistory(e.toMeta()) })
                 }
             }
         }
@@ -355,7 +364,7 @@ private fun RecentTile(vm: AppViewModel, e: WatchEntry, w: Dp) {
                 Box(Modifier.clickable { menu = true }.padding(8.dp)) {
                     LIcon("kebab", Color.White, 24.dp, stroke = 1.8f)
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = { menu = false; vm.removeFromHistory(e.id) })
+                        DropdownMenuItem(text = { Text("Remover do histórico") }, onClick = { menu = false; vm.removeFromHistory(e.toMeta()) })
                     }
                 }
             }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -59,6 +61,7 @@ fun TrailerOverlay(
     onToggleSound: () -> Unit,
     onSeek: (Long) -> Unit,
     onInteract: () -> Unit,
+    onPlayFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tap by rememberUpdatedState(onTap)
@@ -69,34 +72,27 @@ fun TrailerOverlay(
 
     LaunchedEffect(controlsShown) { if (!controlsShown) scrubMs = null }
 
-    Box(modifier.fillMaxSize()) {
-        // Toque em qualquer área livre do trailer mostra (ou esconde) os controles.
-        Box(
-            Modifier.fillMaxSize().pointerInput(Unit) {
-                detectTapGestures { tap() }
-            },
-        )
-
+    // O toque de fundo fica na raiz (pai dos botões): os controles consomem o
+    // próprio toque, então tocar em pausar/continuar nunca esconde os controles.
+    Box(
+        modifier.fillMaxSize().pointerInput(Unit) {
+            detectTapGestures { tap() }
+        },
+    ) {
         AnimatedVisibility(
             visible = controlsShown,
             enter = fadeIn(tween(160)),
             exit = fadeOut(tween(180)),
             modifier = Modifier.fillMaxSize(),
         ) {
-            Box(Modifier.fillMaxSize()) {
-                // Escurecida leve só sobre o trailer para os controles se destacarem.
-                // Tocar nessa área livre esconde os controles; tocar de novo mostra.
-                Box(
-                    Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.34f))
-                        .pointerInput(Unit) { detectTapGestures { tap() } },
-                )
-
+            // Escurecida leve só sobre o trailer para os controles se destacarem.
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.34f))) {
                 Box(
                     Modifier.align(Alignment.Center)
                         .size(if (BuildConfig.TV) 96.dp else 76.dp)
                         .clip(CircleShape)
                         .tvFocusRing(CircleShape)
-                        .tapAction(onTogglePause),
+                        .playAction(onTogglePause, onPlayFocusChanged),
                     contentAlignment = Alignment.Center,
                 ) {
                     LIcon(if (paused) "play" else "pause", Color.White, if (BuildConfig.TV) 60.dp else 42.dp)
@@ -160,9 +156,27 @@ fun TrailerOverlay(
 private fun Modifier.tapAction(onClick: () -> Unit): Modifier {
     val cur by rememberUpdatedState(onClick)
     return if (BuildConfig.TV) {
-        // Na TV os controles do trailer respondem ao toque/toque aéreo sem entrar na
-        // navegação do controle remoto (que continua no botão "Assistir" e nos demais).
+        // Na TV o botão de som responde ao toque/toque aéreo sem entrar na
+        // navegação do controle remoto (o play é o único foco do trailer).
         this.pointerInput(Unit) { detectTapGestures { cur() } }
+    } else {
+        this.clickable { cur() }
+    }
+}
+
+@Composable
+private fun Modifier.playAction(onClick: () -> Unit, onFocus: (Boolean) -> Unit): Modifier {
+    val cur by rememberUpdatedState(onClick)
+    val focus by rememberUpdatedState(onFocus)
+    return if (BuildConfig.TV) {
+        // Na TV o play também é acionado pelo OK do controle remoto. A indicação
+        // padrão fica desligada para não duplicar a borda desenhada por tvFocusRing.
+        this
+            .onFocusChanged { focus(it.isFocused) }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { cur() }
     } else {
         this.clickable { cur() }
     }

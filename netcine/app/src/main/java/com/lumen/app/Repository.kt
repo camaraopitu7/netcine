@@ -410,7 +410,7 @@ class Repository(private val context: Context) {
                 val got = runCatching { searchCatalog(ref, query) }.getOrDefault(emptyList())
                 if (got.isNotEmpty()) lock.withLock {
                     acc += got
-                    send(acc.distinctBy { it.id })
+                    send(dedupeMetas(acc))
                 }
             }
         }.joinAll()
@@ -421,7 +421,9 @@ class Repository(private val context: Context) {
         val lists = refs
             .map { ref -> async { runCatching { fetchCatalog(ref, query) }.getOrDefault(emptyList()) } }
             .awaitAll()
-        dedupe(lists.flatten())
+        // Canônico: o mesmo filme/série com ids ou nomes diferentes entre add-ons
+        // aparece uma vez só, já com o nome em pt-BR e os melhores metadados.
+        dedupeMetas(lists.flatten())
     }
 
     /** Remove repetidos (mesmo id vindo de add-ons diferentes) usando o núcleo em Rust. */
@@ -499,13 +501,15 @@ class Repository(private val context: Context) {
                 keys.any { k -> m == k || m.startsWith(k) || k.startsWith(m) }
             }
             // Mesmo nome localizado em outra fonte, mas ano diferente: é outra obra
-            // (ex.: Avatar animação 2005 x Avatar live action 2024).
+            // (ex.: Avatar animação 2005 x Avatar live action 2024). Tolera ±1 ano,
+            // como na identidade canônica, para não perder a mesma obra entre fontes.
             .filter {
-                val y = titleYear(it)
-                baseYear == null || y == null || y == baseYear
+                val y = titleYear(it)?.toIntOrNull()
+                val by = baseYear?.toIntOrNull()
+                by == null || y == null || kotlin.math.abs(y - by) <= 1
             }
             .sortedByDescending { SearchRank.score(it, clean) }
-            .distinctBy { it.id }
+            .distinctBy { metaStateKey(it) }
             .take(2)
         var best: Meta? = null
         for (c in cands) {

@@ -9,6 +9,18 @@ import java.text.Normalizer
 internal fun titleYear(m: Meta): String? =
     Regex("(19|20)\\d{2}").find(m.releaseInfo.orEmpty())?.value
 
+/** Id do IMDb embutido no id do título (tt1234567 ou tt1234567:2:5), em minúsculas. */
+internal fun metaImdbId(m: Meta): String? = Artwork.imdbId(m.id)?.lowercase()
+
+private fun metaTypeKey(m: Meta): String {
+    val t = m.type.trim().lowercase()
+    return when (t) {
+        "series", "tv", "show", "tvshow", "tv show", "serie" -> "series"
+        "movie", "film", "filme" -> "movie"
+        else -> t.ifEmpty { "movie" }
+    }
+}
+
 /** Nome localizado do título, normalizado: base para reconhecer a mesma obra entre add-ons. */
 internal fun canonicalTitleName(m: Meta): String =
     SearchRank.norm(Titles.localizeName(m.name, m.id, m.releaseInfo, m.genres))
@@ -16,19 +28,84 @@ internal fun canonicalTitleName(m: Meta): String =
 /** Identidade base: título localizado normalizado + tipo (filme/série). */
 internal fun metaBaseKey(m: Meta): String {
     val n = canonicalTitleName(m)
-    val type = m.type.trim().lowercase()
+    val type = metaTypeKey(m)
     return if (n.isEmpty()) "id:${m.id}|$type" else "$n|$type"
 }
 
-/** Chave única para listas já sem duplicatas: identidade base + ano. */
-internal fun metaKey(m: Meta): String = metaBaseKey(m) + "|" + (titleYear(m) ?: "0")
+/**
+ * Chave estável do estado do usuário (Minha lista, notas, trailers vistos).
+ * O IMDb vem primeiro: o mesmo filme com nome em inglês, em português ou com
+ * id de add-on diferente cai sempre na mesma chave. Sem IMDb, usa título + tipo + ano.
+ */
+internal fun metaStateKey(m: Meta): String {
+    val imdb = metaImdbId(m)
+    if (imdb != null) return "imdb:$imdb"
+    return "ttl:${metaBaseKey(m)}|${titleYear(m) ?: "0"}"
+}
 
-/** Mesmo título e tipo, e anos compatíveis (um ano ausente não separa a mesma obra). */
+/** Normaliza chaves antigas guardadas só com o id cru (ex.: "tt1234567"). */
+internal fun normalizeStateKey(key: String): String {
+    val imdb = Artwork.imdbId(key)
+    return if (imdb != null) "imdb:${imdb.lowercase()}" else key
+}
+
+/** Chave única para listas já sem duplicatas. */
+internal fun metaKey(m: Meta): String = metaStateKey(m)
+
+private fun nameVariants(m: Meta): Set<String> {
+    val out = LinkedHashSet<String>()
+    fun add(raw: String) {
+        val n = SearchRank.norm(Titles.localizeName(raw, m.id, m.releaseInfo, m.genres))
+        if (n.isEmpty()) return
+        out += n
+        val toks = n.split(' ').toMutableList()
+        if (toks.size > 1 && toks[0] in setOf("the", "a", "an", "o", "os", "as", "um", "uma")) {
+            out += toks.drop(1).joinToString(" ")
+        }
+    }
+    add(m.name)
+    Titles.titleSearchNames(m.name).forEach { add(it) }
+    return out
+}
+
+private val TITLE_NOISE = setOf(
+    "the", "a", "an", "o", "os", "as", "um", "uma", "of", "de", "do", "da", "dos", "das",
+    "filme", "movie", "film", "serie", "series", "show", "temporada", "season",
+)
+
+private fun namesCompatible(a: Meta, b: Meta): Boolean {
+    val va = nameVariants(a)
+    val vb = nameVariants(b)
+    if (va.isEmpty() || vb.isEmpty()) return false
+    if (va.any { it in vb }) return true
+    // Tolera só um qualificador genérico no fim ("... Filme", "... Série"), nunca
+    // número de parte/sequência: "Duna" e "Duna: Parte 2" continuam obras diferentes.
+    for (x in va) for (y in vb) {
+        val (short, long) = if (x.length <= y.length) x to y else y to x
+        if (!long.startsWith("$short ")) continue
+        val extra = long.substring(short.length + 1).split(' ').filter { it.isNotEmpty() }
+        if (extra.isNotEmpty() && extra.all { it in TITLE_NOISE }) return true
+    }
+    return false
+}
+
+/** Mesmo título: mesmo IMDb ou, sem IMDb divergente, nomes compatíveis e anos próximos. */
 internal fun sameTitle(a: Meta, b: Meta): Boolean {
-    if (metaBaseKey(a) != metaBaseKey(b)) return false
+    val ia = metaImdbId(a)
+    val ib = metaImdbId(b)
+    if (ia != null && ib != null && ia != ib) return false
+    if (ia != null && ib != null) return true
+    if (metaBaseKey(a) == metaBaseKey(b)) {
+        val ya = titleYear(a)
+        val yb = titleYear(b)
+        return ya == null || yb == null || kotlin.math.abs(ya.toInt() - yb.toInt()) <= 1
+    }
+    if (!namesCompatible(a, b)) return false
+    // Tipos diferentes (filme x série) só são a mesma obra quando compartilham IMDb.
+    if (metaTypeKey(a) != metaTypeKey(b)) return false
     val ya = titleYear(a)
     val yb = titleYear(b)
-    return ya == null || yb == null || ya == yb
+    return ya == null || yb == null || kotlin.math.abs(ya.toInt() - yb.toInt()) <= 1
 }
 
 /**
@@ -51,24 +128,37 @@ internal fun metaQuality(m: Meta): Int {
         (if (!m.runtime.isNullOrBlank()) 2 else 0) +
         minOf(5, m.cast.size) +
         (if (!m.director.isNullOrBlank()) 2 else 0) +
-        (if (!m.ageRating.isNullOrBlank()) 2 else 0)
+        (if (!m.ageRating.isNullOrBlank()) 2 else 0) +
+        (if (metaImdbId(m) != null) 6 else 0)
 }
 
 /** Junta dois registros do mesmo título: mantém a melhor base e todos os dados úteis. */
 internal fun combineMeta(a: Meta, b: Meta): Meta {
     val best = if (metaQuality(a) >= metaQuality(b)) a else b
     val other = if (best === a) b else a
+    // O resultado precisa manter o id do IMDb quando qualquer fonte o conhece:
+    // é ele que garante a mesma identidade em todas as telas e no estado salvo.
+    val bestImdb = metaImdbId(best)
+    val otherImdb = metaImdbId(other)
+    val id = when {
+        bestImdb != null -> best.id
+        otherImdb != null -> other.id
+        else -> best.id
+    }
+    val release = best.releaseInfo?.takeIf { it.isNotBlank() } ?: other.releaseInfo
+    val genres = (best.genres + other.genres).distinct()
     val rating = listOfNotNull(a.rating, b.rating).maxByOrNull { it.toDoubleOrNull() ?: -1.0 }
     return best.copy(
-        name = Titles.localizeName(best.name, best.id, best.releaseInfo, best.genres),
+        id = id,
+        name = Titles.localizeName(best.name, id, release, genres),
         poster = best.poster?.takeIf { it.isNotBlank() } ?: other.poster,
         background = best.background?.takeIf { it.isNotBlank() } ?: other.background,
         logo = best.logo?.takeIf { it.isNotBlank() } ?: other.logo,
         description = bestDescription(listOf(a.description, b.description)) ?: best.description ?: other.description,
-        releaseInfo = best.releaseInfo?.takeIf { it.isNotBlank() } ?: other.releaseInfo,
+        releaseInfo = release,
         rating = rating,
         runtime = best.runtime ?: other.runtime,
-        genres = (best.genres + other.genres).distinct(),
+        genres = genres,
         videos = mergeVideoLists(best.videos, other.videos),
         cast = (best.cast + other.cast).distinct(),
         director = best.director ?: other.director,
@@ -77,34 +167,79 @@ internal fun combineMeta(a: Meta, b: Meta): Meta {
     )
 }
 
+/** Índice de títulos únicos por IMDb e por nome+tipo, com busca por [sameTitle]. */
+private class MetaSlots {
+    val items = ArrayList<Meta>()
+    private val byImdb = HashMap<String, MutableList<Int>>()
+    private val byBase = HashMap<String, MutableList<Int>>()
+    private val byToken = HashMap<String, MutableList<Int>>()
+
+    private fun register(m: Meta, idx: Int) {
+        metaImdbId(m)?.let { imdb ->
+            val list = byImdb.getOrPut(imdb) { ArrayList(1) }
+            if (idx !in list) list += idx
+        }
+        val list = byBase.getOrPut(metaBaseKey(m)) { ArrayList(1) }
+        if (idx !in list) list += idx
+        // Indexa também pela primeira palavra de cada variante do nome: assim um
+        // título com "Filme"/"Série" no fim ou artigo diferente ainda é encontrado.
+        for (v in nameVariants(m)) {
+            val tok = v.substringBefore(' ')
+            if (tok.isEmpty()) continue
+            val bucket = byToken.getOrPut(tok) { ArrayList(1) }
+            if (idx !in bucket) bucket += idx
+        }
+    }
+
+    fun find(m: Meta): Int {
+        val cands = LinkedHashSet<Int>()
+        metaImdbId(m)?.let { byImdb[it] }?.let { cands += it }
+        byBase[metaBaseKey(m)]?.let { cands += it }
+        for (v in nameVariants(m)) {
+            val tok = v.substringBefore(' ')
+            if (tok.isNotEmpty()) byToken[tok]?.let { cands += it }
+        }
+        for (i in cands) {
+            if (i in items.indices && sameTitle(items[i], m)) return i
+        }
+        return -1
+    }
+
+    fun add(m: Meta): Int {
+        val idx = items.size
+        items += m
+        register(m, idx)
+        return idx
+    }
+
+    fun replace(idx: Int, merged: Meta) {
+        items[idx] = merged
+        register(merged, idx)
+    }
+}
+
 /**
  * Remove filmes/séries repetidos mesmo quando vêm de add-ons diferentes, com ids
  * diferentes ou nomes originais que viram o mesmo título em pt-BR. Mantém a ordem
  * da primeira aparição e junta os metadados da melhor opção disponível.
  */
 internal fun dedupeMetas(list: List<Meta>): List<Meta> {
-    if (list.isEmpty()) return list
+    if (list.size <= 1) return list.filter { !ContentFilter.isGame(it.id, it.name) }.map { Titles.localizeMeta(it) }
     val out = ArrayList<Meta>(list.size)
-    val slots = HashMap<String, MutableList<Int>>()
+    val slots = MetaSlots()
     for (raw in list) {
         if (ContentFilter.isGame(raw.id, raw.name)) continue
         val m = Titles.localizeMeta(raw)
-        val base = metaBaseKey(m)
-        val y = titleYear(m)
-        val candidates = slots.getOrPut(base) { ArrayList(1) }
-        var idx = -1
-        for (ci in candidates) {
-            val oy = titleYear(out[ci])
-            if (oy == null || y == null || oy == y) {
-                idx = ci
-                break
-            }
-        }
+        val idx = slots.find(m)
         if (idx >= 0) {
-            out[idx] = combineMeta(out[idx], m)
+            val merged = combineMeta(slots.items[idx], m)
+            slots.replace(idx, merged)
+            // Substitui no lugar da primeira aparição (out acompanha slots.items).
+            while (out.size <= idx) out += slots.items[out.size]
+            out[idx] = merged
         } else {
-            candidates += out.size
-            out += m
+            val ni = slots.add(m)
+            out += slots.items[ni]
         }
     }
     return out
@@ -124,28 +259,22 @@ internal fun dedupeHomeRows(rows: List<HomeRow>): List<HomeRow> {
     class RowAcc(val title: String, val items: ArrayList<Meta>)
 
     val out = rows.map { RowAcc(it.title, ArrayList()) }
-    val slots = HashMap<String, MutableList<Pair<Int, Int>>>()
+    val slots = MetaSlots()
+    val locs = ArrayList<Pair<Int, Int>>()
     for ((ri, row) in rows.withIndex()) {
         for (raw in row.items) {
             if (ContentFilter.isGame(raw.id, raw.name)) continue
             val m = Titles.localizeMeta(raw)
-            val base = metaBaseKey(m)
-            val y = titleYear(m)
-            val locs = slots.getOrPut(base) { ArrayList(1) }
-            var found: Pair<Int, Int>? = null
-            for (loc in locs) {
-                val oy = titleYear(out[loc.first].items[loc.second])
-                if (oy == null || y == null || oy == y) {
-                    found = loc
-                    break
-                }
-            }
-            if (found != null) {
-                val old = out[found.first].items[found.second]
-                out[found.first].items[found.second] = combineMeta(old, m)
+            val idx = slots.find(m)
+            if (idx >= 0) {
+                val (ori, oii) = locs[idx]
+                val merged = combineMeta(out[ori].items[oii], m)
+                out[ori].items[oii] = merged
+                slots.replace(idx, merged)
             } else {
                 out[ri].items += m
                 locs += ri to (out[ri].items.size - 1)
+                slots.add(m)
             }
         }
     }

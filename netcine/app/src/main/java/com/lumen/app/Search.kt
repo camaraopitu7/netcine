@@ -130,7 +130,7 @@ object SearchRank {
             if (aff.isNotEmpty() && m.genres.isNotEmpty()) {
                 tie += (m.genres.sumOf { aff[it] ?: 0.0 } / sqrt(m.genres.size.toDouble())).coerceIn(-1.0, 1.0) * 2.0
             }
-            if (u != null && u.ratings[m.id] == -1) tie -= 1.5
+            if (u != null && u.ratingFor(m) == -1) tie -= 1.5
             tie -= i * 0.0005
             Scored(m, mt.tier, mt.relevance, tie)
         }

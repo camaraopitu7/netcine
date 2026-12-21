@@ -53,6 +53,7 @@ import com.lumen.app.BuildConfig
 import com.lumen.app.DlItem
 import com.lumen.app.Meta
 import com.lumen.app.dedupeMetas
+import com.lumen.app.metaStateKey
 import com.lumen.app.toMeta
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -93,13 +94,13 @@ fun dlLookOf(items: List<DlLook>): DlLook {
     return DlLook()
 }
 
-/** Todos os downloads de um mesmo título (episódios ou o filme). */
+/** Todos os downloads de um mesmo título (episódios ou o filme), pela identidade canônica. */
 internal data class DlGroup(val id: String, val name: String, val rep: DlItem, val items: List<DlItem>)
 
 internal fun groupDownloads(list: List<DlItem>): List<DlGroup> =
-    list.groupBy { it.id }.map { (id, v) ->
+    list.groupBy { metaStateKey(it.toMeta()) }.map { (key, v) ->
         val rep = v.maxByOrNull { it.updatedAt }!!
-        DlGroup(id, rep.name, rep, v.sortedWith(compareBy({ it.season }, { it.episode })))
+        DlGroup(key, rep.name, rep, v.sortedWith(compareBy({ it.season }, { it.episode })))
     }.sortedByDescending { it.rep.updatedAt }
 
 internal fun countLabel(items: List<DlItem>): String {
@@ -331,7 +332,8 @@ private fun GroupRow(vm: AppViewModel, g: DlGroup, editing: Boolean) {
 /** Episódios (ou o filme) baixados de um título. */
 @Composable
 private fun TitleDownloads(vm: AppViewModel, id: String, onBack: () -> Unit) {
-    val items = vm.downloadItems().filter { it.id == id }.sortedWith(compareBy({ it.season }, { it.episode }))
+    val items = vm.downloadItems().filter { it.id == id || metaStateKey(it.toMeta()) == id }
+        .sortedWith(compareBy({ it.season }, { it.episode }))
     LaunchedEffect(items.isEmpty()) { if (items.isEmpty()) onBack() }
     val title = items.firstOrNull()?.let { vm.title(it.name) } ?: ""
     Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()) {

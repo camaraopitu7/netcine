@@ -98,6 +98,8 @@ data class TrailerClip(
     val title: String,
     /** Título original do vídeo na fonte, quando conhecido. */
     val sourceTitle: String? = null,
+    /** Descrição do vídeo na fonte (ajuda a confirmar dublagem/idioma quando o título omite). */
+    val description: String? = null,
     val duration: String? = null,
     /** Duração em segundos, usada para descartar vídeos longos que não são trailers. */
     val durationSeconds: Int = 0,
