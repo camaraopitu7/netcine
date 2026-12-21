@@ -66,6 +66,8 @@ import androidx.compose.ui.unit.sp
 import com.lumen.app.AppViewModel
 import com.lumen.app.Artwork
 import com.lumen.app.BuildConfig
+import com.lumen.app.dedupeMetas
+import com.lumen.app.metaKey
 import com.lumen.app.toMeta
 import kotlinx.coroutines.delay
 
@@ -166,7 +168,9 @@ internal fun MenuRow(icon: String, label: String, count: String, onClick: () -> 
 
 @Composable
 private fun ListPage(vm: AppViewModel) {
-    val saved = vm.user?.list ?: emptyList()
+    val saved = remember(vm.user?.list) {
+        dedupeMetas((vm.user?.list ?: emptyList()).map { it.toMeta() })
+    }
     var loaded by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { delay(520); loaded = true }
     var filter by remember { mutableStateOf<String?>(null) }
@@ -292,14 +296,13 @@ private fun ListPage(vm: AppViewModel) {
                 )
             } else {
                 LazyColumn(contentPadding = PaddingValues(start = 13.dp, end = 13.dp, bottom = 130.dp)) {
-                    items(shown.distinctBy { it.id }, key = { it.id }) { sv ->
-                        val m = sv.toMeta()
+                    items(shown, key = { metaKey(it) }) { m ->
                         // Mesma linha da busca: capa 16:9, nome em negrito e botão redondo.
                         TitleRow(
                             meta = m,
                             onOpen = { if (!edit) vm.openDetail(m) },
                             onPlay = { if (edit) vm.toggleList(m) else vm.openDetail(m) },
-                            title = vm.title(sv.name),
+                            title = vm.title(m.name),
                             icon = if (edit) "close" else "play",
                         )
                     }

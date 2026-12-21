@@ -79,56 +79,47 @@ import com.lumen.app.Artwork
 import com.lumen.app.BuildConfig
 import com.lumen.app.Meta
 import com.lumen.app.Recs
+import com.lumen.app.dedupeMetas
 import com.lumen.app.genrePt
+import com.lumen.app.metaBaseKey
+import com.lumen.app.metaKey
 import kotlinx.coroutines.delay
 
 private class SearchRow(val title: String, val items: List<Meta>)
 
-/** Normaliza para comparar títulos sem acento e sem diferença de maiúsculas. */
-private fun norm(t: String): String =
-    java.text.Normalizer.normalize(t.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
-
 /**
  * Monta as categorias dos resultados, como na Netflix: primeiro o que combina com o que foi digitado,
  * depois listas relacionadas (mesmos gêneros, parecidos, mais séries, mais filmes).
+ * A ordem de relevância vem pronta do SearchRank; aqui só separamos as fileiras e
+ * garantimos que nenhuma obra apareça de novo nas listas relacionadas.
  */
-private fun buildRows(query: String, results: List<Meta>, pool: List<Meta>): List<SearchRow> {
+private fun buildRows(results: List<Meta>, pool: List<Meta>): List<SearchRow> {
     if (results.isEmpty()) return emptyList()
-    val q = norm(query.trim())
-    val sorted = results.sortedWith(
-        compareBy<Meta> { m ->
-            val n = norm(m.name)
-            when {
-                n == q -> 0
-                n.startsWith(q) -> 1
-                n.contains(q) -> 2
-                else -> 3
-            }
-        },
-    )
-    val top = sorted.take(12)
+    val ranked = dedupeMetas(results)
+    if (ranked.isEmpty()) return emptyList()
+    val top = ranked.take(12)
     val rows = ArrayList<SearchRow>()
     rows += SearchRow("Principais sugestões", top)
-    val shown = top.map { it.id }.toMutableSet()
-    val all = (results + pool).distinctBy { it.id }
+    val shown = top.map { metaBaseKey(it) }.toMutableSet()
+    val all = dedupeMetas(ranked + pool)
     val best = top.first()
 
     // Mesmos gêneros do melhor resultado, separados em séries e filmes.
     best.genres.take(3).forEach { g ->
         listOf("series" to "Séries de", "movie" to "Filmes de").forEach { (type, label) ->
-            val list = all.filter { it.type == type && g in it.genres && it.id !in shown }.take(15)
+            val list = all.filter { it.type == type && g in it.genres && metaBaseKey(it) !in shown }.take(15)
             if (list.size >= 4) {
                 rows += SearchRow("$label ${genrePt(g).lowercase()}", list)
-                shown += list.take(6).map { it.id }
+                shown += list.take(6).map { metaBaseKey(it) }
             }
         }
     }
-    val like = Recs.similar(best, all.filter { it.id !in shown }, 15)
+    val like = Recs.similar(best, all.filter { metaBaseKey(it) !in shown }, 15)
     if (like.size >= 4) rows += SearchRow("Parecidos com ${com.lumen.app.Titles.localizeName(best.name)}", like)
 
-    val moreSeries = sorted.drop(12).filter { it.type == "series" }.take(20)
+    val moreSeries = ranked.drop(12).filter { it.type == "series" }.take(20)
     if (moreSeries.size >= 3) rows += SearchRow("Mais séries", moreSeries)
-    val moreMovies = sorted.drop(12).filter { it.type == "movie" }.take(20)
+    val moreMovies = ranked.drop(12).filter { it.type == "movie" }.take(20)
     if (moreMovies.size >= 3) rows += SearchRow("Mais filmes", moreMovies)
     return rows
 }
@@ -143,12 +134,12 @@ fun SearchScreen(vm: AppViewModel) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
     val pool = remember(vm.homeRows) {
-        vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) }.distinctBy { it.id }
+        dedupeMetas(vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) })
     }
     // Recomendações estáveis da sessão, adaptadas ao consumo/buscas recentes.
     // Lista ampliada (era 12): mais que o dobro para rolar sem parar cedo.
-    val suggestions = remember(vm.recs) { vm.recs.take(28) }
-    val rows = remember(vm.results, pool, vm.query) { buildRows(vm.query, vm.results, pool) }
+    val suggestions = remember(vm.recs) { dedupeMetas(vm.recs).take(28) }
+    val rows = remember(vm.results, pool, vm.query) { buildRows(vm.results, pool) }
 
     // Título "Buscar" e botão de transmitir ficam recolhidos enquanto o teclado está
     // aberto ou enquanto a pessoa rola o conteúdo para baixo. Reaparecem com uma
@@ -332,7 +323,7 @@ fun SearchScreen(vm: AppViewModel) {
                         )
                     }
                     if (suggestions.isEmpty()) item { Text("Carregando sugestões…", color = Muted, modifier = Modifier.padding(13.dp)) }
-                    items(suggestions.distinctBy { it.id }, key = { "g_" + it.id }) { m ->
+                    items(suggestions, key = { "g_" + metaKey(it) }) { m ->
                         Box(Modifier.padding(horizontal = 13.dp)) { TitleRow(m, { vm.openDetail(m) }, { vm.quickPlay(m) }, title = vm.title(m.name)) }
                     }
                 }
@@ -344,7 +335,9 @@ fun SearchScreen(vm: AppViewModel) {
                     if (vm.searched && !vm.searching && vm.results.isEmpty()) item {
                         Text("Nada encontrado para “${vm.query}”.", color = Muted, modifier = Modifier.padding(13.dp).padding(top = 12.dp))
                     }
-                    items(rows.distinctBy { it.title }, key = { "row_" + it.title }) { row -> CategoryRow(row, vm) }
+                    items(rows.distinctBy { it.title }, key = { "row_" + it.title }) { row ->
+                        CategoryRow(SearchRow(row.title, dedupeMetas(row.items)), vm)
+                    }
                 }
             }
         }
@@ -375,7 +368,7 @@ private fun CategoryRow(row: SearchRow, vm: AppViewModel) {
                 contentPadding = PaddingValues(horizontal = if (BuildConfig.TV) 48.dp else 13.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 16.dp else 6.dp),
             ) {
-                items(row.items.distinctBy { it.id }, key = { it.id }) { m ->
+                items(row.items, key = { metaKey(it) }) { m ->
                     val ch = Artwork.isChannel(m)
                     Box(
                         Modifier.width(card).aspectRatio(if (landscape) 16f / 9f else 2f / 3f)

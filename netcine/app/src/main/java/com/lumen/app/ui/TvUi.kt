@@ -71,7 +71,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import com.lumen.app.Synopsis
 import com.lumen.app.TrailerSound
 import com.lumen.app.Video
+import com.lumen.app.dedupeMetas
 import com.lumen.app.genrePt
+import com.lumen.app.metaKey
 import com.lumen.app.runtimeShort
 import com.lumen.app.toMeta
 import androidx.compose.ui.text.withStyle
@@ -352,13 +354,13 @@ private fun TvHomeBody(vm: AppViewModel, type: String?, active: Boolean) {
 
 @Composable
 private fun TvPosterRow(list: List<Meta>, vm: AppViewModel, memory: TvFocusMemory? = null, rowKey: String = "") {
-    val distinct = remember(list) { list.distinctBy { it.id } }
+    val distinct = remember(list) { dedupeMetas(list) }
     val channels = remember(distinct) { distinct.count { Artwork.isChannel(it) } > distinct.size / 2 }
     LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        items(distinct, key = { it.id }, contentType = { "poster" }) { m ->
+        items(distinct, key = { metaKey(it) }, contentType = { "poster" }) { m ->
             PosterCard(
                 m, Modifier.width(if (channels) 230.dp else 150.dp), fixedLandscape = channels,
-                focusMemory = memory, focusKey = "$rowKey:${m.id}", title = vm.title(m.name),
+                focusMemory = memory, focusKey = "$rowKey:${metaKey(m)}", title = vm.title(m.name),
             ) { vm.openDetail(m) }
         }
     }
@@ -450,7 +452,7 @@ private fun TvHero(m: Meta, vm: AppViewModel, focus: FocusRequester) {
 @Composable
 fun TvSearchScreen(vm: AppViewModel) {
     val pool = remember(vm.homeRows) {
-        vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) }.distinctBy { it.id }
+        dedupeMetas(vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) })
     }
     val genres = remember(pool) {
         pool.flatMap { it.genres }.map { it.trim() }.filter { it.isNotEmpty() }
@@ -462,11 +464,13 @@ fun TvSearchScreen(vm: AppViewModel) {
     val recs = vm.recs
     // Calculado só quando algo muda (antes refazia o filtro e o distinctBy a cada letra digitada).
     val shown: List<Meta> = remember(query, genre, pool, results, recs) {
-        when {
-            query.isNotBlank() -> results
-            genre != null -> pool.filter { m -> m.genres.any { it.equals(genre, true) } }
-            else -> recs.take(32)
-        }.distinctBy { it.id }
+        dedupeMetas(
+            when {
+                query.isNotBlank() -> results
+                genre != null -> pool.filter { m -> m.genres.any { it.equals(genre, true) } }
+                else -> recs.take(32)
+            },
+        )
     }
     val title = when {
         query.isNotBlank() -> "Resultados para “$query”"
@@ -526,8 +530,8 @@ fun TvSearchScreen(vm: AppViewModel) {
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    gridItems(shown.distinctBy { it.id }, key = { it.id }) { m ->
-                        PosterCard(m, Modifier.fillMaxWidth(), focusMemory = memory, focusKey = "s:${m.id}", title = vm.title(m.name)) { vm.openDetail(m) }
+                    gridItems(shown, key = { metaKey(it) }) { m ->
+                        PosterCard(m, Modifier.fillMaxWidth(), focusMemory = memory, focusKey = "s:${metaKey(m)}", title = vm.title(m.name)) { vm.openDetail(m) }
                     }
                 }
             }
@@ -573,11 +577,11 @@ private fun TvKey(label: String, modifier: Modifier, onClick: () -> Unit) {
 @Composable
 fun TvMyNetcine(vm: AppViewModel) {
     val u = vm.user ?: return
-    val list = remember(u.list) { u.list.reversed() }
+    val list = remember(u.list) { dedupeMetas(u.list.reversed().map { it.toMeta() }) }
     val cont = remember(u.history) { vm.continueList() }
     val hist = remember(u.history) { vm.historyList().take(20) }
     val liked = remember(u.ratedTitles, u.ratings) { u.ratedTitles.filter { (u.ratings[it.id] ?: 0) > 0 } }
-    val likedMetas = remember(liked) { liked.map { it.toMeta() } }
+    val likedMetas = remember(liked) { dedupeMetas(liked.map { it.toMeta() }) }
     val first = remember { FocusRequester() }
     val memory = remember { TvFocusMemory() }
     val blocked = vm.detail != null || vm.playing != null || vm.downloadsOpen || vm.showProfileSheet
@@ -609,10 +613,9 @@ fun TvMyNetcine(vm: AppViewModel) {
                 Column {
                     TvRowTitle("Minha lista")
                     LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(list.distinctBy { it.id }, key = { it.id }) { s ->
-                            val m = s.toMeta()
-                            if (s.id == list.first().id) PosterCard(m, Modifier.width(400.dp), fixedLandscape = true, focusMemory = memory, focusKey = "l:${s.id}", title = vm.title(m.name)) { vm.openDetail(m) }
-                            else PosterCard(m, Modifier.width(150.dp), focusMemory = memory, focusKey = "l:${s.id}", title = vm.title(m.name)) { vm.openDetail(m) }
+                        items(list, key = { metaKey(it) }) { m ->
+                            if (m == list.first()) PosterCard(m, Modifier.width(400.dp), fixedLandscape = true, focusMemory = memory, focusKey = "l:${metaKey(m)}", title = vm.title(m.name)) { vm.openDetail(m) }
+                            else PosterCard(m, Modifier.width(150.dp), focusMemory = memory, focusKey = "l:${metaKey(m)}", title = vm.title(m.name)) { vm.openDetail(m) }
                         }
                     }
                     val f = list.first()
@@ -756,7 +759,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     val eps = remember(m, season) { vm.sortedVideos(m).filter { it.season == season && season > 0 } }
     val inList = vm.inList(m.id)
     val rating = vm.ratingOf(m.id)
-    val pool = remember(vm.homeRows) { vm.homeRows.flatMap { it.items }.distinctBy { it.id } }
+    val pool = remember(vm.homeRows) { dedupeMetas(vm.homeRows.flatMap { it.items }) }
     val similar = remember(m.id, pool) { Recs.similar(m, pool, 12) }
     val sound = TrailerSound.enabled
     var trailerPaused by remember(m.id) { mutableStateOf(false) }

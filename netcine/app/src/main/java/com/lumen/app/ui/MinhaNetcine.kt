@@ -49,6 +49,8 @@ import com.lumen.app.BuildConfig
 import com.lumen.app.Meta
 import com.lumen.app.Recs
 import com.lumen.app.WatchEntry
+import com.lumen.app.dedupeMetas
+import com.lumen.app.metaKey
 import com.lumen.app.toMeta
 
 private val Hairline = Color(0xFF8E8E93)
@@ -74,7 +76,7 @@ private const val RECENT_RATIO = 16f / 9f
 fun MinhaNetcineHome(vm: AppViewModel) {
     val u = vm.user ?: return
     val pool = remember(vm.homeRows) {
-        vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) }.distinctBy { it.id }
+        dedupeMetas(vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) })
     }
     val history = vm.historyList()
     val cont = vm.continueList()
@@ -85,7 +87,8 @@ fun MinhaNetcineHome(vm: AppViewModel) {
     u.ratedTitles.forEach { known[it.id] = it.toMeta() }
     u.list.forEach { known[it.id] = it.toMeta() }
     history.forEach { known[it.id] = it.toMeta() }
-    val liked = u.ratings.filterValues { it > 0 }.keys.mapNotNull { known[it] }
+    val liked = dedupeMetas(u.ratings.filterValues { it > 0 }.keys.mapNotNull { known[it] })
+    val saved = remember(u.list) { dedupeMetas(u.list.map { it.toMeta() }) }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         // O cabeçalho do perfil fica fixo no topo; só o conteúdo abaixo rola.
@@ -108,7 +111,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val w = tvWidth(maxWidth, 0.30f, 240.dp)
                 LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    items(liked.distinctBy { it.id }, key = { it.id }, contentType = { "liked" }) { m ->
+                    items(liked, key = { metaKey(it) }, contentType = { "liked" }) { m ->
                         Column(Modifier.width(w)) {
                             PosterTile(m, w) { vm.openDetail(m) }
                             Row(
@@ -126,7 +129,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
 
         // Minha lista agora mora aqui, sempre visível. O "Ver tudo" abre a página completa.
         HeadingRow("Minha lista", onAll = { vm.openPage("list") })
-        if (u.list.isEmpty()) {
+        if (saved.isEmpty()) {
             Text(
                 "Sua lista está vazia. Toque em “Minha lista” em qualquer título para guardar aqui.",
                 color = Muted, fontSize = 15.sp, lineHeight = 21.sp,
@@ -136,8 +139,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val w = tvWidth(maxWidth, 0.40f, 280.dp)
                 LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(u.list.distinctBy { it.id }, key = { it.id }, contentType = { "list" }) { s ->
-                        val m = s.toMeta()
+                    items(saved, key = { metaKey(it) }, contentType = { "list" }) { m ->
                         PosterTile(m, w) { vm.openDetail(m) }
                     }
                 }
@@ -145,12 +147,12 @@ fun MinhaNetcineHome(vm: AppViewModel) {
         }
 
         if (u.trailers.isNotEmpty()) {
+            val trailers = remember(u.trailers) { dedupeMetas(u.trailers.map { it.toMeta() }) }
             Heading("Trailers assistidos")
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val w = tvWidth(maxWidth, 0.30f, 240.dp)
                 LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    items(u.trailers.distinctBy { it.id }, key = { it.id }, contentType = { "trailer" }) { s ->
-                        val m = s.toMeta()
+                    items(trailers, key = { metaKey(it) }, contentType = { "trailer" }) { m ->
                         PosterTile(m, w) { vm.openDetail(m) }
                     }
                 }
@@ -178,7 +180,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val w = tvWidth(maxWidth, 0.31f, 240.dp)
                 LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(behind.distinctBy { it.id }, key = { it.id }, contentType = { "behind" }) { m ->
+                    items(behind, key = { metaKey(it) }, contentType = { "behind" }) { m ->
                         Column(Modifier.width(w).bounceClick { vm.openDetail(m) }.clip(RoundedCornerShape(4.dp)).background(Card)) {
                             Cover(
                                 m.poster ?: m.background, m.name, Modifier.fillMaxWidth().aspectRatio(1f / 1.1f),

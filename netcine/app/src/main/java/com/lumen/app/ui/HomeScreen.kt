@@ -55,14 +55,16 @@ import com.lumen.app.BuildConfig
 import com.lumen.app.Meta
 import com.lumen.app.Recs
 import com.lumen.app.WatchEntry
+import com.lumen.app.dedupeMetas
 import com.lumen.app.genrePt
+import com.lumen.app.metaKey
 import com.lumen.app.toMeta
 
 @Composable
 fun HomeScreen(vm: AppViewModel) {
     val u = vm.user ?: return
     val rows = vm.homeRows
-    val pool = remember(rows) { rows.flatMap { it.items }.distinctBy { it.id } }
+    val pool = remember(rows) { dedupeMetas(rows.flatMap { it.items }) }
     // Recomendações estáveis da sessão: só mudam por consumo, busca, lista ou avaliação.
     val ranked = vm.recs
     // O destaque só é trocado quando os catálogos terminam de chegar: antes cada
@@ -133,7 +135,7 @@ fun HomeScreen(vm: AppViewModel) {
 
             if (filter != null) {
                 val shown: List<Meta> = when (filter) {
-                    "list" -> u.list.map { it.toMeta() }
+                    "list" -> dedupeMetas(u.list.map { it.toMeta() })
                     else -> pool.filter { it.type == filter }
                 }
                 item {
@@ -401,7 +403,7 @@ fun BigButton(text: String, icon: String, primary: Boolean, modifier: Modifier =
 private fun PosterRow(list: List<Meta>, vm: AppViewModel) {
     // Uma geometria só por fileira, decidida pela maioria: canal de TV ao lado
     // de filme/série nunca fica menor nem maior que os vizinhos.
-    val distinct = remember(list) { list.distinctBy { it.id } }
+    val distinct = remember(list) { dedupeMetas(list) }
     val channels = remember(distinct) { distinct.count { Artwork.isChannel(it) } > distinct.size / 2 }
     val cardWidth = when {
         BuildConfig.TV && channels -> 320.dp
@@ -413,7 +415,7 @@ private fun PosterRow(list: List<Meta>, vm: AppViewModel) {
         contentPadding = PaddingValues(horizontal = if (BuildConfig.TV) 48.dp else 16.dp),
         horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 20.dp else 10.dp),
     ) {
-        items(distinct, key = { it.id }, contentType = { "poster" }) { m ->
+        items(distinct, key = { metaKey(it) }, contentType = { "poster" }) { m ->
             PosterCard(m, Modifier.width(cardWidth), fixedLandscape = channels, title = vm.title(m.name)) { vm.openDetail(m) }
         }
     }

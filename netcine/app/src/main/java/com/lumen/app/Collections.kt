@@ -102,8 +102,7 @@ object Collections {
                 }
             }.awaitAll()
         }
-        val found = metas.filterNotNull().filter { it.id != m.id && !ContentFilter.isGame(it.id, it.name) }
-            .distinctBy { it.id }
+        val found = dedupeMetas(metas.filterNotNull().filter { it.id != m.id && !sameTitle(it, m) })
         if (found.isNotEmpty()) return found
         return fallbackByName(m, addons, repo)
     }
@@ -113,13 +112,13 @@ object Collections {
         val base = m.name.substringBefore(":").replace(Regex("\\s+(\\d+|[IVX]+)$"), "").trim()
         if (base.length < 3) return emptyList()
         val n = norm(base)
-        val out = runCatching { repo.search(addons, base) }.getOrDefault(emptyList())
-            .filter { it.id != m.id && it.type == m.type && it.id != m.id }
-            .filter { c ->
-                val cn = norm(c.name)
-                cn == n || cn.startsWith("$n ") || cn.startsWith("$n:")
-            }
-            .distinctBy { it.id }
+        val out = dedupeMetas(
+            runCatching { repo.search(addons, base) }.getOrDefault(emptyList())
+                .filter { it.id != m.id && it.type == m.type && !sameTitle(it, m) },
+        ).filter { c ->
+            val cn = norm(c.name)
+            cn == n || cn.startsWith("$n ") || cn.startsWith("$n:")
+        }
         return out
     }
 

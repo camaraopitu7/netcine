@@ -52,6 +52,7 @@ import com.lumen.app.Artwork
 import com.lumen.app.BuildConfig
 import com.lumen.app.DlItem
 import com.lumen.app.Meta
+import com.lumen.app.dedupeMetas
 import com.lumen.app.toMeta
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -385,12 +386,14 @@ private fun TitleDownloads(vm: AppViewModel, id: String, onBack: () -> Unit) {
 @Composable
 internal fun Fan(vm: AppViewModel, scale: Float = 1f) {
     val pool = remember(vm.homeRows, vm.recs) {
-        (vm.recs + vm.homeRows.flatMap { it.items }).filter { !Artwork.isChannel(it) && it.poster != null }.distinctBy { it.id }
+        dedupeMetas((vm.recs + vm.homeRows.flatMap { it.items }).filter { !Artwork.isChannel(it) && it.poster != null })
     }
     val picked: List<Meta> = if (pool.size >= 3) pool.take(3) else {
-        val extra = (vm.user?.list.orEmpty().map { it.toMeta() } + vm.historyList().map { it.toMeta() })
-            .filter { !Artwork.isChannel(it) && it.poster != null }
-        (pool + extra).distinctBy { it.id }.take(3)
+        val extra = dedupeMetas(
+            (vm.user?.list.orEmpty().map { it.toMeta() } + vm.historyList().map { it.toMeta() })
+                .filter { !Artwork.isChannel(it) && it.poster != null },
+        )
+        dedupeMetas(pool + extra).take(3)
     }
     Box(Modifier.fillMaxWidth().height((270 * scale).dp).padding(top = 10.dp), contentAlignment = Alignment.BottomCenter) {
         Box(Modifier.align(Alignment.BottomCenter).size((250 * scale).dp).clip(CircleShape).background(Color(0xFF2A2A2D)))

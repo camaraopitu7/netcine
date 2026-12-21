@@ -45,12 +45,13 @@ object ClipCurator {
 
     /** Títulos que a pessoa está assistindo agora (em andamento), dos mais recentes aos mais antigos. */
     fun currentlyWatching(u: UserData): List<Meta> =
-        u.history.values
-            .filter { !it.done && it.dur > 0 && it.pos > 15_000 && it.pos < it.dur * 0.97 }
-            .sortedByDescending { it.t }
-            .distinctBy { it.id }
-            .take(4)
-            .map { it.toMeta() }
+        dedupeMetas(
+            u.history.values
+                .filter { !it.done && it.dur > 0 && it.pos > 15_000 && it.pos < it.dur * 0.97 }
+                .sortedByDescending { it.t }
+                .distinctBy { it.id }
+                .map { it.toMeta() },
+        ).take(4)
 
     private fun overlap(a: Meta, b: Meta): Double {
         if (a.genres.isEmpty() || b.genres.isEmpty()) return if (a.type == b.type) 0.12 else 0.0
@@ -75,7 +76,7 @@ object ClipCurator {
         val cal = Calendar.getInstance()
         cal.timeInMillis = now
         val year = cal.get(Calendar.YEAR)
-        val pool = ranked.take(160).distinctBy { it.id }
+        val pool = dedupeMetas(ranked.take(160))
         val n = pool.size.coerceAtLeast(1)
         val scored = pool.mapIndexed { idx, m ->
             val t = norm(m.name)

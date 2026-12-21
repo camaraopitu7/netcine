@@ -1065,12 +1065,12 @@ fun PlayerOverlay(
 
                 // brilho (só faz sentido com toque; na televisão o controle é o brilho da própria TV)
                 if (!com.lumen.app.BuildConfig.TV) Column(
-                    Modifier.align(Alignment.CenterStart).offset(y = (-30).dp).graphicsLayer { alpha = chrome }.width(26.dp),
+                    Modifier.align(Alignment.CenterStart).offset(y = (-22).dp).graphicsLayer { alpha = chrome }.width(22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    LIcon("sun", Color.White, 26.dp, stroke = 1.8f)
+                    LIcon("sun", Color.White, 20.dp, stroke = 1.7f)
                     Box(
-                        Modifier.padding(top = 10.dp).width(26.dp).height(130.dp).pointerInput(Unit) {
+                        Modifier.padding(top = 8.dp).width(22.dp).height(92.dp).pointerInput(Unit) {
                             detectVerticalDragGestures(onDragStart = { bumpTouch.value() }) { change, _ ->
                                 dragBrightness.value((1f - change.position.y / size.height).coerceIn(0.05f, 1f))
                                 change.consume()
@@ -1078,8 +1078,8 @@ fun PlayerOverlay(
                         },
                         contentAlignment = Alignment.BottomCenter,
                     ) {
-                        Box(Modifier.width(7.dp).fillMaxHeight().clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = 0.35f)))
-                        Box(Modifier.width(7.dp).fillMaxHeight(brightness.coerceIn(0.05f, 1f)).clip(RoundedCornerShape(4.dp)).background(Color.White))
+                        Box(Modifier.width(6.dp).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(Color.White.copy(alpha = 0.35f)))
+                        Box(Modifier.width(6.dp).fillMaxHeight(brightness.coerceIn(0.05f, 1f)).clip(RoundedCornerShape(3.dp)).background(Color.White))
                     }
                 }
 

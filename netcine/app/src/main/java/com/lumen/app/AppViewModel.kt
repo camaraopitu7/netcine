@@ -94,9 +94,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun collectionOf(m: Meta): List<Meta> {
         collectionCache[m.id]?.let { return it }
-        val out = runCatching { Collections.load(m, addons, repo) }.getOrDefault(emptyList())
-            .filter { it.id != m.id }
-            .distinctBy { it.id }
+        val out = dedupeMetas(
+            runCatching { Collections.load(m, addons, repo) }.getOrDefault(emptyList()),
+        ).filter { it.id != m.id && !sameTitle(it, m) }
         if (out.isNotEmpty()) collectionCache[m.id] = out
         return out
     }
@@ -1470,19 +1470,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun continueList(): List<WatchEntry> {
         val u = user ?: return emptyList()
-        return u.history.values.groupBy { it.id }
-            .map { (_, v) -> v.maxByOrNull { it.t }!! }
-            // Posição 0 é um título/episódio que a pessoa voltou para o começo: não há o que continuar.
-            .filter { !it.done && it.dur > 0 && it.pos > 15_000 && !Artwork.isLive(it.id, it.type) }
-            .sortedByDescending { it.t }
+        return distinctWatches(
+            u.history.values.groupBy { it.id }
+                .map { (_, v) -> v.maxByOrNull { it.t }!! }
+                // Posição 0 é um título/episódio que a pessoa voltou para o começo: não há o que continuar.
+                .filter { !it.done && it.dur > 0 && it.pos > 15_000 && !Artwork.isLive(it.id, it.type) }
+                .sortedByDescending { it.t },
+        )
     }
 
     fun historyList(): List<WatchEntry> {
         val u = user ?: return emptyList()
-        return u.history.values.groupBy { it.id }
-            .map { (_, v) -> v.maxByOrNull { it.t }!! }
-            .filter { !Artwork.isLive(it.id, it.type) }
-            .sortedByDescending { it.t }
+        return distinctWatches(
+            u.history.values.groupBy { it.id }
+                .map { (_, v) -> v.maxByOrNull { it.t }!! }
+                .filter { !Artwork.isLive(it.id, it.type) }
+                .sortedByDescending { it.t },
+        )
+    }
+
+    /** Junta títulos repetidos do histórico que entraram com ids diferentes (mais recente fica). */
+    private fun distinctWatches(sorted: List<WatchEntry>): List<WatchEntry> {
+        if (sorted.size <= 1) return sorted
+        val out = ArrayList<WatchEntry>(sorted.size)
+        val slots = HashMap<String, MutableList<Int>>()
+        for (e in sorted) {
+            val m = Titles.localizeMeta(e.toMeta())
+            val base = metaBaseKey(m)
+            val y = titleYear(m)
+            val candidates = slots.getOrPut(base) { ArrayList(1) }
+            var dup = false
+            for (ci in candidates) {
+                val oy = titleYear(out[ci].toMeta())
+                if (oy == null || y == null || oy == y) { dup = true; break }
+            }
+            if (!dup) {
+                candidates += out.size
+                out += e
+            }
+        }
+        return out
     }
 
     /** Títulos já baixados neste aparelho, para a página Downloads. */
@@ -1581,9 +1608,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val rowsNow = homeRows
             // Juntar, filtrar e remover repetidos de centenas de títulos também sai da thread principal.
             val ranked = withContext(Dispatchers.Default) {
-                val pool = rowsNow.flatMap { it.items }
-                    .filter { !Artwork.isChannel(it) && !ContentFilter.isGame(it.id, it.name) }
-                    .distinctBy { it.id }
+                val pool = dedupeMetas(
+                    rowsNow.flatMap { it.items }.filter { !Artwork.isChannel(it) && !ContentFilter.isGame(it.id, it.name) },
+                )
                 if (pool.isEmpty()) null else Recs.rank(pool, cur, extra = seed)
             } ?: return@launch
             recs = ranked.take(80)
@@ -1707,7 +1734,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         homeJob = viewModelScope.launch(safeHandler) {
             if (homeRows.isEmpty()) homeLoading = true
             // Primeiro as linhas guardadas: a tela acende preenchida, sem esqueleto cinza.
-            val cachedRows = runCatching { repo.cachedHomeRows(addons) }.getOrDefault(emptyList())
+            val cachedRows = dedupeHomeRows(runCatching { repo.cachedHomeRows(addons) }.getOrDefault(emptyList()))
             if (cachedRows.isNotEmpty() && homeRows.isEmpty()) {
                 homeRows = cachedRows
                 homeLoading = false
@@ -1735,7 +1762,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (i >= 0) done[i] = row
         }
         if (homeRows.isEmpty()) {
-            val cachedRows = runCatching { repo.cachedHomeRows(addons) }.getOrDefault(emptyList())
+            val cachedRows = dedupeHomeRows(runCatching { repo.cachedHomeRows(addons) }.getOrDefault(emptyList()))
             if (cachedRows.isNotEmpty()) {
                 homeRows = cachedRows
                 homeLoading = false
@@ -1746,7 +1773,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         coroutineScope {
             refs.forEachIndexed { i, ref ->
                 launch {
-                    val items = runCatching { repo.fetchCatalog(ref) }.getOrDefault(emptyList())
+                    val items = dedupeMetas(runCatching { repo.fetchCatalog(ref) }.getOrDefault(emptyList()))
                     if (items.isNotEmpty()) {
                         warmCatalogTranslations(items)
                         done[i] = HomeRow(repo.rowTitle(ref), items)
@@ -1755,7 +1782,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         val now = System.currentTimeMillis()
                         if (homeRows.isEmpty() || now - lastEmit > 160) {
                             lastEmit = now
-                            homeRows = done.toSortedMap().values.toList()
+                            homeRows = dedupeHomeRows(done.toSortedMap().values.toList())
                         }
                         // Assim que a primeira linha chega a tela já sai do esqueleto.
                         homeLoading = false
@@ -1763,7 +1790,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        homeRows = done.toSortedMap().values.toList().ifEmpty { homeRows }
+        val finalRows = dedupeHomeRows(done.toSortedMap().values.toList())
+        homeRows = finalRows.ifEmpty { homeRows }
         homeLoading = false
         // Deixa os trailers dos primeiros títulos prontos em segundo plano, para
         // abrir os detalhes já tocando em vez de esperar a busca na internet.
@@ -1789,62 +1817,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         list.forEach { m -> SearchRank.tokens(m.name).filter { it.length >= 3 }.forEach { vocab.add(it) } }
     }
 
-    private fun richness(m: Meta): Int =
-        (if (!m.description.isNullOrBlank()) 30 else 0) +
-            (if (m.videos.isNotEmpty()) 20 else 0) +
-            m.videos.count { !it.overview.isNullOrBlank() } * 2 +
-            m.genres.size * 3 +
-            (if (m.poster != null) 4 else 0) +
-            (if (m.background != null) 4 else 0)
-
-    /** Junta dois registros do mesmo título: mantém a arte, a sinopse e os episódios mais completos. */
-    private fun combineMeta(a: Meta, b: Meta): Meta {
-        val rich = if (richness(a) >= richness(b)) a else b
-        val poor = if (rich === a) b else a
-        return rich.copy(
-            poster = rich.poster ?: poor.poster,
-            background = rich.background ?: poor.background,
-            logo = rich.logo ?: poor.logo,
-            description = bestDescription(listOf(a.description, b.description)),
-            releaseInfo = rich.releaseInfo ?: poor.releaseInfo,
-            rating = rich.rating ?: poor.rating,
-            runtime = rich.runtime ?: poor.runtime,
-            genres = (rich.genres + poor.genres).distinct(),
-            videos = mergeVideoLists(rich.videos, poor.videos),
-            cast = (rich.cast + poor.cast).distinct(),
-            director = rich.director ?: poor.director,
-            ageRating = rich.ageRating ?: poor.ageRating,
-            posterShape = rich.posterShape ?: poor.posterShape,
-        )
-    }
-
-    /** Junta resultados repetidos (inclusive com ids diferentes) mantendo os metadados mais completos. */
-    private fun mergeMetas(base: List<Meta>, extra: List<Meta>): List<Meta> {
-        val out = ArrayList<Meta>(base.size + extra.size)
-        fun add(n: Meta) {
-            if (ContentFilter.isGame(n.id, n.name)) return
-            val nk = SearchRank.norm(n.name)
-            val ny = titleYear(n)
-            val idx = out.indexOfFirst { old ->
-                if (old.id == n.id) return@indexOfFirst true
-                if (old.type != n.type || SearchRank.norm(old.name) != nk) return@indexOfFirst false
-                val oy = titleYear(old)
-                // Mesmo nome e tipo, mas anos claramente diferentes: são obras distintas.
-                oy == null || ny == null || oy == ny
-            }
-            if (idx >= 0) out[idx] = combineMeta(out[idx], n) else out.add(n)
-        }
-        base.forEach { add(it) }
-        extra.forEach { add(it) }
-        return out
-    }
-
     private fun localPool(): List<Meta> {
         val u = user
-        return (homeRows.flatMap { it.items } + (u?.list?.map { it.toMeta() } ?: emptyList()) +
-            (u?.history?.values?.map { it.toMeta() } ?: emptyList()) + (u?.ratedTitles?.map { it.toMeta() } ?: emptyList()))
-            .filter { !ContentFilter.isGame(it.id, it.name) }
-            .distinctBy { it.id }
+        return dedupeMetas(
+            homeRows.flatMap { it.items } + (u?.list?.map { it.toMeta() } ?: emptyList()) +
+                (u?.history?.values?.map { it.toMeta() } ?: emptyList()) + (u?.ratedTitles?.map { it.toMeta() } ?: emptyList()),
+        )
     }
 
     /** Guarda no perfil as buscas que deram certo: elas viram sinal de gosto nas recomendações. */

@@ -68,10 +68,10 @@ object Recs {
 
         // Buscas recentes: procurar por um título ou gênero também revela o que a pessoa gosta.
         if (u.searches.isNotEmpty()) {
-            val knownPool = (u.history.values.map { it.toMeta() } + u.list.map { it.toMeta() } +
-                u.ratedTitles.map { it.toMeta() } + u.trailers.map { it.toMeta() } + pool)
-                .filter { !ContentFilter.isGame(it.id, it.name) }
-                .distinctBy { it.id }
+            val knownPool = dedupeMetas(
+                u.history.values.map { it.toMeta() } + u.list.map { it.toMeta() } +
+                    u.ratedTitles.map { it.toMeta() } + u.trailers.map { it.toMeta() } + pool,
+            )
             val stop = setOf("the", "and", "dos", "das", "que", "com", "para", "uma", "um", "por", "los", "las", "del", "of")
             val allGenres = knownPool.flatMap { it.genres }.distinct()
             u.searches.take(10).forEachIndexed { i, raw ->
@@ -106,8 +106,9 @@ object Recs {
         // Resultados da última busca: mesmo quando o título pesquisado não está nos
         // catálogos da tela inicial, os gêneros dele moldam as recomendações.
         if (extra.isNotEmpty()) {
-            val seeds = extra.filter { !ContentFilter.isGame(it.id, it.name) && it.genres.isNotEmpty() }
-                .distinctBy { it.id }.take(6)
+            val seeds = dedupeMetas(
+                extra.filter { !ContentFilter.isGame(it.id, it.name) && it.genres.isNotEmpty() },
+            ).take(6)
             if (seeds.isNotEmpty()) {
                 val w = 0.9 / sqrt(seeds.size.toDouble())
                 seeds.forEach { m -> add(m.genres, m.type, w) }
@@ -158,7 +159,8 @@ object Recs {
     ): List<Meta> {
         val aff = affinity(u, now, pool, extra)
         val seen = seenIds(u)
-        val cands = pool.filter { !ContentFilter.isGame(it.id, it.name) && it.id !in seen && u.ratings[it.id] != -1 }.distinctBy { it.id }
+        val cands = dedupeMetas(pool)
+            .filter { !ContentFilter.isGame(it.id, it.name) && it.id !in seen && u.ratings[it.id] != -1 }
         if (cands.isEmpty()) return cands
 
         // Gêneros raros pesam mais: acertar "Documentário" diz mais do que acertar "Drama".
@@ -197,7 +199,7 @@ object Recs {
     /** Títulos parecidos com `base`: gêneros em comum, mesmo tipo, nomes da mesma franquia e nota. */
     fun similar(base: Meta, pool: List<Meta>, limit: Int = 12): List<Meta> {
         val baseWords = SearchRank.tokens(base.name).filter { it.length >= 4 }.toSet()
-        return pool.filter { it.id != base.id }
+        return dedupeMetas(pool).filter { !sameTitle(it, base) }
             .map { m ->
                 val shared = SearchRank.tokens(m.name).count { it in baseWords }
                 val s = overlap(m, base) * 3.0 + (if (shared > 0) 1.2 else 0.0) +

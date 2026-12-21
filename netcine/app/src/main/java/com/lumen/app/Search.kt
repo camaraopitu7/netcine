@@ -78,63 +78,77 @@ object SearchRank {
         return best
     }
 
+    private data class TitleMatch(val tier: Int, val relevance: Double)
+
+    /**
+     * Classifica o quanto o título combina com a busca, em faixas que não se invertem:
+     * 0 nome exato, 1 começa pelo texto, 2 contém o texto, 3 palavras fortes,
+     * 4 algumas palavras, 5 apenas semelhante (palavra parcial/parecida).
+     */
+    private fun matchOf(m: Meta, qn: String, qts: List<String>): TitleMatch? {
+        val n = norm(m.name)
+        if (n.isEmpty()) return null
+        if (n == qn) return TitleMatch(0, 100.0)
+        if (n.startsWith(qn)) return TitleMatch(1, 88.0 - min(8.0, abs(n.length - qn.length) * 0.2))
+        if (n.contains(qn)) return TitleMatch(2, 76.0 - min(8.0, abs(n.length - qn.length) * 0.2))
+        val nts = n.split(' ')
+        val per = qts.map { tokenScore(it, nts) }
+        val cov = per.average()
+        val hits = per.count { it > 0.0 }
+        val bestTok = per.maxOrNull() ?: 0.0
+        return when {
+            cov >= 0.55 -> TitleMatch(3, 40.0 + 26.0 * cov)
+            hits >= 2 -> TitleMatch(4, 26.0 + 18.0 * cov)
+            hits >= 1 -> TitleMatch(5, 10.0 + 18.0 * bestTok)
+            else -> null
+        }
+    }
+
     /** Pontuação de relevância do título para o texto digitado. 0 = não combina. */
     fun score(m: Meta, query: String): Double {
         val qn = norm(query)
         if (qn.isEmpty()) return 0.0
-        return score(m, qn, qn.split(' '))
+        return matchOf(m, qn, qn.split(' '))?.relevance ?: 0.0
     }
 
-    private fun score(m: Meta, qn: String, qts: List<String>): Double {
-        val n = norm(m.name)
-        if (n.isEmpty()) return 0.0
-        var base: Double
-        if (n == qn) {
-            base = 100.0
-        } else if (n.startsWith(qn)) {
-            base = 85.0
-        } else {
-            val nts = n.split(' ')
-            val cov = qts.map { tokenScore(it, nts) }.average()
-            base = if (cov >= 0.55) 30.0 + 45.0 * cov else 0.0
-            if (n.contains(qn)) base = maxOf(base, 62.0)
-            if (base == 0.0) return 0.0
-        }
-        base -= min(15.0, abs(n.length - qn.length) * 0.3)
-        base += (m.rating?.toDoubleOrNull() ?: 5.0) * 0.6
-        return base
-    }
-
-    /** Ordena por relevância; se nada combinar, devolve a lista como veio. */
+    /**
+     * Ordena pelo quão perto o título está do texto digitado; nota, gosto e ordem
+     * original só desempatam dentro da mesma faixa. Títulos apenas semelhantes
+     * entram depois dos melhores, sem nunca passar na frente deles.
+     */
     fun rank(list: List<Meta>, query: String, u: UserData? = null, limit: Int = 80): List<Meta> {
+        val pool = dedupeMetas(list)
         val qn = norm(query)
-        if (qn.isEmpty()) return list
+        if (qn.isEmpty()) return pool.take(limit)
         val qts = qn.split(' ')
         val aff = if (u != null) Recs.affinity(u) else emptyMap()
-        val scored = list.distinctBy { it.id }.mapIndexed { i, m ->
-            var s = score(m, qn, qts)
-            if (s > 0) {
-                if (aff.isNotEmpty() && m.genres.isNotEmpty()) {
-                    s += (m.genres.sumOf { aff[it] ?: 0.0 } / sqrt(m.genres.size.toDouble())).coerceIn(-1.0, 1.0) * 4.0
-                }
-                if (u != null && u.ratings[m.id] == -1) s -= 6.0
-                s -= i * 0.01 // desempate: a ordem original do add-on
+        data class Scored(val m: Meta, val tier: Int, val rel: Double, val tie: Double)
+        val scored = pool.mapIndexedNotNull { i, m ->
+            val mt = matchOf(m, qn, qts) ?: return@mapIndexedNotNull null
+            val rating = m.rating?.toDoubleOrNull() ?: 5.0
+            var tie = rating * 0.45
+            if (aff.isNotEmpty() && m.genres.isNotEmpty()) {
+                tie += (m.genres.sumOf { aff[it] ?: 0.0 } / sqrt(m.genres.size.toDouble())).coerceIn(-1.0, 1.0) * 2.0
             }
-            m to s
-        }.filter { it.second > 0 }
-        if (scored.isEmpty()) return list.take(limit)
-        return scored.sortedByDescending { it.second }.map { it.first }.take(limit)
+            if (u != null && u.ratings[m.id] == -1) tie -= 1.5
+            tie -= i * 0.0005
+            Scored(m, mt.tier, mt.relevance, tie)
+        }
+        if (scored.isEmpty()) return pool.take(limit)
+        return scored.sortedWith(
+            compareBy<Scored> { it.tier }
+                .thenByDescending { it.rel }
+                .thenByDescending { it.tie },
+        ).map { it.m }.take(limit)
     }
 
     /** Resultados instantâneos, só com o que o app já carregou (sem rede). */
     fun local(pool: List<Meta>, query: String): List<Meta> {
         val qn = norm(query)
         if (qn.length < 2) return emptyList()
-        val qts = qn.split(' ')
-        return pool.distinctBy { it.id }.map { it to score(it, qn, qts) }
-            .filter { it.second >= 40.0 }
-            .sortedByDescending { it.second }
-            .map { it.first }
+        val unique = dedupeMetas(pool)
+        return rank(unique, query, null, unique.size)
+            .filter { score(it, query) >= 40.0 }
             .take(30)
     }
 

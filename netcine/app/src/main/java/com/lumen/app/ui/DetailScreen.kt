@@ -81,6 +81,7 @@ import com.lumen.app.Synopsis
 import com.lumen.app.TrailerClip
 import com.lumen.app.TrailerSound
 import com.lumen.app.Video
+import com.lumen.app.dedupeMetas
 import com.lumen.app.genrePt
 import com.lumen.app.runtimeShort
 
@@ -115,7 +116,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
     val t = remember(m, uNow) { vm.target(m) }
     val seasons = remember(m) { vm.seasonsOf(m).filter { it > 0 } }
     val season = if (d.season > 0) d.season else ((t.video?.season ?: 0).takeIf { it > 0 } ?: seasons.firstOrNull() ?: 1)
-    val pool = remember(vm.homeRows) { vm.homeRows.flatMap { it.items }.distinctBy { it.id } }
+    val pool = remember(vm.homeRows) { dedupeMetas(vm.homeRows.flatMap { it.items }) }
     val similar = remember(m.id, pool) { Recs.similar(m, pool, 9) }
     var coll by remember(m.id) { mutableStateOf<List<Meta>?>(null) }
     LaunchedEffect(m.id) { if (coll == null) coll = vm.collectionOf(m) }
