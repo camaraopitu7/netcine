@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -55,6 +56,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Constraints
 import com.lumen.app.AudioDescription
 import com.lumen.app.Video
@@ -116,6 +118,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.changedToUp
@@ -141,6 +144,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -341,26 +345,102 @@ private fun friendly(e: PlaybackException): String = when (e.errorCode) {
     else -> "Não foi possível reproduzir este título agora. Tente outra fonte."
 }
 
+private sealed interface DirectGesture {
+    data class Tap(val up: PointerInputChange) : DirectGesture
+    data class Pinch(val first: PointerId, val second: PointerId, val span: Float) : DirectGesture
+    object Cancelled : DirectGesture
+}
+
 /**
- * Espera o dedo levantar só se o toque continuar sendo um toque direto:
- * um único dedo, sem arrastar/deslizar além do limite mínimo e sem sair da tela.
- * Um arrasto devolve null e não abre controles nem o cadeado.
+ * Acompanha um toque único: devolve Tap quando o dedo levanta sem arrastar,
+ * Cancelled se virar arrasto/toque consumido e Pinch quando um segundo dedo
+ * encosta na tela antes de o primeiro levantar (início de pinça).
  */
-private suspend fun AwaitPointerEventScope.waitDirectUp(down: PointerInputChange): PointerInputChange? {
+private suspend fun AwaitPointerEventScope.waitTapOrPinch(
+    down: PointerInputChange,
+    allowPinch: Boolean,
+): DirectGesture {
     val slop = viewConfiguration.touchSlop
     while (true) {
         val event = awaitPointerEvent()
-        if (event.changes.any { it.isConsumed || it.isOutOfBounds(size, extendedTouchPadding) }) return null
-        if (event.changes.count { it.pressed } > 1) return null
-        if (event.changes.all { it.changedToUp() }) {
-            val up = event.changes.firstOrNull { it.id == down.id } ?: return null
-            return if ((up.position - down.position).getDistance() <= slop) up else null
+        val pressed = event.changes.filter { it.pressed }
+        if (pressed.size >= 2) {
+            if (!allowPinch) return DirectGesture.Cancelled
+            val a = pressed[0]
+            val b = pressed[1]
+            event.changes.forEach { if (it.pressed) it.consume() }
+            return DirectGesture.Pinch(
+                a.id,
+                b.id,
+                (a.position - b.position).getDistance().coerceAtLeast(1f),
+            )
         }
-        val c = event.changes.firstOrNull { it.id == down.id } ?: return null
-        if (!c.pressed) return null
-        if ((c.position - down.position).getDistance() > slop) return null
+        if (event.changes.any { it.isConsumed || it.isOutOfBounds(size, extendedTouchPadding) }) {
+            return DirectGesture.Cancelled
+        }
+        if (pressed.isEmpty()) {
+            val up = event.changes.firstOrNull { it.id == down.id }
+                ?: event.changes.firstOrNull()
+                ?: return DirectGesture.Cancelled
+            return if (up.changedToUp() && (up.position - down.position).getDistance() <= slop) {
+                DirectGesture.Tap(up)
+            } else {
+                DirectGesture.Cancelled
+            }
+        }
+        val c = event.changes.firstOrNull { it.id == down.id } ?: return DirectGesture.Cancelled
+        if (!c.pressed) return DirectGesture.Cancelled
+        if ((c.position - down.position).getDistance() > slop) return DirectGesture.Cancelled
         val finalPass = awaitPointerEvent(PointerEventPass.Final)
-        if (finalPass.changes.any { it.isConsumed }) return null
+        if (finalPass.changes.any { it.isConsumed }) return DirectGesture.Cancelled
+    }
+}
+
+/**
+ * Pinça com dois dedos: o fator acompanha a distância entre eles (esticar > 1,
+ * juntar < 1) e continua funcionando mesmo quando um terceiro dedo encosta ou
+ * um dos dois é trocado. Termina quando sobra menos de dois dedos na tela.
+ */
+private suspend fun AwaitPointerEventScope.runPinch(
+    start: DirectGesture.Pinch,
+    onStart: () -> Unit,
+    onMove: ((Float) -> Unit)?,
+    onEnd: ((Float) -> Unit)?,
+) {
+    onStart()
+    var idA = start.first
+    var idB = start.second
+    var lastSpan = start.span
+    var factor = 1f
+    while (true) {
+        val event = awaitPointerEvent()
+        val pressed = event.changes.filter { it.pressed }
+        if (pressed.size < 2) {
+            event.changes.forEach { it.consume() }
+            onEnd?.invoke(factor)
+            return
+        }
+        val a = event.changes.firstOrNull { it.id == idA && it.pressed }
+        val b = event.changes.firstOrNull { it.id == idB && it.pressed }
+        val p1: PointerInputChange
+        val p2: PointerInputChange
+        if (a != null && b != null) {
+            p1 = a
+            p2 = b
+        } else {
+            p1 = pressed[0]
+            p2 = pressed[1]
+            idA = p1.id
+            idB = p2.id
+            lastSpan = 0f
+        }
+        val span = (p1.position - p2.position).getDistance()
+        if (lastSpan > 0f && span > 0f) {
+            factor = (factor * (span / lastSpan)).coerceIn(0.1f, 10f)
+            onMove?.invoke(factor)
+        }
+        if (span > 0f) lastSpan = span
+        event.changes.forEach { if (it.pressed) it.consume() }
     }
 }
 
@@ -375,30 +455,41 @@ private suspend fun AwaitPointerEventScope.awaitSecondDirectDown(firstUp: Pointe
     }
 }
 
-/** Toque único direto (e, opcionalmente, toque duplo). Arrastos e deslizes são ignorados. */
+/** Toque único direto (e, opcionalmente, toque duplo) e pinça para o zoom do vídeo. */
 private suspend fun PointerInputScope.detectDirectTaps(
     onTap: (Offset) -> Unit,
     onDoubleTap: ((Offset) -> Unit)? = null,
+    onPinchStart: (() -> Unit)? = null,
+    onPinch: ((Float) -> Unit)? = null,
+    onPinchEnd: ((Float) -> Unit)? = null,
 ) {
     awaitEachGesture {
         val down = awaitFirstDown()
         down.consume()
-        val up = waitDirectUp(down)
-        if (up != null) {
-            up.consume()
-            if (onDoubleTap == null) {
+        val first = waitTapOrPinch(down, onPinchStart != null)
+        if (first is DirectGesture.Pinch) {
+            runPinch(first, onPinchStart!!, onPinch, onPinchEnd)
+            return@awaitEachGesture
+        }
+        val up = (first as? DirectGesture.Tap)?.up ?: return@awaitEachGesture
+        up.consume()
+        if (onDoubleTap == null) {
+            onTap(up.position)
+        } else {
+            val secondDown = awaitSecondDirectDown(up)
+            if (secondDown == null) {
                 onTap(up.position)
             } else {
-                val secondDown = awaitSecondDirectDown(up)
-                if (secondDown == null) {
-                    onTap(up.position)
-                } else {
-                    secondDown.consume()
-                    val secondUp = waitDirectUp(secondDown)
-                    if (secondUp != null) {
-                        secondUp.consume()
-                        onDoubleTap(secondUp.position)
-                    }
+                secondDown.consume()
+                val second = waitTapOrPinch(secondDown, onPinchStart != null)
+                if (second is DirectGesture.Pinch) {
+                    runPinch(second, onPinchStart!!, onPinch, onPinchEnd)
+                    return@awaitEachGesture
+                }
+                val secondUp = (second as? DirectGesture.Tap)?.up
+                if (secondUp != null) {
+                    secondUp.consume()
+                    onDoubleTap(secondUp.position)
                 }
             }
         }
@@ -514,6 +605,33 @@ fun PlayerOverlay(
     // Voltou do segundo plano de onde estava tocando? Retoma sozinho, sem
     // recriar o player nem perder o que já estava carregado.
     var resumeOnReturn by remember(req) { mutableStateOf(false) }
+
+    // Zoom por pinça: quando o vídeo não preenche a tela (barras pretas), esticar
+    // os dedos amplia a imagem até cobrir tudo; juntar os dedos volta ao normal.
+    var boxW by remember(req) { mutableIntStateOf(0) }
+    var boxH by remember(req) { mutableIntStateOf(0) }
+    var videoAspect by remember(req) { mutableFloatStateOf(0f) }
+    val fillScale = remember(videoAspect, boxW, boxH) {
+        if (videoAspect > 0f && boxW > 0 && boxH > 0) {
+            val boxAspect = boxW.toFloat() / boxH
+            val cover = maxOf(boxAspect / videoAspect, videoAspect / boxAspect)
+            if (cover > 1.01f) cover else 1f
+        } else 1f
+    }
+    // zoom = escala efetiva sobre o modo normal (1 = ajustado, fillScale = preenchendo
+    // a tela). useZoomMode liga o RESIZE_MODE_ZOOM nativo (imagem na resolução cheia).
+    var zoom by remember(req) { mutableFloatStateOf(1f) }
+    var zoomTarget by remember(req) { mutableFloatStateOf(1f) }
+    var zoomAnimating by remember(req) { mutableStateOf(false) }
+    var useZoomMode by remember(req) { mutableStateOf(false) }
+    var pinchBaseZoom by remember(req) { mutableFloatStateOf(1f) }
+    fun settleZoom(target: Float) {
+        val z = if (target > 1.001f) target else 1f
+        zoom = z
+        zoomTarget = z
+        useZoomMode = target > 1.001f
+        zoomAnimating = false
+    }
 
     val exo = remember(req) {
         // O UA precisa ir também na mídia, não só no add-on.
@@ -666,6 +784,12 @@ fun PlayerOverlay(
                 firstFrame = true
             }
 
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                videoAspect = if (videoSize.width > 0 && videoSize.height > 0) {
+                    (videoSize.width * videoSize.pixelWidthHeightRatio) / videoSize.height
+                } else 0f
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) started = true
             }
@@ -761,6 +885,9 @@ fun PlayerOverlay(
             }
         }
         exo.addListener(listener)
+        exo.videoSize.takeIf { it.width > 0 && it.height > 0 }?.let { vs ->
+            videoAspect = (vs.width * vs.pixelWidthHeightRatio) / vs.height
+        }
         onDispose {
             exo.removeListener(listener)
             // Último ponto antes de soltar o player (fechar, trocar de episódio
@@ -1097,17 +1224,92 @@ fun PlayerOverlay(
         touch++
     })
     val bumpTouch = rememberUpdatedState<() -> Unit>({ touch++ })
+    val fillScaleState = rememberUpdatedState(fillScale)
+    val pinchStartState = rememberUpdatedState<() -> Unit>({
+        zoomAnimating = false
+        touch++ // mantém os controles visíveis até o fim do gesto, se estiverem abertos
+        pinchBaseZoom = zoom
+    })
+    val pinchMoveState = rememberUpdatedState<(Float) -> Unit>({ factor ->
+        val f = fillScaleState.value
+        if (f > 1.01f) {
+            val z = (pinchBaseZoom * factor).coerceIn(1f, f)
+            zoom = z
+            // Chegou a preencher: assume o modo nativo na hora (mesma geometria, mais nítido).
+            if (z >= f - 0.001f) useZoomMode = true
+        }
+    })
+    val pinchEndState = rememberUpdatedState<(Float) -> Unit>({ factor ->
+        val f = fillScaleState.value
+        if (f <= 1.01f) {
+            zoomTarget = 1f
+            settleZoom(1f)
+        } else {
+            val start = pinchBaseZoom
+            val target = when {
+                start >= 1f + (f - 1f) * 0.9f ->
+                    if (factor <= 0.92f) 1f else f
+                start <= 1f + (f - 1f) * 0.1f ->
+                    if (factor >= 1.08f) f else 1f
+                else -> {
+                    val progress = ((zoom - 1f) / (f - 1f)).coerceIn(0f, 1f)
+                    if (progress >= 0.5f) f else 1f
+                }
+            }
+            zoomTarget = target
+            if (abs(zoom - target) < 0.002f) {
+                settleZoom(target)
+            } else {
+                // No caminho até preencher já usa o modo nativo; no caminho de volta,
+                // se já estava preenchido, mantém até o fim (imagem sempre nítida).
+                if (target > 1.001f) useZoomMode = true
+                zoomAnimating = true
+            }
+        }
+    })
+
+    LaunchedEffect(zoomAnimating, zoomTarget, fillScale) {
+        if (!zoomAnimating) return@LaunchedEffect
+        val target = zoomTarget
+        val start = zoom
+        if (abs(target - start) < 0.002f) {
+            settleZoom(target)
+            return@LaunchedEffect
+        }
+        animate(
+            initialValue = start,
+            targetValue = target,
+            animationSpec = tween(180),
+        ) { value, _ -> zoom = value }
+        settleZoom(target)
+    }
+    // Girou a tela ou mudou o vídeo: sem o que preencher volta ao normal; se já
+    // estava preenchido, acompanha a nova proporção para continuar preenchendo.
+    LaunchedEffect(fillScale) {
+        if (fillScale <= 1.01f) {
+            if (useZoomMode || zoomAnimating || zoom > 1.001f || zoomTarget > 1.001f) {
+                settleZoom(1f)
+            }
+        } else if (useZoomMode && !zoomAnimating && abs(zoom - zoomTarget) < 0.002f && abs(zoom - fillScale) > 0.002f) {
+            zoom = fillScale
+            zoomTarget = fillScale
+        }
+    }
     Box(
         Modifier.fillMaxSize().background(Color.Black)
+            .onSizeChanged { boxW = it.width; boxH = it.height }
             .focusRequester(rootFocus)
             .onFocusChanged { rootFocused = it.isFocused }
             .focusable()
             // Toque de fundo na raiz: os botões e a barra consomem o próprio toque,
             // então pausar/continuar não é mais engolido pelo "mostrar controles".
-            .pointerInput(Unit) {
+            .pointerInput(req) {
                 detectDirectTaps(
                     onTap = { tapOn.value() },
                     onDoubleTap = { off -> tapDouble.value(off, size.width) },
+                    onPinchStart = { pinchStartState.value() },
+                    onPinch = { factor -> pinchMoveState.value(factor) },
+                    onPinchEnd = { factor -> pinchEndState.value(factor) },
                 )
             }
             .onKeyEvent { ev ->
@@ -1137,6 +1339,11 @@ fun PlayerOverlay(
                 }
             },
     ) {
+        // Valores do zoom lidos no corpo da composição para o AndroidView ser
+        // atualizado a cada quadro da pinça/animação.
+        val zoomNow = zoom
+        val zoomModeNow = useZoomMode
+        val fillNow = fillScale
         // Cada fonte tem o seu ExoPlayer: a tela de vídeo precisa trocar de player junto,
         // senão ela ficava ligada num player já encerrado e só mostrava preto.
         AndroidView(
@@ -1154,7 +1361,26 @@ fun PlayerOverlay(
             },
             update = { v ->
                 if (v.player !== exo) v.player = exo
-                v.subtitleView?.let { styleSubs(it, ProfilePrefs.subSize(profile), ProfilePrefs.subStyle(profile)) }
+                // No modo preenchido usamos o ZOOM nativo do PlayerView (imagem na
+                // resolução toda). O contentFrame é escalado para acompanhar a pinça:
+                // no FIT a base é o vídeo ajustado; no ZOOM a base já é a tela coberta
+                // (fillScale vezes maior), então a escala vira zoom/fillScale.
+                val zoomedMode = zoomModeNow && fillNow > 1.01f
+                v.resizeMode = if (zoomedMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                val zEff = zoomNow.coerceIn(1f, fillNow)
+                val frameScale = if (zoomedMode) zEff / fillNow else zEff
+                (v.videoSurfaceView?.parent as? AspectRatioFrameLayout)?.let { frame ->
+                    frame.scaleX = frameScale
+                    frame.scaleY = frameScale
+                }
+                v.subtitleView?.let { sub ->
+                    styleSubs(sub, ProfilePrefs.subSize(profile), ProfilePrefs.subStyle(profile))
+                    // As legendas continuam no lugar e no tamanho do modo normal,
+                    // sem ampliar junto com a imagem (a escala efetiva do vídeo é zEff).
+                    val subScale = 1f / zEff
+                    sub.scaleX = subScale
+                    sub.scaleY = subScale
+                }
             },
         )
 
