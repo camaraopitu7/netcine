@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
@@ -34,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -799,6 +802,8 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     val trailerCtl = remember(m.id) { TrailerController() }
     val play = remember { FocusRequester() }
     val memory = remember { TvFocusMemory() }
+    val listState = rememberLazyListState()
+    val headerPx = with(LocalDensity.current) { 400.dp.roundToPx() }
 
     LaunchedEffect(m.id) {
         // Só o trailer principal: a lista completa não é usada na TV e
@@ -829,9 +834,28 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
             trailerPlayFocused = false
         }
     }
+    // Pausa automática ao rolar: basta o trailer perder 25% da altura; para
+    // retomar sozinho ele precisa voltar ao topo (offset 0 e primeiro item).
+    val trailerNear by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex == 0 &&
+                listState.firstVisibleItemScrollOffset < (headerPx * 0.25f).toInt()
+        }
+    }
+    val trailerAtTop by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        }
+    }
+    var trailerVisible by remember(m.id) { mutableStateOf(true) }
+    LaunchedEffect(trailerNear, trailerAtTop, m.id) {
+        if (!trailerNear) trailerVisible = false
+        else if (trailerAtTop) trailerVisible = true
+    }
+    val trailerPlaying = trailerOn && trailerVisible && !trailerPaused
     // Marca "trailer visto" quando o player está realmente tocando no topo.
-    LaunchedEffect(trailerOn, trailerStarted, trailerPaused, m.id) {
-        if (trailerOn && trailerStarted && !trailerPaused) vm.trailerSeen(m)
+    LaunchedEffect(trailerOn, trailerStarted, trailerPaused, trailerPlaying, m.id) {
+        if (trailerOn && trailerStarted && trailerPlaying) vm.trailerSeen(m)
     }
     // Se os controles sumirem com o foco no botão do trailer, o controle remoto pode
     // ficar sem alvo: devolve o foco ao botão principal antes de esconder.
@@ -842,11 +866,14 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
         }
         trailerControls = false
     }
-    LaunchedEffect(trailerControls, trailerPaused, trailerTouch, trailerStarted, trailerPlayFocused) {
-        if (trailerStarted && trailerControls && !trailerPaused && !trailerPlayFocused) {
+    LaunchedEffect(trailerControls, trailerPaused, trailerTouch, trailerStarted, trailerPlayFocused, trailerVisible) {
+        if (trailerStarted && trailerControls && trailerPlaying && !trailerPlayFocused) {
             delay(4000)
             hideTrailerControls()
         }
+    }
+    LaunchedEffect(trailerVisible) {
+        if (!trailerVisible && trailerStarted) hideTrailerControls()
     }
 
     fun playMain() {
@@ -859,7 +886,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     }
 
     Box(Modifier.fillMaxSize().background(Color(0xFF141414))) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 48.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 48.dp)) {
             item {
                 Box(Modifier.fillMaxWidth().height(400.dp).background(Color.Black).clipToBounds()) {
                     Cover(
@@ -876,14 +903,14 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                                 TrailerPlayer(
                                     clip = activeClip, sound = sound,
                                     modifier = Modifier.fillMaxSize(),
-                                    playing = !trailerPaused,
+                                    playing = trailerPlaying,
                                     controller = trailerCtl,
                                     onFailed = { vm.trailerFailed(m, activeClip) },
                                 )
                             }
                             TrailerOverlay(
                                 controller = trailerCtl,
-                                paused = trailerPaused,
+                                paused = trailerPaused || !trailerVisible,
                                 controlsShown = trailerControls || !trailerStarted,
                                 soundOn = sound,
                                 onTap = {
@@ -893,8 +920,12 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                                     if (!trailerStarted) {
                                         trailerStarted = true
                                         trailerPaused = false
+                                        trailerVisible = true
+                                    } else if (trailerPlaying) {
+                                        trailerPaused = true
                                     } else {
-                                        trailerPaused = !trailerPaused
+                                        trailerPaused = false
+                                        trailerVisible = true
                                     }
                                     touchTrailer()
                                 },
@@ -960,25 +991,21 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                                     color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    ProgressLine(frac, Modifier.weight(1f))
-                                    val rem = if (t.isNext) "Próximo episódio" else if (e != null) "Tempo restante: ${remainingLabel(e.pos, e.dur)}" else ""
-                                    if (rem.isNotBlank()) Text(
-                                        rem, color = Color.White.copy(alpha = 0.78f), fontSize = 13.sp,
-                                        maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 12.dp),
-                                    )
-                                }
+                                TvRemainingRow(
+                                    frac = frac,
+                                    label = when {
+                                        t.isNext -> "Próximo\nepisódio"
+                                        e != null -> "Tempo\nrestante: ${remainingLabel(e.pos, e.dur)}"
+                                        else -> ""
+                                    },
+                                )
                             }
                         } else if (!isSeries && t.resume) {
                             t.entry?.let { e ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    ProgressLine(if (e.dur > 0) e.pos.toFloat() / e.dur else 0f, Modifier.weight(1f))
-                                    Text(
-                                        "Tempo restante: ${remainingLabel(e.pos, e.dur)}",
-                                        color = Color.White.copy(alpha = 0.78f), fontSize = 13.sp,
-                                        maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 12.dp),
-                                    )
-                                }
+                                TvRemainingRow(
+                                    frac = if (e.dur > 0) e.pos.toFloat() / e.dur else 0f,
+                                    label = "Tempo\nrestante: ${remainingLabel(e.pos, e.dur)}",
+                                )
                             }
                         }
                         // Série já iniciada: a sinopse principal é a do episódio em
@@ -990,8 +1017,19 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                         if (synopsis.isNotBlank()) Text(synopsis, color = Color.White, fontSize = 15.sp, lineHeight = 22.sp)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (m.cast.isNotEmpty()) TvLabeled("Elenco", m.cast.take(4).joinToString(", ") + if (m.cast.size > 4) ", mais" else "")
-                        m.director?.takeIf { it.isNotBlank() }?.let { TvLabeled(if (isSeries) "Criação" else "Direção", it) }
+                        if (m.cast.isNotEmpty()) TvLabeled("Estrelando", m.cast.take(3).joinToString(", ") + if (m.cast.size > 3) "... mais" else "")
+                        if (isSeries) {
+                            val creators = m.creators.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                            if (creators.isNotEmpty()) TvLabeled("Criação", creators.joinToString(", "))
+                        } else {
+                            val rawDirector = m.director?.takeIf { it.isNotBlank() }
+                                ?: m.creators.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                                    .joinToString(", ").takeIf { it.isNotBlank() }
+                            if (!rawDirector.isNullOrBlank()) {
+                                val directors = rawDirector.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(", ")
+                                TvLabeled("Direção", directors.ifBlank { rawDirector })
+                            }
+                        }
                         if (m.genres.isNotEmpty()) TvLabeled("Gêneros", m.genres.joinToString(", ") { genrePt(it) })
                     }
                 }
@@ -1024,6 +1062,18 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TvRemainingRow(frac: Float, label: String, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        ProgressLine(frac, Modifier.weight(1f))
+        if (label.isNotBlank()) Text(
+            label, color = Color.White.copy(alpha = 0.78f), fontSize = 13.sp, lineHeight = 17.sp,
+            textAlign = TextAlign.End, maxLines = 2, softWrap = false,
+            modifier = Modifier.padding(start = 16.dp),
+        )
     }
 }
 

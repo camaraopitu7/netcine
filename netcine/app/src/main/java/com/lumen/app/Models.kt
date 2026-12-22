@@ -83,6 +83,8 @@ data class Meta(
     val genres: List<String> = emptyList(),
     val videos: List<Video> = emptyList(),
     val cast: List<String> = emptyList(),
+    /** Criadores reais da série (TVmaze "Creator" ou campo explícito do add-on). */
+    val creators: List<String> = emptyList(),
     val director: String? = null,
     /** Classificação indicativa (ex.: "16", "TV-MA"), quando o add-on informa. */
     val ageRating: String? = null,

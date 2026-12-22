@@ -382,8 +382,73 @@ object AddonApi {
                 else o.str("genres")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
             },
             videos = videos,
-            cast = o.optJSONArray("cast")?.strList() ?: emptyList(),
-            director = o.optJSONArray("director")?.strList()?.joinToString(", ") ?: o.str("director"),
+            cast = run {
+                fun readPeople(key: String): List<String> {
+                    val arr = o.optJSONArray(key)
+                    if (arr != null) {
+                        val out = ArrayList<String>()
+                        for (i in 0 until arr.length()) {
+                            val n = when (val v = arr.opt(i)) {
+                                is String -> v
+                                is JSONObject -> v.str("name") ?: v.str("title")
+                                else -> null
+                            }?.trim()
+                            if (!n.isNullOrEmpty() && n !in out) out += n
+                        }
+                        return out
+                    }
+                    val raw = o.opt(key)
+                    return if (raw is String) {
+                        raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                    } else emptyList()
+                }
+                val direct = readPeople("cast")
+                if (direct.isNotEmpty()) direct else readPeople("credits_cast")
+            },
+            // Criadores explícitos quando o add-on oferece o campo certo. Nunca
+            // derivamos "Criação" de director/writer do add-on: em séries esses
+            // campos costumam ser diretores de episódio ou roteiristas convidados.
+            creators = run {
+                val out = ArrayList<String>()
+                for (key in listOf("creators", "creator")) {
+                    val arr = o.optJSONArray(key)
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val n = when (val v = arr.opt(i)) {
+                                is String -> v
+                                is JSONObject -> v.str("name") ?: v.str("title")
+                                else -> null
+                            }?.trim()
+                            if (!n.isNullOrEmpty() && n !in out) out += n
+                        }
+                    } else {
+                        val raw = o.opt(key)
+                        if (raw is String) {
+                            raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                                .forEach { if (it !in out) out += it }
+                        }
+                    }
+                }
+                out
+            },
+            director = run {
+                val arr = o.optJSONArray("director")
+                if (arr != null) {
+                    val out = ArrayList<String>()
+                    for (i in 0 until arr.length()) {
+                        val n = when (val v = arr.opt(i)) {
+                            is String -> v
+                            is JSONObject -> v.str("name") ?: v.str("title")
+                            else -> null
+                        }?.trim()
+                        if (!n.isNullOrEmpty() && n !in out) out += n
+                    }
+                    out.joinToString(", ").takeIf { it.isNotEmpty() }
+                } else {
+                    val raw = o.opt("director")
+                    if (raw is String) raw.trim().takeIf { it.isNotEmpty() } else null
+                }
+            },
             ageRating = (o.str("certification") ?: o.str("contentRating") ?: o.str("classification") ?: o.str("rated"))
                 ?.takeIf { it.isNotBlank() && !it.equals("N/A", true) && !it.equals("Not Rated", true) },
             posterShape = o.str("posterShape")?.takeIf { it.isNotBlank() },
@@ -404,9 +469,15 @@ object AddonApi {
      */
     private fun pathId(id: String): String = Uri.encode(id).replace("%3A", ":")
 
+    // Guarda o Cinemeta consultado (rápido ou como add-on) para não repetir a
+    // mesma chamada ao completar elenco/direção poucos instantes depois.
+    private val cinemetaCache = java.util.concurrent.ConcurrentHashMap<String, Meta>()
+
     /** Metadados completos do Cinemeta pelo id IMDb: caminho rápido para os episódios de uma série. */
     suspend fun cinemetaMeta(type: String, id: String): Meta? =
         withContext(Dispatchers.Default) {
+            val key = "$type:$id"
+            cinemetaCache[key]?.let { return@withContext it }
             runCatching {
                 val body = Http.get("https://v3-cinemeta.strem.io/meta/$type/${pathId(id)}.json", retries = 1)
                 val o = JSONObject(body).optJSONObject("meta") ?: return@runCatching null
@@ -417,7 +488,7 @@ object AddonApi {
                         logo = m.logo?.let { Artwork.logo(it) },
                     )
                 }
-            }.getOrNull()
+            }.getOrNull()?.also { cinemetaCache[key] = it }
         }
 
     /** Monta a URL de um recurso mantendo a configuração que vem depois de "?" no manifest. */

@@ -347,6 +347,7 @@ class Repository(private val context: Context) {
         put("runtime", m.runtime ?: JSONObject.NULL)
         put("genres", JSONArray(m.genres))
         put("cast", JSONArray(m.cast))
+        put("creators", JSONArray(m.creators))
         put("director", m.director ?: JSONObject.NULL)
         put("ageRating", m.ageRating ?: JSONObject.NULL)
         put("posterShape", m.posterShape ?: JSONObject.NULL)
@@ -472,7 +473,16 @@ class Repository(private val context: Context) {
                 async {
                     a to limited(4_000) {
                         runCatching {
-                            if (a.builtin) ArchiveSource.meta(id) else AddonApi.meta(a, type, id)
+                            if (a.builtin) {
+                                ArchiveSource.meta(id)
+                            } else if (a.id.equals("com.linvo.cinemeta", true) ||
+                                a.baseUrl.contains("cinemeta.strem.io", ignoreCase = true)
+                            ) {
+                                // Passa pelo mesmo cache usado para completar créditos.
+                                AddonApi.cinemetaMeta(type, id)
+                            } else {
+                                AddonApi.meta(a, type, id)
+                            }
                         }.getOrNull()
                     }
                 }
@@ -494,6 +504,7 @@ class Repository(private val context: Context) {
             runtime = base.runtime ?: other.firstNotNullOfOrNull { it.runtime },
             genres = base.genres.ifEmpty { other.firstNotNullOfOrNull { it.genres.takeIf { g -> g.isNotEmpty() } } ?: emptyList() },
             cast = base.cast.ifEmpty { other.firstNotNullOfOrNull { it.cast.takeIf { c -> c.isNotEmpty() } } ?: emptyList() },
+            creators = base.creators.ifEmpty { other.firstNotNullOfOrNull { it.creators.takeIf { c -> c.isNotEmpty() } } ?: emptyList() },
             director = base.director ?: other.firstNotNullOfOrNull { it.director },
             ageRating = base.ageRating ?: other.firstNotNullOfOrNull { it.ageRating },
             posterShape = base.posterShape ?: other.firstNotNullOfOrNull { it.posterShape },
@@ -555,6 +566,7 @@ class Repository(private val context: Context) {
             genres = (rich.genres + poor.genres).distinct(),
             videos = mergeVideoLists(rich.videos, poor.videos),
             cast = (rich.cast + poor.cast).distinct(),
+            creators = (rich.creators + poor.creators).distinct(),
             director = rich.director ?: poor.director,
             ageRating = rich.ageRating ?: poor.ageRating,
             posterShape = rich.posterShape ?: poor.posterShape,

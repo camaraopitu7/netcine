@@ -135,7 +135,7 @@ private fun isBareMeta(m: Meta): Boolean {
     return titleYear(m) == null &&
         m.poster.isNullOrBlank() && m.background.isNullOrBlank() && m.logo.isNullOrBlank() &&
         desc.isEmpty() && m.rating.isNullOrBlank() && m.runtime.isNullOrBlank() &&
-        m.genres.isEmpty() && m.videos.isEmpty() && m.cast.isEmpty() &&
+        m.genres.isEmpty() && m.videos.isEmpty() && m.cast.isEmpty() && m.creators.isEmpty() &&
         m.director.isNullOrBlank() && m.ageRating.isNullOrBlank()
 }
 
@@ -194,6 +194,7 @@ internal fun metaQuality(m: Meta): Int {
         (if (!m.releaseInfo.isNullOrBlank()) 4 else 0) +
         (if (!m.runtime.isNullOrBlank()) 2 else 0) +
         minOf(5, m.cast.size) +
+        minOf(3, m.creators.size) +
         (if (!m.director.isNullOrBlank()) 2 else 0) +
         (if (!m.ageRating.isNullOrBlank()) 2 else 0) +
         (if (metaImdbId(m) != null) 6 else 0)
@@ -239,6 +240,7 @@ internal fun combineMeta(a: Meta, b: Meta): Meta {
         genres = genres,
         videos = mergeVideoLists(best.videos, other.videos),
         cast = (best.cast + other.cast).distinct(),
+        creators = (best.creators + other.creators).distinct(),
         director = best.director ?: other.director,
         ageRating = best.ageRating ?: other.ageRating,
         posterShape = best.posterShape ?: other.posterShape,

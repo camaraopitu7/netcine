@@ -70,8 +70,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumen.app.AppViewModel
@@ -96,6 +100,29 @@ internal fun remainingLabel(posMs: Long, durMs: Long): String {
         val r = m % 60
         if (r == 0L) "${h}h" else "${h}h ${r}m"
     } else "${m}m"
+}
+
+/**
+ * Linha do andamento ("T2:E6 ...") igual à referência: barra fina longa à esquerda
+ * e o tempo restante em duas linhas, alinhado à direita ("Tempo" / "restante: 51m").
+ */
+@Composable
+private fun RemainingRow(frac: Float, label: String, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        ProgressLine(frac, Modifier.weight(1f))
+        if (label.isNotBlank()) {
+            Text(
+                label,
+                color = Color(0xFF9A9AA5),
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+                textAlign = TextAlign.End,
+                maxLines = 2,
+                softWrap = false,
+                modifier = Modifier.padding(start = 20.dp),
+            )
+        }
+    }
 }
 
 /** Faixa preta no topo dos detalhes, como na inspiração: voltar à esquerda e transmitir à direita. */
@@ -150,6 +177,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
     // num array comum evita acordar a composição a cada quadro de rolagem.
     val rowTop = remember { floatArrayOf(0f) }
     val inList = vm.inList(m)
+    var castExpanded by remember(m.id) { mutableStateOf(false) }
     var seasonOpen by remember { mutableStateOf(false) }
     var rateOpen by remember { mutableStateOf(false) }
     val rating = vm.ratingOf(m)
@@ -200,13 +228,24 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
         }
     }
     var headerPx by remember { mutableStateOf(1) }
-    // derivedStateOf: só recompõe quando o trailer realmente entra ou sai da tela,
-    // e não a cada pixel rolado (era isso que deixava a rolagem dos detalhes pesada).
-    val trailerVisible by remember {
+    // derivedStateOf: só recompõe quando o trailer realmente entra ou sai do foco,
+    // e não a cada pixel rolado. Para pausar basta o trailer perder 25% da altura;
+    // para voltar a tocar ele precisa estar totalmente de volta no topo.
+    val trailerNear by remember {
         derivedStateOf {
             listState.firstVisibleItemIndex == 0 &&
-                (headerPx <= 16 || listState.firstVisibleItemScrollOffset < (headerPx * 0.7f).toInt())
+                (headerPx <= 16 || listState.firstVisibleItemScrollOffset < (headerPx * 0.25f).toInt())
         }
+    }
+    val trailerAtTop by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        }
+    }
+    var trailerVisible by remember(m.id) { mutableStateOf(true) }
+    LaunchedEffect(trailerNear, trailerAtTop, m.id) {
+        if (!trailerNear) trailerVisible = false
+        else if (trailerAtTop) trailerVisible = true
     }
     val trailerPlaying = trailerOn && trailerVisible
     // Marca "trailer visto" só quando o player foi iniciado pela pessoa e está tocando.
@@ -283,18 +322,23 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                                 }
                                 TrailerOverlay(
                                     controller = trailerCtl,
-                                    paused = trailerPaused,
+                                    paused = trailerPaused || !trailerVisible,
                                     controlsShown = trailerControls || !trailerStarted,
                                     soundOn = sound,
                                     onTap = {
                                         if (trailerControls && trailerStarted) trailerControls = false else touchTrailer()
                                     },
                                     onTogglePause = {
+                                        val actuallyPlaying = trailerStarted && trailerPlaying && !trailerPaused
                                         if (!trailerStarted) {
                                             trailerStarted = true
                                             trailerPaused = false
+                                            trailerVisible = true
+                                        } else if (actuallyPlaying) {
+                                            trailerPaused = true
                                         } else {
-                                            trailerPaused = !trailerPaused
+                                            trailerPaused = false
+                                            trailerVisible = true
                                         }
                                         touchTrailer()
                                     },
@@ -358,32 +402,29 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                     if (isSeries && t.video != null && t.resume) {
                         val e = t.entry
                         val frac = if (t.isNext) 0f else if (e != null && e.dur > 0) e.pos.toFloat() / e.dur else 0f
-                        // Como no print: episódio em destaque acima da barra fina e o
-                        // tempo restante à direita, sem cartão cinza ao redor.
+                        // Igual à referência: episódio em destaque, barra fina mais longa e
+                        // "Tempo / restante: 51m" em duas linhas à direita, sem cartão.
                         Column(Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 "T${t.video.season}:E${t.video.episode} \"${vm.title(t.video.title)}\"",
                                 fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 20.sp,
                             )
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                ProgressLine(frac, Modifier.weight(1f))
-                                val rem = if (t.isNext) "Próximo episódio" else if (e != null) "Tempo restante: ${remainingLabel(e.pos, e.dur)}" else ""
-                                if (rem.isNotBlank()) Text(
-                                    rem, color = Color(0xFFB5B5BC), fontSize = 12.5.sp,
-                                    maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 10.dp),
-                                )
-                            }
+                            RemainingRow(
+                                frac = frac,
+                                label = when {
+                                    t.isNext -> "Próximo\nepisódio"
+                                    e != null -> "Tempo\nrestante: ${remainingLabel(e.pos, e.dur)}"
+                                    else -> ""
+                                },
+                            )
                         }
                     } else if (!isSeries && t.resume) {
                         t.entry?.let { e ->
-                            Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                ProgressLine(if (e.dur > 0) e.pos.toFloat() / e.dur else 0f, Modifier.weight(1f))
-                                Text(
-                                    "Tempo restante: ${remainingLabel(e.pos, e.dur)}",
-                                    color = Color(0xFFB5B5BC), fontSize = 12.5.sp,
-                                    maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 10.dp),
-                                )
-                            }
+                            RemainingRow(
+                                frac = if (e.dur > 0) e.pos.toFloat() / e.dur else 0f,
+                                label = "Tempo\nrestante: ${remainingLabel(e.pos, e.dur)}",
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
                         }
                     }
 
@@ -398,10 +439,49 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                         synopsis, color = Color(0xFFD4D4D8), fontSize = 13.5.sp, lineHeight = 19.sp,
                     )
                     if (m.cast.isNotEmpty()) {
-                        Text("Elenco: " + m.cast.take(6).joinToString(", "), color = Muted, fontSize = 12.5.sp, lineHeight = 18.sp)
+                        // Como no print: até 3 nomes e "... mais" (toque expande/recolhe).
+                        val expandable = m.cast.size > 3
+                        val shownCast = if (castExpanded) m.cast else m.cast.take(3)
+                        Text(
+                            buildAnnotatedString {
+                                append("Estrelando: ")
+                                append(shownCast.joinToString(", "))
+                                if (expandable) {
+                                    withStyle(SpanStyle(color = Color(0xFFC7C7CC))) {
+                                        append(if (castExpanded) "... menos" else "... mais")
+                                    }
+                                }
+                            },
+                            color = Muted, fontSize = 12.5.sp, lineHeight = 18.sp,
+                            modifier = Modifier.clickable(enabled = expandable) { castExpanded = !castExpanded },
+                        )
                     }
-                    m.director?.takeIf { it.isNotBlank() }?.let {
-                        Text((if (isSeries) "Criação: " else "Direção: ") + it, color = Muted, fontSize = 12.5.sp)
+                    // Só mostra criadores reais já verificados (TVmaze "Creator" ou
+                    // campo explícito do add-on). Em séries nunca usa director/writer
+                    // do add-on: esses campos costumam ser de episódios isolados.
+                    if (isSeries) {
+                        val creators = m.creators.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                        if (creators.isNotEmpty()) {
+                            Text(
+                                "Criação: " + creators.joinToString(", "),
+                                color = Muted, fontSize = 12.5.sp, lineHeight = 18.sp,
+                            )
+                        }
+                    } else {
+                        // Direção do filme: diretor verificado (Cinemeta/IMDb ou add-on).
+                        // Se só houver "creators"/"creator" no add-on, usa como direção.
+                        val rawDirector = m.director?.takeIf { it.isNotBlank() }
+                            ?: m.creators.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                                .joinToString(", ").takeIf { it.isNotBlank() }
+                        if (!rawDirector.isNullOrBlank()) {
+                            // Vários diretores vêm separados por vírgula; normaliza espaços
+                            // e repete nomes sem duplicar.
+                            val directors = rawDirector.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(", ")
+                            Text(
+                                "Direção: " + directors.ifBlank { rawDirector },
+                                color = Muted, fontSize = 12.5.sp, lineHeight = 18.sp,
+                            )
+                        }
                     }
                     if (m.genres.isNotEmpty()) Text("Gêneros: " + m.genres.joinToString(", ") { genrePt(it) }, color = Muted, fontSize = 12.5.sp)
 

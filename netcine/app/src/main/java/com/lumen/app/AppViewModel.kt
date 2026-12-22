@@ -389,6 +389,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val trailerLists = mutableStateMapOf<String, List<TrailerClip>>()
     private val trailerListCache = ConcurrentHashMap<String, List<TrailerClip>>()
     private val runtimeLoading = ConcurrentHashMap.newKeySet<String>()
+    private val creditsLoading = ConcurrentHashMap.newKeySet<String>()
     private val trailerQuickLoading = HashSet<String>()
     private val trailerFullLoading = HashSet<String>()
     private val trailerFailedIds = ConcurrentHashMap<String, MutableSet<String>>()
@@ -2541,7 +2542,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         logo = got.logo ?: seed.logo,
         description = got.description ?: seed.description,
         releaseInfo = got.releaseInfo ?: seed.releaseInfo,
+        rating = got.rating ?: seed.rating,
+        runtime = got.runtime ?: seed.runtime,
         genres = got.genres.ifEmpty { seed.genres },
+        videos = got.videos.ifEmpty { seed.videos },
+        cast = got.cast.ifEmpty { seed.cast },
+        creators = got.creators.ifEmpty { seed.creators },
+        director = got.director ?: seed.director,
+        ageRating = got.ageRating ?: seed.ageRating,
         posterShape = got.posterShape ?: seed.posterShape,
     )
 
@@ -2554,6 +2562,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             d.loading = false
             enrichEpisodeRuntimes(d, upd)
             warmTranslations(upd)
+            enrichCredits(d, upd)
         }
         curMeta?.takeIf { it.id == seed.id }?.let { cur ->
             curMeta = combineMeta(cur, mergedSeed)
@@ -2612,6 +2621,54 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Completa elenco, direção e criadores com fontes verificadas, em segundo
+     * plano, sem atrasar a abertura. Elenco/direção vêm do Cinemeta (IMDb); os
+     * criadores de séries vêm da TVmaze (apenas função "Creator"), nunca de
+     * writer/director improvisado. Se o add-on já trouxe tudo, não faz chamada.
+     */
+    private fun enrichCredits(d: DetailState, m: Meta) {
+        val imdb = Artwork.imdbId(m.id) ?: return
+        val needCast = m.cast.isEmpty()
+        val needCreators = m.type == "series" && m.creators.isEmpty()
+        val needDirector = m.type == "movie" && m.director.isNullOrBlank()
+        if (!needCast && !needCreators && !needDirector) return
+        val loadKey = "${m.type}:${m.id}"
+        if (!creditsLoading.add(loadKey)) return
+        viewModelScope.launch(safeHandler) {
+            try {
+                coroutineScope {
+                    val seriesD = if (m.type == "series" && (needCreators || needCast)) async {
+                        withTimeoutOrNull(5_000) { SeriesCredits.fetch(imdb) }
+                    } else null
+                    val cmD = if (needCast || needDirector) async {
+                        withTimeoutOrNull(4_500) { AddonApi.cinemetaMeta(m.type, imdb) }
+                    } else null
+                    val series = seriesD?.await()
+                    val cm = cmD?.await()
+                    detail?.takeIf { it.seed.id == m.id }?.let { cur ->
+                        val base = cur.meta ?: return@let
+                        val cast = if (base.type == "series") {
+                            (base.cast + cm?.cast.orEmpty() + series?.cast.orEmpty()).distinct()
+                        } else {
+                            base.cast.ifEmpty { cm?.cast.orEmpty() }
+                        }
+                        val creators = if (base.type == "series") {
+                            base.creators.ifEmpty { series?.creators.orEmpty() }
+                        } else base.creators
+                        val director = if (base.type == "movie") {
+                            cm?.director?.takeIf { it.isNotBlank() } ?: base.director
+                        } else base.director
+                        val upd = base.copy(cast = cast, creators = creators, director = director)
+                        if (upd != base) cur.meta = upd
+                    }
+                }
+            } finally {
+                creditsLoading.remove(loadKey)
+            }
+        }
+    }
+
     fun openDetail(m: Meta) {
         // Guarda exatamente a tela atual (inclusive a aba/coleção do título anterior
         // e a aba de origem) para o voltar refazer o caminho passo a passo.
@@ -2622,6 +2679,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         detail = d
         com.lumen.app.ui.Preload.warmBackdrop(getApplication<Application>().applicationContext, m)
         warmTranslations(m)
+        // Já busca elenco/direção/criadores que faltarem, em paralelo aos metadados.
+        enrichCredits(d, m)
         // Já começa a preparar as fontes do título (e legendas) antes mesmo de o
         // restante da tela carregar, para o "Assistir" abrir sem espera.
         if (Artwork.isLive(m.id, m.type) || m.type == "movie") {
@@ -2641,6 +2700,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 d.loading = false
                 enrichEpisodeRuntimes(d, merged)
                 warmTranslations(merged)
+                enrichCredits(d, merged)
             }
         }
         viewModelScope.launch(safeHandler) {
@@ -2651,26 +2711,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 target(m).video?.let { warmPlayback(m.type, it.id) }
             }
             val full = repo.meta(addons, m.type, m.id)
-            val shown = if (full != null) {
-                full.copy(
-                    poster = full.poster ?: m.poster,
-                    background = full.background ?: m.background,
-                    description = full.description ?: m.description,
-                    releaseInfo = full.releaseInfo ?: m.releaseInfo,
-                    genres = full.genres.ifEmpty { m.genres },
-                    posterShape = full.posterShape ?: m.posterShape,
-                )
-            } else m
+            val shown = if (full != null) withSeedMeta(m, full) else m
             val prev = d.meta
             val mergedShown = if (prev != null && prev !== m && prev !== shown) combineMeta(prev, shown) else shown
             d.meta = mergedShown
             d.loading = false
             enrichEpisodeRuntimes(d, mergedShown)
             if (mergedShown !== m) warmTranslations(mergedShown)
+            enrichCredits(d, mergedShown)
             // Algumas fontes abrem sem sinopse ou com episódios sem resumo. Nesse caso
             // procura o mesmo título em outra fonte (pelo nome) e completa os dados.
             val needsFill = mergedShown.description.isNullOrBlank() ||
-                (mergedShown.type == "series" && mergedShown.videos.any { it.overview.isNullOrBlank() })
+                (mergedShown.type == "series" && mergedShown.videos.any { it.overview.isNullOrBlank() }) ||
+                mergedShown.cast.isEmpty() ||
+                (mergedShown.type == "movie" && mergedShown.director.isNullOrBlank())
             if (needsFill) {
                 launch {
                     val extra = runCatching { repo.fallbackMeta(addons, mergedShown.type, mergedShown.id, mergedShown.name, mergedShown) }.getOrNull()
@@ -2680,6 +2734,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         d.meta = filled
                         enrichEpisodeRuntimes(d, filled)
                         warmTranslations(filled)
+                        enrichCredits(d, filled)
                     }
                 }
             }
