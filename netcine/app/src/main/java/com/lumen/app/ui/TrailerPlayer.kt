@@ -138,7 +138,7 @@ fun TrailerPlayer(
         // Começa a tocar com pouco buffer (primeiro quadro mais rápido) e mantém
         // uma reserva maior depois, para o clipe não engasgar no meio.
         val load = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(8_000, 30_000, 800, 2_000)
+            .setBufferDurationsMs(4_000, 20_000, 350, 900)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         ExoPlayer.Builder(context)

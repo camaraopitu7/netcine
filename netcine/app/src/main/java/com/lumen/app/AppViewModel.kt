@@ -1057,6 +1057,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Dispara já as buscas pelo nome informado enquanto os nomes localizados
         // (quando ainda não estão no dicionário) são resolvidos em paralelo: o
         // primeiro trailer começa sem esperar essa etapa.
+        val known = Titles.titleSearchNames(m.name)
         val baseQueries = listOf(
             "${m.name} trailer dublado",
             "${m.name} trailer oficial dublado",
@@ -1065,23 +1066,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val baseJob = async {
             coroutineScope { baseQueries.map { q -> async { search(q, 8) } }.awaitAll().flatten() }
         }
-        val aliases = aliasesFor(m, year)
+        // A localização do título roda em paralelo, mas não segura o caminho feliz.
+        val aliasJob = async { aliasesFor(m, year) }
+        val baseRaw = baseJob.await()
+        // Se as buscas pelo próprio nome já trouxeram um trailer dublado relevante,
+        // começa já: não espera a localização do título (até 2,4 s de rede) nem as
+        // buscas extras por aliases.
+        val baseRanked = rankedRelevant(baseRaw, known.ifEmpty { listOf(m.name) }, year, isSeries, ::ok)
+        if (baseRanked.any { isDubbed(it) }) {
+            return@coroutineScope labelClips(bestLanguageClips(baseRanked).take(3))
+        }
+        val aliases = aliasJob.await()
         val aliasNames = aliases.drop(1)
             .filter { SearchRank.norm(it) != SearchRank.norm(m.name) }
             .take(3)
         // Várias formas de pedir o trailer dublado: quando existe versão dublada,
         // ela aparece mesmo que a busca por uma frase só traga trailer original.
-        val firstQueries = (listOf(
-            "${m.name} trailer dublado",
-            "${m.name} trailer oficial dublado",
-            "${m.name} dublado",
-        ) + aliasNames.take(2).flatMap { listOf("$it trailer dublado", "$it dublado") })
+        val firstQueries = (baseQueries + aliasNames.take(2).flatMap { listOf("$it trailer dublado", "$it dublado") })
             .distinct().take(6)
         val aliasFirst = firstQueries.filterNot { it in baseQueries }
         val aliasFirstJob = async {
             coroutineScope { aliasFirst.map { q -> async { search(q, 8) } }.awaitAll().flatten() }
         }
-        val first = baseJob.await() + aliasFirstJob.await()
+        val first = baseRaw + aliasFirstJob.await()
         var list = rankedRelevant(first, aliases, year, isSeries, ::ok)
         // Só para cedo quando já achou dublado; senão procura o trailer em português
         // (legendado/oficial) e pelos nomes originais antes de desistir.
@@ -1129,7 +1136,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val cur = trailerCache[key]
                     trailerCache[key] = cur?.takeIf { id -> merged.any { it.id == id } } ?: merged.first().id
                     TrailerSources.saveList(key, merged)
-                    viewModelScope.launch(safeHandler) { runCatching { TrailerSources.resolve(merged.first()) } }
+                    prefetchTrailerStreams(merged)
                 } else {
                     trailerListCache[key] = emptyList()
                     if (trailerLists[key].isNullOrEmpty()) {
@@ -1280,7 +1287,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (!saved.isNullOrEmpty()) {
                 trailerLists[key] = saved
                 trailerCache[key] = saved.first().id
-                viewModelScope.launch(safeHandler) { runCatching { TrailerSources.resolve(saved.first()) } }
+                prefetchTrailerStreams(saved)
                 return
             }
         }
@@ -1294,7 +1301,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     trailerCache[key] = list.first().id
                     TrailerSources.saveList(key, list)
                     // Já resolve o endereço do vídeo enquanto a tela de detalhes monta.
-                    viewModelScope.launch(safeHandler) { runCatching { TrailerSources.resolve(list.first()) } }
+                    prefetchTrailerStreams(list)
                 } else if (trailerLists[key] == null) {
                     trailerLists[key] = emptyList()
                     trailerCache[key] = ""
@@ -1309,6 +1316,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (trailerCache[key] == null && trailerListCache[key] == null) trailerCache[key] = ""
         } finally {
             trailerQuickLoading.remove(key)
+        }
+    }
+
+    /** Já resolve o primeiro endereço (e o reserva, em paralelo) para o trailer abrir rápido. */
+    private fun prefetchTrailerStreams(list: List<TrailerClip>) {
+        list.take(2).forEach { clip ->
+            viewModelScope.launch(safeHandler) { runCatching { TrailerSources.resolve(clip) } }
         }
     }
 
@@ -2677,6 +2691,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val d = DetailState(m)
         d.meta = m
         detail = d
+        // Procura o trailer já no toque do cartão, sem esperar a composição dos detalhes.
+        viewModelScope.launch(safeHandler) { runCatching { loadTrailer(m) } }
         com.lumen.app.ui.Preload.warmBackdrop(getApplication<Application>().applicationContext, m)
         warmTranslations(m)
         // Já busca elenco/direção/criadores que faltarem, em paralelo aos metadados.
@@ -2701,6 +2717,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 enrichEpisodeRuntimes(d, merged)
                 warmTranslations(merged)
                 enrichCredits(d, merged)
+                // Já prepara fontes e legendas do episódio que vai continuar.
+                target(merged).video?.let { v -> warmPlayback(merged.type, v.id) }
             }
         }
         viewModelScope.launch(safeHandler) {

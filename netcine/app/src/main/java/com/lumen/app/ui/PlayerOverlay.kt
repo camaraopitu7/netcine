@@ -518,13 +518,13 @@ fun PlayerOverlay(
     val exo = remember(req) {
         // O UA precisa ir também na mídia, não só no add-on.
         // Começa rápido, mas sem buffer tão curto que faça travar à toa: depois de
-        // uma pausa para reabastecer, volta com 1,2 s em vez de esperar mais.
+        // uma pausa para reabastecer, volta com 0,8 s em vez de esperar mais.
         val load = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                if (req.live) 800 else 15_000,
-                if (req.live) 12_000 else 60_000,
-                if (req.live) 250 else 500,
-                if (req.live) 600 else 1_200,
+                if (req.live) 600 else 8_000,
+                if (req.live) 10_000 else 50_000,
+                if (req.live) 200 else 300,
+                if (req.live) 450 else 800,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()

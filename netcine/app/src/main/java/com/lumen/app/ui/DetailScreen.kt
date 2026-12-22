@@ -189,7 +189,9 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
     // autoplay está ligado no perfil.
     var trailerPaused by remember(m.id) { mutableStateOf(false) }
     var trailerStarted by remember(m.id) { mutableStateOf(false) }
-    var trailerControls by remember(m.id) { mutableStateOf(true) }
+    // O trailer começa limpo, sem overlay de pausa/barra: os controles só aparecem
+    // (e somem) quando a pessoa toca na área do vídeo.
+    var trailerControls by remember(m.id) { mutableStateOf(false) }
     var trailerTouch by remember(m.id) { mutableStateOf(0) }
     val trailerCtl = remember(m.id) { TrailerController() }
     var picked by remember(m.id) { mutableStateOf<String?>(null) }
@@ -217,14 +219,13 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
     val trailerOn = activeClip != null && vm.playing == null && ProfilePrefs.autoPreview(vm.user?.name)
     LaunchedEffect(activeClip?.id, trailerOn) {
         trailerCtl.reset()
-        trailerControls = true
+        trailerControls = false
         if (trailerOn && activeClip != null) {
             trailerStarted = true
             trailerPaused = false
         } else {
             trailerStarted = false
             trailerPaused = true
-            trailerControls = true
         }
     }
     var headerPx by remember { mutableStateOf(1) }
@@ -323,7 +324,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                                 TrailerOverlay(
                                     controller = trailerCtl,
                                     paused = trailerPaused || !trailerVisible,
-                                    controlsShown = trailerControls || !trailerStarted,
+                                    controlsShown = trailerControls,
                                     soundOn = sound,
                                     onTap = {
                                         if (trailerControls && trailerStarted) trailerControls = false else touchTrailer()

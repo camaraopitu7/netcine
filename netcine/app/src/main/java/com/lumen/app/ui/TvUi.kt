@@ -796,7 +796,8 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     // desligado por padrão); o player só é montado quando ele existe.
     var trailerPaused by remember(m.id) { mutableStateOf(false) }
     var trailerStarted by remember(m.id) { mutableStateOf(false) }
-    var trailerControls by remember(m.id) { mutableStateOf(true) }
+    // Começa limpo na TV também: os controles só aparecem ao tocar/OK no vídeo.
+    var trailerControls by remember(m.id) { mutableStateOf(false) }
     var trailerTouch by remember(m.id) { mutableStateOf(0) }
     var trailerPlayFocused by remember(m.id) { mutableStateOf(false) }
     val trailerCtl = remember(m.id) { TrailerController() }
@@ -824,7 +825,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     val trailerOn = activeClip != null && vm.playing == null && ProfilePrefs.autoPreview(vm.user?.name)
     LaunchedEffect(activeClip?.id, trailerOn) {
         trailerCtl.reset()
-        trailerControls = true
+        trailerControls = false
         if (trailerOn && activeClip != null) {
             trailerStarted = true
             trailerPaused = false
@@ -911,7 +912,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                             TrailerOverlay(
                                 controller = trailerCtl,
                                 paused = trailerPaused || !trailerVisible,
-                                controlsShown = trailerControls || !trailerStarted,
+                                controlsShown = trailerControls,
                                 soundOn = sound,
                                 onTap = {
                                     if (trailerControls && trailerStarted) hideTrailerControls() else touchTrailer()
