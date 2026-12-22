@@ -29,6 +29,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -83,6 +84,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         appSettings.wifiOnlyDownload = v
         downloads.wifiOnly = v
         dlWifiOnly = v
+        if (!v) viewModelScope.launch(safeHandler) { resumeWaiting() }
     }
     fun changeNotifications(v: Boolean) { notificationsOn = v; appSettings.notifications = v }
 
@@ -117,6 +119,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var homeRows by mutableStateOf<List<HomeRow>>(emptyList()); private set
     var homeLoading by mutableStateOf(true); private set
     var homeFilter by mutableStateOf<String?>(null)    // null, "series", "movie", "list"
+    // Estado da abertura preservado ao trocar de aba: não recria o destaque nem
+    // as linhas "Porque você..." a cada volta ao Início.
+    var homeHero by mutableStateOf<Meta?>(null); private set
+    var homeLikeLoved by mutableStateOf<List<Meta>>(emptyList()); private set
+    var homeSimilar by mutableStateOf<List<Meta>>(emptyList()); private set
+    fun updateHomeHero(m: Meta?) { homeHero = m }
+    fun updateHomeLikeLoved(list: List<Meta>) { homeLikeLoved = list }
+    fun updateHomeSimilar(list: List<Meta>) { homeSimilar = list }
 
     var query by mutableStateOf(""); private set
     var results by mutableStateOf<List<Meta>>(emptyList()); private set
@@ -269,21 +279,49 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var profileSheetInstant by mutableStateOf(false)
 
     /** Audiodescrição ligada para este título/série (escolha feita no menu do player). */
-    fun isAdTitle(m: Meta): Boolean = user?.adTitles?.contains(metaStateKey(m)) == true
+    fun isAdTitle(m: Meta): Boolean {
+        val u = user ?: return false
+        fun aliases(x: Meta): Set<String> = buildSet {
+            add(metaStateKey(x))
+            Artwork.imdbId(x.id)?.let { add("imdb:${it.lowercase()}"); add(it) }
+            add(x.id)
+            add(normalizeStateKey(x.id))
+        }
+        val target = aliases(m)
+        fun matches(x: Meta): Boolean {
+            val own = aliases(x)
+            return u.adTitles.any { it in target || it in own || normalizeStateKey(it) in target || normalizeStateKey(it) in own }
+        }
+        if (matches(m)) return true
+        val saved = (u.list + u.trailers + u.ratedTitles).firstOrNull { sameTitle(it.toMeta(), m) }?.toMeta()
+            ?: u.history.values.firstOrNull { sameTitle(it.toMeta(), m) }?.toMeta()
+            ?: return false
+        return matches(saved)
+    }
 
     /** Guarda a escolha de audiodescrição do título aberto; na série vale para todos os episódios. */
     fun setAdForCurrentTitle(on: Boolean) {
         val m = curMeta ?: return
         val key = metaStateKey(m)
-        if (user?.adTitles?.contains(key) == on) return
+        val raw = normalizeStateKey(m.id)
         update { u ->
-            u.copy(adTitles = if (on) u.adTitles + key else u.adTitles - key)
+            val saved = (u.list + u.trailers + u.ratedTitles).firstOrNull { sameTitle(it.toMeta(), m) }
+            val history = u.history.values.firstOrNull { sameTitle(it.toMeta(), m) }
+            val variants = setOfNotNull(
+                key, raw,
+                saved?.let { metaStateKey(it.toMeta()) }, saved?.let { normalizeStateKey(it.id) },
+                history?.let { metaStateKey(it.toMeta()) }, history?.let { normalizeStateKey(it.id) },
+            )
+            val rest = u.adTitles.filterNot { it in variants || normalizeStateKey(it) in variants }
+            u.copy(adTitles = if (on) (rest + key).toSet() else rest.toSet())
         }
     }
 
     private var searchJob: Job? = null
     private var homeJob: Job? = null
     private var playJob: Job? = null
+    /** Muda a cada troca/saída de perfil: invalida respostas atrasadas do perfil antigo. */
+    private var profileSession = 0L
     // Lidas e escritas por corrotinas diferentes (detalhe, player, catálogos).
     private val streamCache = ConcurrentHashMap<String, List<StreamItem>>()
     private val streamCacheAt = ConcurrentHashMap<String, Long>()
@@ -357,6 +395,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var recsJob: Job? = null
     private var recsBuiltFor: String? = null
     private var recSearchSeed: List<Meta> = emptyList()
+    /** Recomendações disparadas durante o player: só atualiza quando a reprodução acaba. */
+    private var recsAfterPlay = false
+    private var metaMergeJob: Job? = null
+    private var profileEntered = false
+    private val pendingTr = LinkedHashSet<String>()
 
     init {
         Translator.init(app)
@@ -380,7 +423,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         profiles = users.knownUsers()
         signedOut = start == null
         user = start
-        if (start != null && users.knownUsers().none { it.equals(start.name, true) }) users.save(start)
+        if (start != null && users.knownUsers().none { it.equals(start.name, true) }) users.save(start, addToKnown = true)
     }
 
     fun toast(msg: String) {
@@ -445,9 +488,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             Synopsis.short(v.overview)?.let { texts += it }
         }
         val todo = texts.distinct().filter { it !in trAsked && it !in trFailed && trMap[it] == null && Translator.cached(it) == null }
+        queueOrWarmTranslations(todo)
+    }
+
+    /** Aquece traduções, ou guarda para depois quando o player está abrindo/tocando. */
+    private fun queueOrWarmTranslations(todo: List<String>) {
         if (todo.isEmpty()) return
+        if (preparing || playing != null) {
+            synchronized(pendingTr) { pendingTr.addAll(todo) }
+            return
+        }
         viewModelScope.launch(safeHandler) {
             todo.chunked(4).forEach { chunk ->
+                coroutineScope { chunk.forEach { async { ensurePt(it) } } }
+            }
+        }
+    }
+
+    private fun flushPendingTranslations() {
+        val todo = synchronized(pendingTr) {
+            if (pendingTr.isEmpty()) return
+            pendingTr.toList().also { pendingTr.clear() }
+        }
+        val fresh = todo.filter {
+            it !in trAsked && it !in trFailed && trMap[it] == null &&
+                Translator.cached(it) == null && Translator.looksEnglish(it)
+        }
+        if (fresh.isEmpty()) return
+        viewModelScope.launch(safeHandler) {
+            fresh.chunked(4).forEach { chunk ->
                 coroutineScope { chunk.forEach { async { ensurePt(it) } } }
             }
         }
@@ -461,12 +530,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (d.length <= 420 && texts.size < 48) texts += d
         }
         val todo = texts.distinct().filter { it !in trAsked && it !in trFailed && trMap[it] == null && Translator.cached(it) == null && Translator.looksEnglish(it) }
-        if (todo.isEmpty()) return
-        viewModelScope.launch(safeHandler) {
-            todo.chunked(4).forEach { chunk ->
-                coroutineScope { chunk.forEach { async { ensurePt(it) } } }
-            }
-        }
+        queueOrWarmTranslations(todo)
     }
 
     private fun clipRaw(c: TrailerClip): String = c.sourceTitle ?: c.title
@@ -1293,27 +1357,61 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // Gravar o perfil (histórico, lista, notas) em JSON na thread principal travava a tela
-    // a cada progresso salvo. Agora a gravação roda em segundo plano e só a mais recente vale.
+    // a cada progresso salvo. Agora a gravação roda em segundo plano, em fila por perfil,
+    // com geração para que uma gravação antiga não recrie um perfil renomeado/excluído.
     private val saveLock = Any()
-    private var saveQueued: UserData? = null
+    private val saveQueued = HashMap<String, UserData>()
+    private val saveGen = HashMap<String, Long>()
     private var saveRunning = false
     private val saveScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private fun profileKey(name: String): String = ProfilePrefs.normalizeName(name).lowercase()
+
+    private fun flushLocked(name: String, write: Boolean) {
+        val key = profileKey(name)
+        val pending = saveQueued.remove(key)
+        if (write && pending != null) runCatching { users.save(pending) }
+        saveGen[key] = (saveGen[key] ?: 0L) + 1L
+    }
+
+    /** Grava já o que estava pendente do perfil antes de trocar/renomear/sair. */
+    private fun flushProfile(name: String?) {
+        if (name.isNullOrBlank()) return
+        synchronized(saveLock) { flushLocked(name, write = true) }
+    }
+
+    /** Descarta gravações pendentes do perfil (usado ao excluir). */
+    private fun cancelProfileSaves(name: String) {
+        synchronized(saveLock) { flushLocked(name, write = false) }
+    }
 
     private fun persist(n: UserData) {
+        val key = profileKey(n.name)
         synchronized(saveLock) {
-            saveQueued = n
+            saveQueued[key] = n
             if (saveRunning) return
             saveRunning = true
         }
         saveScope.launch {
             while (true) {
-                val next = synchronized(saveLock) {
-                    val q = saveQueued
-                    saveQueued = null
-                    if (q == null) saveRunning = false
-                    q
-                } ?: break
-                runCatching { users.save(next) }
+                var next: Pair<String, UserData>? = null
+                var gen = 0L
+                synchronized(saveLock) {
+                    val it = saveQueued.entries.iterator()
+                    if (!it.hasNext()) {
+                        saveRunning = false
+                        return@launch
+                    }
+                    val e = it.next()
+                    it.remove()
+                    next = e.key to e.value
+                    gen = saveGen[e.key] ?: 0L
+                }
+                val job = next ?: continue
+                synchronized(saveLock) {
+                    if ((saveGen[job.first] ?: 0L) == gen) {
+                        runCatching { users.save(job.second) }
+                    }
+                }
             }
         }
     }
@@ -1322,15 +1420,48 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- perfis
 
-    /** Entra em um perfil já existente (usado na tela "Quem está assistindo?"). */
-    fun enterProfile(name: String) {
-        val u = users.load(name) ?: run {
-            toast("Não encontrei esse perfil.")
-            return
-        }
-        users.signedOut = false
-        users.lastUser = u.name
-        user = u
+    /** PIN necessário para entrar/editar/excluir este perfil? */
+    fun profileNeedsPin(name: String): Boolean = ProfilePrefs.hasPin(name)
+
+    /** Autorização central de PIN: qualquer ação protegida passa por aqui. */
+    fun profileUnlocked(name: String, pin: String?): Boolean =
+        !ProfilePrefs.hasPin(name) || (pin != null && ProfilePrefs.checkPin(name, pin))
+
+    private fun requirePin(name: String, pin: String?): Boolean {
+        if (profileUnlocked(name, pin)) return true
+        toast("PIN incorreto.")
+        return false
+    }
+
+    private fun resetProfilePlayback() {
+        profileSession++
+        playJob?.cancel()
+        playJob = null
+        preparing = false
+        playing = null
+        curMeta = null
+        curVideo = null
+        cand = emptyList()
+        candIdx = 0
+        candPending = false
+        failedStreamUrls.clear()
+        playInfos.clear()
+    }
+
+    private fun resetProfileSearch() {
+        searchJob?.cancel()
+        searchJob = null
+        searchSeq++
+        query = ""
+        results = emptyList()
+        searching = false
+        searched = false
+        searchOpenedOnce = false
+        searchLeftByBack = false
+        searchFocusPending = false
+    }
+
+    private fun resetProfileContent() {
         signedOut = false
         showProfileSheet = false
         profileSheetInstant = false
@@ -1340,8 +1471,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         tabStack.clear()
         pageStack.clear()
         detailStack.clear()
-        playing = null
-        playInfos.clear()
         clearStreamCaches()
         streamInfo.clear()
         recsJob?.cancel()
@@ -1349,98 +1478,132 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         clipsLoading = false
         recs = emptyList()
         clipFeed = emptyList()
+        homeHero = null
+        homeLikeLoved = emptyList()
+        homeSimilar = emptyList()
         recsBuiltFor = null
         recSearchSeed = emptyList()
-        searchOpenedOnce = false
-        searchLeftByBack = false
-        searchFocusPending = false
+        recsAfterPlay = false
+        metaMergeJob?.cancel()
+        metaMergeJob = null
+        synchronized(pendingTr) { pendingTr.clear() }
+        smartKick?.cancel()
+    }
+
+    /** Entra em um perfil já existente (usado na tela "Quem está assistindo?"). */
+    fun enterProfile(name: String, pin: String? = null): Boolean {
+        val n = ProfilePrefs.normalizeName(name)
+        val u = users.load(n) ?: run {
+            toast("Não encontrei esse perfil.")
+            return false
+        }
+        if (!requirePin(u.name, pin)) return false
+        flushProfile(user?.name)
+        resetProfilePlayback()
+        resetProfileSearch()
+        resetProfileContent()
+        users.signedOut = false
+        users.lastUser = u.name
+        user = u
         reload()
+        consumePendingStremio()
+        return true
     }
 
     /** Troca de perfil mantendo tudo salvo no aparelho. */
-    fun switchProfile(name: String) {
-        if (user?.name.equals(name, true)) {
+    fun switchProfile(name: String, pin: String? = null): Boolean {
+        val n = ProfilePrefs.normalizeName(name)
+        if (user?.name.equals(n, true)) {
+            if (!requirePin(n, pin)) return false
             showProfileSheet = false
-            return
+            return true
         }
-        enterProfile(name)
+        return enterProfile(n, pin)
     }
 
     /** Cria um perfil novo (até 5). Devolve false quando o nome é inválido ou repetido. */
     fun createProfile(name: String): Boolean {
-        val n = name.trim().replace(Regex("\\s+"), " ")
+        val n = ProfilePrefs.normalizeName(name)
         when {
             n.isEmpty() -> { toast("Digite um nome para o perfil."); return false }
             n.length > 20 -> { toast("Use um nome com até 20 letras."); return false }
             profiles.size >= 5 -> { toast("O limite é de 5 perfis neste aparelho."); return false }
             profiles.any { it.equals(n, true) } -> { toast("Já existe um perfil com esse nome."); return false }
         }
-        users.save(UserData(name = n, ts = System.currentTimeMillis()))
+        users.save(UserData(name = n, ts = System.currentTimeMillis()), addToKnown = true)
         profiles = users.knownUsers()
         return true
     }
 
-    fun renameProfile(old: String, newName: String): Boolean {
-        val n = newName.trim().replace(Regex("\\s+"), " ")
+    fun renameProfile(old: String, newName: String, pin: String? = null): Boolean {
+        val from = ProfilePrefs.normalizeName(old)
+        if (!requirePin(from, pin)) return false
+        val n = ProfilePrefs.normalizeName(newName)
         when {
             n.isEmpty() -> { toast("Digite um nome para o perfil."); return false }
             n.length > 20 -> { toast("Use um nome com até 20 letras."); return false }
-            !n.equals(old, true) && profiles.any { it.equals(n, true) } -> {
+            !n.equals(from, true) && profiles.any { it.equals(n, true) } -> {
                 toast("Já existe um perfil com esse nome."); return false
             }
         }
-        if (!users.rename(old, n)) {
-            toast("Não consegui renomear o perfil.")
-            return false
+        val active = user?.name.equals(from, true)
+        synchronized(saveLock) {
+            val oldKey = profileKey(from)
+            val pending = saveQueued.remove(oldKey)
+            if (pending != null) runCatching { users.save(pending) }
+            saveGen[oldKey] = (saveGen[oldKey] ?: 0L) + 1L
+            if (!users.rename(from, n)) {
+                toast("Não consegui renomear o perfil.")
+                return false
+            }
+            saveGen[profileKey(n)] = (saveGen[profileKey(n)] ?: 0L) + 1L
         }
         profiles = users.knownUsers()
-        ProfilePrefs.rename(old, n)
-        if (user?.name.equals(old, true)) user = users.load(n)
-        users.lastUser = n
+        ProfilePrefs.rename(from, n)
+        if (active) {
+            user = users.load(n)
+            users.lastUser = n
+        }
         return true
     }
 
-    fun deleteProfile(name: String) {
+    fun deleteProfile(name: String, pin: String? = null): Boolean {
         if (profiles.size <= 1) {
             toast("É preciso ter pelo menos um perfil.")
-            return
+            return false
         }
-        users.delete(name)
-        ProfilePrefs.clear(name)
+        val n = ProfilePrefs.normalizeName(name)
+        if (!requirePin(n, pin)) return false
+        val wasActive = user?.name.equals(n, true)
+        synchronized(saveLock) {
+            val key = profileKey(n)
+            saveQueued.remove(key)
+            saveGen[key] = (saveGen[key] ?: 0L) + 1L
+            users.delete(n)
+        }
+        ProfilePrefs.clear(n)
         profiles = users.knownUsers()
-        if (user?.name.equals(name, true)) {
+        if (wasActive) {
             val next = profiles.firstOrNull()
-            if (next != null) enterProfile(next) else signOut()
+            if (next != null && !ProfilePrefs.hasPin(next)) {
+                enterProfile(next)
+            } else {
+                signOut()
+            }
         }
+        return true
     }
 
     /** Sai do perfil atual e volta para a escolha de perfis. */
     fun signOut() {
+        flushProfile(user?.name)
+        resetProfilePlayback()
+        resetProfileSearch()
+        resetProfileContent()
         users.signedOut = true
         users.lastUser = null
         user = null
         signedOut = true
-        showProfileSheet = false
-        detail = null
-        playing = null
-        playInfos.clear()
-        tab = 0
-        page = null
-        tabStack.clear()
-        pageStack.clear()
-        detailStack.clear()
-        clearStreamCaches()
-        streamInfo.clear()
-        recsJob?.cancel()
-        clipsJob?.cancel()
-        clipsLoading = false
-        recs = emptyList()
-        clipFeed = emptyList()
-        recsBuiltFor = null
-        recSearchSeed = emptyList()
-        searchOpenedOnce = false
-        searchLeftByBack = false
-        searchFocusPending = false
     }
 
     fun openPrefs() = openProfileSection("prefs")
@@ -1512,7 +1675,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun inList(id: String): Boolean {
         val norm = normalizeStateKey(id)
-        return user?.list?.any { it.id == id || normalizeStateKey(it.id) == norm } == true
+        return user?.list?.any { s ->
+            s.id == id || normalizeStateKey(s.id) == norm || metaStateKey(s.toMeta()) == norm
+        } == true
     }
 
     /** Registra que o trailer deste título foi assistido (aparece em "Trailers assistidos"). */
@@ -1522,7 +1687,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (u.trailers.firstOrNull()?.let { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) } == true) return
         update { x ->
             x.copy(
-                trailers = (listOf(SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres)) +
+                trailers = (listOf(SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres, m.releaseInfo)) +
                     x.trailers.filterNot { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) }).take(20),
             )
         }
@@ -1536,8 +1701,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 u.copy(list = u.list.filterNot { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) })
             } else {
                 u.copy(
-                    list = u.list.filterNot { metaStateKey(it.toMeta()) == key } +
-                        SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres),
+                    list = u.list.filterNot { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) } +
+                        SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres, m.releaseInfo),
                 )
             }
         }
@@ -1550,7 +1715,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun ratingOf(id: String): Int {
         val u = user ?: return 0
         val norm = normalizeStateKey(id)
-        return u.ratings[norm] ?: u.ratings[id] ?: 0
+        u.ratings[norm]?.let { return it }
+        u.ratings[id]?.let { return it }
+        val saved = (u.ratedTitles + u.list + u.trailers).firstOrNull {
+            it.id == id || normalizeStateKey(it.id) == norm || metaStateKey(it.toMeta()) == norm
+        }
+        val meta = when (saved) {
+            is SavedTitle -> saved.toMeta()
+            null -> u.history.values.firstOrNull {
+                it.id == id || normalizeStateKey(it.id) == norm || metaStateKey(it.toMeta()) == norm || normalizeStateKey(it.key) == norm
+            }?.toMeta()
+            else -> null
+        } ?: return 0
+        return u.ratings[metaStateKey(meta)] ?: u.ratings[normalizeStateKey(meta.id)] ?: u.ratings[id] ?: u.ratings[norm] ?: 0
     }
 
     /** Avalia o título: -1 não gostei, 1 gostei, 2 amei. Tocar de novo na mesma nota remove. */
@@ -1573,7 +1750,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             val map = u.ratings.filterKeys { it !in oldKeys }.toMutableMap()
             if (cur != value) map[key] = value
-            val saved = SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres)
+            val saved = SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres, m.releaseInfo)
             val titles = if (cur == value) {
                 u.ratedTitles.filterNot { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) }
             } else {
@@ -1592,7 +1769,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshRecs(450, force = true)
     }
 
-    fun entryFor(key: String): WatchEntry? = user?.history?.get(key)
+    fun entryFor(key: String): WatchEntry? {
+        val u = user ?: return null
+        return u.watchEntry(key) ?: u.history.values.firstOrNull { it.id == key }
+    }
 
     /** Registro do episódio mesmo se o título foi aberto por outro add-on (id diferente). */
     fun entryFor(v: Video, m: Meta): WatchEntry? {
@@ -1605,6 +1785,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }.maxByOrNull { it.t }
     }
 
+    /** Registro de um episódio pelo id do vídeo (usado pelo painel do player). */
+    fun episodeEntry(videoId: String): WatchEntry? {
+        val m = curMeta
+        val v = m?.videos?.firstOrNull { it.id == videoId } ?: curVideo?.takeIf { it.id == videoId }
+        if (m != null && v != null) return entryFor(v, m)
+        return entryFor(videoId)
+    }
+
     /** Último registro de qualquer episódio (ou do filme) desse título, por identidade canônica. */
     fun latestFor(m: Meta): WatchEntry? {
         val u = user ?: return null
@@ -1614,12 +1802,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }.maxByOrNull { it.t }
     }
 
-    fun latestFor(id: String): WatchEntry? =
-        user?.history?.values?.filter { it.id == id }?.maxByOrNull { it.t }
+    fun latestFor(id: String): WatchEntry? {
+        val u = user ?: return null
+        return u.watchEntry(id) ?: u.history.values.filter { it.id == id }.maxByOrNull { it.t }
+    }
 
     private fun historyFor(m: Meta, video: Video?): WatchEntry? {
         val u = user ?: return null
-        val direct = if (video != null) u.history[video.id] else u.history[m.id]
+        val direct = if (video != null) u.watchEntry(video.id) else u.watchEntry(m.id)
         if (direct != null) return direct
         val key = metaStateKey(m)
         return u.history.values.filter { e ->
@@ -1762,10 +1952,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun refreshRecs(debounceMs: Long = 0L, force: Boolean = true) {
         val u = user ?: return
+        // Nada de montar recomendações/clipes enquanto o player prepara ou toca: isso
+        // disputava CPU e rede com o início do vídeo. Fica para quando ele fechar.
+        if (preparing || playing != null) {
+            recsAfterPlay = true
+            return
+        }
         if (!force && recs.isNotEmpty() && recsBuiltFor == u.name) return
         recsJob?.cancel()
         recsJob = viewModelScope.launch(safeHandler) {
             if (debounceMs > 0) delay(debounceMs)
+            if (preparing || playing != null) {
+                recsAfterPlay = true
+                return@launch
+            }
             val cur = user ?: return@launch
             val seed = recSearchSeed
             val rowsNow = homeRows
@@ -2121,6 +2321,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- add-ons
 
+    private var pendingStremioLink: String? = null
+
+    /** Link stremio:// vindo de fora: só navega depois que a pessoa entra em um perfil. */
+    fun openStremioLink(url: String) {
+        if (url.isBlank()) return
+        if (user == null) { pendingStremioLink = url; return }
+        pendingStremioLink = null
+        selectTab(3)
+        openPage("addons")
+        installAddon(url)
+    }
+
+    private fun consumePendingStremio() {
+        val link = pendingStremioLink ?: return
+        if (user == null) return
+        pendingStremioLink = null
+        openStremioLink(link)
+    }
+
     fun installAddon(url: String) {
         viewModelScope.launch(safeHandler) { doInstall(url) }
     }
@@ -2265,6 +2484,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- detalhes
 
+    /** Resultado de um deferred já concluído (ou cancelado) sem derrubar quem chamou. */
+    private suspend fun <T> Deferred<T>.awaitOrNull(): T? =
+        try {
+            await()
+        } catch (e: CancellationException) {
+            if (!isCancelled) throw e
+            null
+        } catch (_: Throwable) {
+            null
+        }
+
+    /** Completa os dados básicos de [got] com a capa/sinopse que já tínhamos em [seed]. */
+    private fun withSeedMeta(seed: Meta, got: Meta): Meta = got.copy(
+        poster = got.poster ?: seed.poster,
+        background = got.background ?: seed.background,
+        logo = got.logo ?: seed.logo,
+        description = got.description ?: seed.description,
+        releaseInfo = got.releaseInfo ?: seed.releaseInfo,
+        genres = got.genres.ifEmpty { seed.genres },
+        posterShape = got.posterShape ?: seed.posterShape,
+    )
+
+    /** Aplica metadados completos que chegaram depois do início, se o título ainda é o mesmo. */
+    private fun applyMetaUpdate(seed: Meta, incoming: Meta) {
+        val mergedSeed = withSeedMeta(seed, incoming)
+        detail?.takeIf { it.seed.id == seed.id }?.let { d ->
+            val upd = combineMeta(d.meta ?: seed, mergedSeed)
+            d.meta = upd
+            d.loading = false
+            enrichEpisodeRuntimes(d, upd)
+            warmTranslations(upd)
+        }
+        curMeta?.takeIf { it.id == seed.id }?.let { cur ->
+            curMeta = combineMeta(cur, mergedSeed)
+        }
+    }
+
     /** Caminho rápido do Cinemeta pelo id IMDb: episódios aparecem antes do meta completo. */
     private suspend fun quickCinemetaMeta(m: Meta): Meta? {
         val tt = Artwork.imdbId(m.id) ?: return null
@@ -2333,8 +2589,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             warmPlayback(m.type, m.id)
         } else if (m.videos.isNotEmpty()) {
             target(m).video?.let { warmPlayback(m.type, it.id) }
-        } else {
-            latestFor(m)?.takeIf { !it.done }?.key?.let { warmPlayback(m.type, it) }
         }
         // O trailer começa a ser procurado já na abertura, para tocar sozinho
         // assim que a tela de detalhes aparece, sem tela preta esperando; o
@@ -2616,6 +2870,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         wifiOnlyDownload = value
         appSettings.wifiOnlyDownload = value
         downloads.wifiOnly = value
+        if (!value) viewModelScope.launch(safeHandler) { resumeWaiting() }
     }
 
     fun changeDlSaver(value: Boolean) {
@@ -2670,6 +2925,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         var lastWifi = false
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    viewModelScope.launch(safeHandler) { delay(1_500); onWifiBack() }
+                }
                 override fun onCapabilitiesChanged(network: android.net.Network, caps: NetworkCapabilities) {
                     val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                         caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
@@ -2686,26 +2944,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         smartTick()
     }
 
-    private suspend fun resumeWaiting() {
-        if (!onWifiNow()) return
+    /** Pode retomar os itens em espera: no Wi-Fi, com "somente Wi-Fi" desligado ou por escolha "Baixar agora". */
+    private fun canResumeWaiting(force: Boolean = false): Boolean =
+        force || !dlWifiOnly || onWifiNow()
+
+    /** O player está abrindo ou tocando? Downloads automáticos esperam ele terminar. */
+    private fun playbackBusy(): Boolean = preparing || playing != null
+
+    private suspend fun resumeWaiting(force: Boolean = false) {
+        if (!canResumeWaiting(force)) return
+        val busy = playbackBusy()
         for (d in downloads.waiting()) {
+            // Download pedido pelo Smart fica para depois do player; um pedido manual continua.
+            if (d.smart && busy) continue
             val v = if (d.isEpisode) Video(
                 id = d.key, title = d.epTitle.ifBlank { "Episódio" }, season = d.season,
                 episode = d.episode, released = null, thumbnail = null,
             ) else null
             val list = runCatching { cachedStreams(d.type, d.key) }.getOrDefault(emptyList())
             val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-            if (downloads.start(d.key, d.toMeta(), v, ordered, smart = d.smart)) keepAlive()
-            else {
-                downloads.delete(d.key)
-                toast("Sem fonte de download para ${d.label}.")
-            }
+            if (downloads.start(d.key, d.toMeta(), v, ordered, force = force, smart = d.smart)) keepAlive()
+            else downloads.fail(d.key, "Sem fonte de download agora. Baixe de novo pelo título.")
         }
     }
 
     fun download(m: Meta, video: Video?, force: Boolean = false) {
         val key = video?.id ?: m.id
-        if (downloads.stateItem(key)?.status == "waiting") { toast("Este download começa quando você estiver no Wi-Fi."); return }
+        if (downloads.stateItem(key)?.status == "waiting" && !canResumeWaiting(force)) {
+            toast("Este download começa quando você estiver no Wi-Fi.")
+            return
+        }
         val busy = downloads.localUri(key) != null || downloads.isStarted(key)
         if (!force && !busy && dlWifiOnly && !onWifiNow()) { wifiPrompt = WifiPrompt(m, video, 0); return }
         viewModelScope.launch(safeHandler) {
@@ -2782,7 +3050,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val smartP = AppPrefs.open(app, "netcine_smart")
 
     /** "Baixe o próximo episódio": ao terminar um episódio baixado, baixa o seguinte e apaga o visto. */
-    var smartNext by mutableStateOf(smartP.getBoolean("next", true)); private set
+    var smartNext by mutableStateOf(smartP.getBoolean("next", false)); private set
 
     /** "Downloads para você": baixa títulos sozinho, dentro do espaço reservado. */
     var smartForYou by mutableStateOf(smartP.getBoolean("foryou", false)); private set
@@ -2805,18 +3073,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun smartSetGb(name: String, gb: Float) {
         val k = name.trim().lowercase()
-        val v = gb.coerceIn(0f, smartMaxGb(name))
+        val v = gb.coerceAtLeast(0f)
         smartGbMap[k] = v
         smartP.edit().putFloat("gb|$k", v).apply()
         kickSmart()
     }
 
-    /** Máximo que ainda cabe: espaço livre do aparelho menos o reservado aos outros perfis. */
-    fun smartMaxGb(name: String): Float {
-        val others = profiles.filter { !it.equals(name, true) }.sumOf { smartGb(it).toDouble() }.toFloat()
+    /** Quanto os outros perfis já reservaram, em GB. Lido na thread principal. */
+    fun smartOthersGb(name: String): Float =
+        profiles.filter { !it.equals(name, true) }.sumOf { smartGb(it).toDouble() }.toFloat()
+
+    /** Máximo que ainda cabe descontando [othersGb] já reservado aos outros perfis. */
+    fun smartMaxGbFor(othersGb: Float): Float {
         val free = freeBytes() / GB
-        return (free - others).coerceAtLeast(0f).let { (it * 2).toInt() / 2f }
+        return (free - othersGb).coerceAtLeast(0f).let { (it * 2).toInt() / 2f }
     }
+
+    /** Máximo que ainda cabe: espaço livre do aparelho menos o reservado aos outros perfis. */
+    fun smartMaxGb(name: String): Float = smartMaxGbFor(smartOthersGb(name))
 
     fun freeBytes(): Long = runCatching {
         val sf = android.os.StatFs(getApplication<Application>().filesDir.absolutePath)
@@ -2836,10 +3110,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun smartSetForYou(v: Boolean) {
         val name = user?.name
-        if (v && name != null && smartGb(name) <= 0f) smartSetGb(name, minOf(3f, smartMaxGb(name)))
         smartForYou = v
         smartP.edit().putBoolean("foryou", v).apply()
-        if (v) smartSkip.clear()
+        if (v) {
+            smartSkip.clear()
+            if (name != null && smartGb(name) <= 0f) {
+                val othersGb = smartOthersGb(name)
+                viewModelScope.launch(safeHandler) {
+                    val max = withContext(Dispatchers.IO) { smartMaxGbFor(othersGb) }
+                    if (smartForYou && smartGb(name) <= 0f) smartSetGb(name, minOf(3f, max))
+                }
+            }
+        }
         refreshBackground()
         kickSmart()
     }
@@ -2847,6 +3129,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Primeira configuração ("Vamos começar"): reserva o espaço e liga. */
     fun smartActivate(gb: Float) {
         val name = user?.name ?: return
+        smartMarkConfigured()
         smartSetGb(name, gb)
         smartForYou = true
         smartP.edit().putBoolean("foryou", true).apply()
@@ -2871,8 +3154,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val smartSkip = HashSet<String>()
     private var smartKick: Job? = null
 
+    private fun smartActive(): Boolean = smartConfigured() && (smartNext || smartForYou)
+
     private fun kickSmart() {
         smartKick?.cancel()
+        // Com o player abrindo/tocando, Downloads automáticos esperam ele fechar.
+        if (playbackBusy() || !smartActive()) return
         smartKick = viewModelScope.launch(safeHandler) { delay(600); smartTick() }
     }
 
@@ -2908,6 +3195,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             onWifiBack()
             while (true) {
                 delay(30_000)
+                resumeWaiting()
                 smartTick()
             }
         }
@@ -2935,16 +3223,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Liga/desliga as verificações em segundo plano conforme o que está ativo. */
     private fun refreshBackground() {
         val ctx = getApplication<Application>()
-        if (smartNext || smartForYou) SmartBackground.schedulePeriodic(ctx) else SmartBackground.cancelPeriodic(ctx)
+        if (smartActive()) SmartBackground.schedulePeriodic(ctx) else SmartBackground.cancelPeriodic(ctx)
         if (downloads.waiting().isNotEmpty()) SmartBackground.scheduleSoon(ctx)
     }
 
     /** Chamado pelo agendador do sistema com o app fechado: retoma esperas, roda o Smart e aguarda terminar. */
     suspend fun smartBackgroundRun() {
+        if (playbackBusy()) return
         val end = System.currentTimeMillis() + 8 * 60_000L
-        while (System.currentTimeMillis() < end && onWifiNow()) {
-            resumeWaiting()
-            smartTick()
+        while (System.currentTimeMillis() < end && canResumeWaiting()) {
+            if (!playbackBusy()) {
+                resumeWaiting()
+                smartTick()
+            }
             if (downloads.items().none { it.status == "downloading" }) break
             while (System.currentTimeMillis() < end && downloads.items().any { it.status == "downloading" }) delay(3_000)
         }
@@ -2956,9 +3247,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             r.copy(poster = r.poster ?: fallback.poster, background = r.background ?: fallback.background)
         } ?: fallback
 
-    /** Um passo do Smart Downloads. Só roda no Wi-Fi e uma vez por vez. */
+    /** Um passo do Smart Downloads. Só roda no Wi-Fi, depois de configurado, e uma vez por vez. */
     private suspend fun smartTick() {
-        if (smartBusy) return
+        if (smartBusy || playbackBusy() || !smartActive()) return
         val u = user ?: return
         smartBusy = true
         try {
@@ -2976,18 +3267,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Regra "Baixe o próximo episódio": episódio baixado já visto → baixa o seguinte e apaga o visto. */
     private suspend fun smartNextEpisode(u: UserData) {
         val seen = downloads.completed().filter { d ->
-            d.isEpisode && d.type == "series" && u.history[d.key]?.done == true
+            d.isEpisode && d.type == "series" && u.watchFor(d.key, d.toMeta(), d.season, d.episode)?.done == true
         }
         for (d in seen) {
             val meta = metaWithVideos(d.type, d.id, d.toMeta())
             val vids = sortedVideos(meta)
             val idx = vids.indexOfFirst { it.id == d.key }
+            if (idx < 0) continue
             val next = vids.getOrNull(idx + 1)
-            if (idx < 0 || next == null) continue
+            if (next == null) {
+                // Último episódio da série já visto: libera o espaço.
+                downloads.delete(d.key)
+                smartTouch()
+                continue
+            }
+            val nextState = downloads.stateItem(next.id)
             when {
-                downloads.localUri(next.id) != null -> { downloads.delete(d.key); smartTouch() }
-                downloads.stateItem(next.id)?.status == "downloading" || downloads.stateItem(next.id)?.status == "waiting" -> Unit
-                else -> if (smartFetch(meta, next, smart = false)) smartTouch()
+                nextState?.status == "done" -> { downloads.delete(d.key); smartTouch() }
+                nextState?.status == "downloading" || nextState?.status == "waiting" -> {
+                    downloads.delete(d.key); smartTouch()
+                }
+                nextState?.status == "failed" || next.id in smartSkip -> smartSkip.add(next.id)
+                else -> {
+                    if (smartFetch(meta, next, smart = false)) {
+                        downloads.delete(d.key)
+                        smartTouch()
+                    } else smartSkip.add(next.id)
+                }
             }
         }
     }
@@ -3001,24 +3307,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             smartSkip.add(d.key); downloads.delete(d.key)
         }
         // 1) Episódios/filmes já vistos até o fim saem para dar lugar a novos.
-        for (d in downloads.completed().filter { it.smart && u.history[it.key]?.done == true }) {
+        for (d in downloads.completed().filter { it.smart && u.watchFor(it.key, it.toMeta(), it.season, it.episode)?.done == true }) {
             downloads.delete(d.key); smartTouch()
         }
         // 2) Se passou do espaço reservado, tira os mais antigos.
-        var used = downloads.smartBytes()
+        var used = withContext(Dispatchers.IO) { downloads.smartBytes() }
         if (used > budget) {
             val order = downloads.items().filter { it.smart }.sortedBy { it.updatedAt }
             for (d in order) {
                 if (used <= budget) break
                 if (d.status == "downloading") smartSkip.add(d.key)
-                used -= downloads.sizeBytes(d.key)
+                used -= withContext(Dispatchers.IO) { downloads.sizeBytes(d.key) }
                 downloads.delete(d.key)
                 smartTouch()
             }
         }
         // 3) Um download por vez, e só se ainda sobra espaço.
         if (downloads.items().any { it.smart && it.status == "downloading" }) return
-        if (downloads.smartBytes() >= budget - 20L * 1024 * 1024) return
+        if (withContext(Dispatchers.IO) { downloads.smartBytes() } >= budget - 20L * 1024 * 1024) return
 
         for ((m, v) in smartCandidates(u)) {
             val key = v?.id ?: m.id
@@ -3037,33 +3343,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun smartCandidates(u: UserData): List<Pair<Meta, Video?>> {
         val out = ArrayList<Pair<Meta, Video?>>()
         val seenIds = HashSet<String>()
-        suspend fun addSeries(m: Meta, fromKey: String?, includeCurrent: Boolean) {
+        suspend fun addSeries(m: Meta, season: Int?, episode: Int?, includeCurrent: Boolean) {
             val meta = metaWithVideos(m.type, m.id, m)
             val vids = sortedVideos(meta)
             if (vids.isEmpty()) return
-            val idx = if (fromKey == null) -1 else vids.indexOfFirst { it.id == fromKey }
+            val idx = if (season != null && episode != null) {
+                vids.indexOfFirst { it.season == season && it.episode == episode }
+            } else -1
             if (includeCurrent && idx >= 0) out += meta to vids[idx]
             vids.getOrNull(idx + 1)?.let { out += meta to it }
         }
         // Em andamento
         for (e in continueList().take(6)) {
             if (!seenIds.add(e.canonicalStateKey())) continue
-            if (e.type == "series") addSeries(e.toMeta(), e.key, true) else out += e.toMeta() to null
+            if (e.type == "series") addSeries(e.toMeta(), e.season, e.episode, true) else out += e.toMeta() to null
         }
         // Próximo depois do último visto
         for (e in historyList().take(8)) {
             if (!seenIds.add(e.canonicalStateKey())) continue
-            if (e.type == "series" && e.done) addSeries(e.toMeta(), e.key, false)
+            if (e.type == "series" && e.done) addSeries(e.toMeta(), e.season, e.episode, false)
         }
         // Minha lista
         for (s in u.list.take(8)) {
             if (!seenIds.add(s.canonicalStateKey())) continue
-            if (s.type == "series") addSeries(s.toMeta(), null, false) else out += s.toMeta() to null
+            if (s.type == "series") addSeries(s.toMeta(), null, null, false) else out += s.toMeta() to null
         }
         // Recomendações
         for (m in recs.take(12)) {
             if (!seenIds.add(metaStateKey(m)) || Artwork.isChannel(m)) continue
-            if (m.type == "series") addSeries(m, null, false) else out += m to null
+            if (m.type == "series") addSeries(m, null, null, false) else out += m to null
         }
         // Mantém episódio atual e o seguinte da mesma série, mas nunca a mesma obra
         // repetida por ter vindo de add-ons diferentes.
@@ -3134,6 +3442,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val epTitle: String,
         val live: Boolean,
         val source: StreamItem,
+        val releaseInfo: String? = null,
     )
     private val playInfos = HashMap<String, PlayInfo>()
 
@@ -3170,6 +3479,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Toca direto: continua de onde parou, ou começa do primeiro episódio. */
     fun quickPlay(m: Meta) {
         playJob?.cancel()
+        metaMergeJob?.cancel()
+        metaMergeJob = null
         playJob = viewModelScope.launch(safeHandler) {
             preparing = true
             try {
@@ -3178,45 +3489,64 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     warmPlayback(m.type, m.id)
                 } else if (m.videos.isNotEmpty()) {
                     target(m).video?.let { warmPlayback(m.type, it.id) }
-                } else {
-                    latestFor(m)?.takeIf { !it.done }?.key?.let { warmPlayback(m.type, it) }
                 }
                 var full = m
                 if (m.type == "series" && m.videos.isEmpty()) {
                     // A fileira do Início traz só a capa: busca os episódios por dois
                     // caminhos ao mesmo tempo (metadados dos add-ons e o Cinemeta direto).
-                    // Antes, se o primeiro caminho estourasse o tempo, a série ficava sem
-                    // episódio nenhum e o "Assistir" pedia fontes de uma série sem T/E.
-                    val quickDeferred = async { runCatching { quickCinemetaMeta(m) }.getOrNull() }
-                    val metaDeferred = async { runCatching { repo.meta(addons, m.type, m.id) }.getOrNull() }
-                    val meta = metaDeferred.await()
-                    val quick = quickDeferred.await()
-                    var combined: Meta? = when {
-                        quick != null && meta != null -> combineMeta(meta, quick)
-                        quick != null -> quick
-                        meta != null -> meta
+                    // Usa o primeiro que trouxer episódios e não espera o outro para
+                    // começar o vídeo; o restante é juntado em segundo plano.
+                    val quickDeferred = viewModelScope.async(safeHandler) {
+                        runCatching { quickCinemetaMeta(m) }.getOrNull()
+                    }
+                    val metaDeferred = viewModelScope.async(safeHandler) {
+                        runCatching { repo.meta(addons, m.type, m.id) }.getOrNull()
+                    }
+                    var q: Meta? = null
+                    var f: Meta? = null
+                    var qDone = false
+                    var fDone = false
+                    val deadline = System.currentTimeMillis() + 4_500L
+                    while (true) {
+                        if (!qDone && quickDeferred.isCompleted) { q = quickDeferred.awaitOrNull(); qDone = true }
+                        if (!fDone && metaDeferred.isCompleted) { f = metaDeferred.awaitOrNull(); fDone = true }
+                        if (q?.videos?.isNotEmpty() == true || f?.videos?.isNotEmpty() == true) break
+                        if (qDone && fDone) break
+                        if (System.currentTimeMillis() >= deadline) break
+                        delay(60)
+                    }
+                    val first = when {
+                        q != null && f != null -> combineMeta(f, q)
+                        q != null -> q
+                        f != null -> f
                         else -> null
                     }
-                    if (combined != null) {
-                        full = combined.copy(
-                            poster = combined.poster ?: m.poster,
-                            background = combined.background ?: m.background,
-                            logo = combined.logo ?: m.logo,
-                            description = combined.description ?: m.description,
-                            releaseInfo = combined.releaseInfo ?: m.releaseInfo,
-                            genres = combined.genres.ifEmpty { m.genres },
-                            posterShape = combined.posterShape ?: m.posterShape,
-                        )
+                    if (first != null) full = withSeedMeta(m, first)
+                    val qRes = q
+                    val fRes = f
+                    val qReady = qDone
+                    val fReady = fDone
+                    metaMergeJob = viewModelScope.launch(safeHandler) {
+                        val qAll = if (qReady) qRes else quickDeferred.awaitOrNull()
+                        val fAll = if (fReady) fRes else metaDeferred.awaitOrNull()
+                        val best = when {
+                            qAll != null && fAll != null -> combineMeta(fAll, qAll)
+                            qAll != null -> qAll
+                            fAll != null -> fAll
+                            else -> null
+                        } ?: return@launch
+                        applyMetaUpdate(m, withSeedMeta(m, best))
                     }
                     if (full.videos.isEmpty()) {
                         full = runCatching { repo.fallbackMeta(addons, m.type, full.id, full.name, full) }.getOrNull() ?: full
                     }
                 }
-                val merged = full.copy(poster = full.poster ?: m.poster, background = full.background ?: m.background, genres = full.genres.ifEmpty { m.genres }, posterShape = full.posterShape ?: m.posterShape)
+                val merged = withSeedMeta(m, full)
                 val t = target(merged)
                 if (merged.type == "series" && merged.videos.isEmpty()) {
                     preparing = false
                     toast("Não consegui carregar os episódios desta série agora. Verifique a conexão e tente de novo em instantes.")
+                    onPlaybackIdle()
                     return@launch
                 }
                 // O episódio escolhido pode ter mudado ao completar os dados: aquece a fonte dele.
@@ -3229,6 +3559,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 preparing = false
                 toast("Não consegui abrir este título. ${e.message ?: "Tente novamente."}")
+                onPlaybackIdle()
             }
         }
     }
@@ -3244,6 +3575,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 preparing = false
                 toast("Não consegui abrir este título. ${e.message ?: "Tente novamente."}")
+                onPlaybackIdle()
             }
         }
     }
@@ -3252,6 +3584,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val m = curMeta ?: return
         val v = m.videos.firstOrNull { it.id == videoId } ?: return
         playVideo(m, v)
+    }
+
+    /** Aquece fontes e legendas de um episódio que a pessoa está olhando no painel. */
+    fun warmEpisode(videoId: String) {
+        val m = curMeta ?: return
+        if (m.type != "series" || Artwork.isLive(m.id, m.type)) return
+        val v = m.videos.firstOrNull { it.id == videoId } ?: return
+        if (downloads.localUri(v.id) != null) return
+        warmPlayback(m.type, v.id)
     }
 
     /** Baixa um episódio da série que está aberta no player. */
@@ -3364,6 +3705,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (list.isEmpty()) {
                     preparing = false
                     toast(noSourceMessage(m.type, key))
+                    onPlaybackIdle()
                 } else {
                     cand = list
                     candIdx = 0
@@ -3464,7 +3806,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             playInfos[key] = PlayInfo(
                 id = m.id, type = m.type, name = m.name, poster = m.poster, background = m.background,
                 genres = m.genres, season = video?.season ?: 0, episode = video?.episode ?: 0,
-                epTitle = video?.title ?: "", live = live, source = s,
+                epTitle = video?.title ?: "", live = live, source = s, releaseInfo = m.releaseInfo,
             )
             playing = PlayRequest(
                 url = s.url,
@@ -3495,6 +3837,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toast("Não consegui preparar o vídeo. ${e.message ?: "Tente novamente."}")
         } finally {
             preparing = false
+            // Falhou antes de abrir o player (ou voltou sem tocar): retoma o que ficou esperando.
+            if (currentCoroutineContext().isActive) onPlaybackIdle()
         }
     }
 
@@ -3512,8 +3856,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (at > 1_000L) markProviderGood(info.source)
         val done = at > dur * 0.95
         val u = user ?: return
-        val infoMeta = Titles.localizeMeta(Meta(id = info.id, type = info.type, name = info.name, genres = info.genres))
+        val infoMeta = Titles.localizeMeta(Meta(id = info.id, type = info.type, name = info.name, genres = info.genres, releaseInfo = info.releaseInfo))
         val infoKey = metaStateKey(infoMeta)
+        val historyKey = canonicalHistoryKey(infoMeta, info.season, info.episode)
         fun sameTitleAsInfo(e: WatchEntry): Boolean {
             if (e.id == info.id) return true
             val m = e.toMeta()
@@ -3521,7 +3866,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         fun sameEpisodeAsInfo(e: WatchEntry): Boolean =
             sameTitleAsInfo(e) && (info.season <= 0 || (e.season == info.season && e.episode == info.episode))
-        val existing = u.history[key] ?: u.history.values.firstOrNull { sameEpisodeAsInfo(it) }
+        val existing = u.history[historyKey] ?: u.history[key] ?: u.history.values.firstOrNull { sameEpisodeAsInfo(it) }
         if (at < 15_000L && !done) {
             // Voltou para o começo (ou saiu antes de andar): o progresso antigo
             // precisa sumir, senão o título continuaria "no meio" e retomaria lá.
@@ -3530,7 +3875,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val now = System.currentTimeMillis()
                 val changed = LinkedHashMap<String, WatchEntry>()
                 x.history.forEach { (k, cur) ->
-                    if ((k == key || sameEpisodeAsInfo(cur)) && !cur.done && cur.pos > 0L) {
+                    if ((k == key || k == historyKey || sameEpisodeAsInfo(cur)) && !cur.done && cur.pos > 0L) {
                         changed[k] = cur.copy(pos = 0L, dur = dur, t = now, done = false)
                     }
                 }
@@ -3552,11 +3897,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val wasDone = before.any { it.done }
         update { x ->
             x.copy(
-                history = x.history + (key to WatchEntry(
-                    key = key, id = info.id, type = info.type, name = info.name,
+                history = x.history + (historyKey to WatchEntry(
+                    key = historyKey, id = info.id, type = info.type, name = info.name,
                     poster = info.poster, background = info.background, genres = info.genres,
                     season = info.season, episode = info.episode, epTitle = info.epTitle,
                     pos = if (done) dur else at, dur = dur, t = System.currentTimeMillis(), done = done,
+                    releaseInfo = info.releaseInfo,
                 )),
             )
         }
@@ -3571,6 +3917,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playJob?.cancel()
         playJob = null
         preparing = false
+        onPlaybackIdle()
     }
 
     fun stopPlaying() {
@@ -3578,6 +3925,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playJob = null
         preparing = false
         playing = null
+        onPlaybackIdle()
+    }
+
+    /** O player terminou/fechou: retoma recomendações, traduções e Smart Downloads adiados. */
+    private fun onPlaybackIdle() {
+        if (playbackBusy()) return
+        if (recsAfterPlay) {
+            recsAfterPlay = false
+            refreshRecs(0, force = true)
+        }
+        flushPendingTranslations()
+        kickSmart()
     }
 }
 

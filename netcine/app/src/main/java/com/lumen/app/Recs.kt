@@ -9,16 +9,38 @@ import kotlin.math.sqrt
 
 fun SavedTitle.toMeta() = Titles.localizeMeta(Meta(
     id = id, type = type, name = name, poster = Artwork.poster(poster),
-    background = Artwork.background(background), genres = genres,
+    background = Artwork.background(background), genres = genres, releaseInfo = releaseInfo,
 ))
 fun WatchEntry.toMeta() = Titles.localizeMeta(Meta(
     id = id, type = type, name = name, poster = Artwork.poster(poster),
-    background = Artwork.background(background), genres = genres,
+    background = Artwork.background(background), genres = genres, releaseInfo = releaseInfo,
 ))
 
 /** Chave canônica do título guardado, independente do id do add-on de origem. */
 fun SavedTitle.canonicalStateKey(): String = metaStateKey(toMeta())
 fun WatchEntry.canonicalStateKey(): String = metaStateKey(toMeta())
+
+/** Chave canônica do episódio (ou do filme) no histórico: não colide episódios da mesma série. */
+fun canonicalHistoryKey(m: Meta, season: Int, episode: Int): String {
+    val key = metaStateKey(m)
+    return if (season > 0 && episode > 0) "$key|s$season|e$episode" else key
+}
+fun WatchEntry.canonicalHistoryKey(): String = canonicalHistoryKey(toMeta(), season, episode)
+
+/** Busca o registro do histórico pela chave bruta antiga ou pela chave canônica já migrada. */
+fun UserData.watchEntry(key: String): WatchEntry? =
+    history[key]
+        ?: history.values.firstOrNull {
+            it.key == key || it.id == key || normalizeStateKey(it.key) == normalizeStateKey(key)
+        }
+
+/** Estado de um download (chave = id do episódio/título): casa com o histórico pela identidade canônica. */
+fun UserData.watchFor(key: String, m: Meta, season: Int, episode: Int): WatchEntry? {
+    history[canonicalHistoryKey(m, season, episode)]?.let { return it }
+    return history.values.firstOrNull {
+        it.canonicalHistoryKey() == canonicalHistoryKey(m, season, episode) || it.key == key
+    }
+}
 
 /**
  * Nota do título: procura pela chave canônica, por chaves antigas com o id cru

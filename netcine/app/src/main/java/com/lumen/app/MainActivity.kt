@@ -190,15 +190,16 @@ class MainActivity : ComponentActivity() {
             UpdateRuntime.installRequested = installVersion
         }
         // Toque no aviso de download concluído: abre direto a página de Downloads.
+        // Com o player aberto, não interrompe a reprodução nem deixa Downloads pendente
+        // para aparecer sozinho quando o player fechar.
         if (intent.getBooleanExtra("open_downloads", false)) {
             intent.removeExtra("open_downloads")
-            vm.openDownloads()
+            if (vm.playing == null && !vm.preparing) vm.openDownloads()
+            else vm.toast("Download concluído. Abra Downloads quando quiser assistir.")
         }
         val data = intent.data ?: return
         if (data.scheme.equals("stremio", ignoreCase = true)) {
-            vm.selectTab(3)
-            vm.openPage("addons")
-            vm.installAddon(data.toString())
+            vm.openStremioLink(data.toString())
         }
     }
 }
@@ -437,13 +438,14 @@ private fun MainContent(vm: AppViewModel) {
                     onProgress = { key, pos, dur, force -> vm.saveProgress(key, pos, dur, force) },
                     onNext = if (req.hasNext) ({ vm.playNext() }) else null,
                     onPrefetchNext = { vm.prefetchNext() },
+                    onWarmEpisode = { id -> vm.warmEpisode(id) },
                     onAdChoice = { on -> vm.setAdForCurrentTitle(on) },
                     onEpisode = { id -> vm.playEpisode(id) },
                     onFail = { resumeAt -> vm.onPlayerFailed(resumeAt) },
                     profile = vm.user?.name,
                     onDownload = { id -> vm.downloadEpisode(id) },
                     episodeProgress = { id ->
-                        val e = vm.entryFor(id)
+                        val e = vm.episodeEntry(id)
                         when {
                             e == null -> 0f
                             e.done -> 1f
@@ -454,6 +456,7 @@ private fun MainContent(vm: AppViewModel) {
                     episodeSeasonName = { s, eps -> vm.seasonNameOf(eps, s) },
                     episodeOverview = { v -> vm.episodeOverview(v) },
                     translate = { vm.title(it) },
+                    closing = playing == null,
                 )
             }
         }
@@ -553,7 +556,7 @@ private fun RowScope.NavItem(vm: AppViewModel, index: Int, label: String, icon: 
             },
         ) {
             if (index == 3) {
-                ProfileAvatar(vm.user?.name ?: "?", 26.dp)
+                ProfileAvatar(vm, 26.dp)
             } else {
                 LIcon(icon, Color.White, 25.dp, stroke = 1.8f)
             }

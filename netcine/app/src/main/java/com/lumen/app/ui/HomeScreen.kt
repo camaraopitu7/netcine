@@ -73,18 +73,18 @@ fun HomeScreen(vm: AppViewModel) {
     val ranked = vm.recs
     // O destaque só é trocado quando os catálogos terminam de chegar: antes cada
     // linha que carregava já trocava o título em cena e a abertura parecia quebrada.
-    var hero by remember { mutableStateOf<Meta?>(null) }
+    // O destaque e as sugestões ficam no ViewModel: trocar de aba não recria
+    // a abertura nem apaga a linha "Porque você...".
     LaunchedEffect(ranked, vm.homeLoading) {
         if (vm.homeLoading) return@LaunchedEffect
         // O destaque precisa de um fundo bonito de verdade: nada de canal de TV nem capa só vertical.
         val pick = ranked.firstOrNull { !Artwork.isChannel(it) && !it.background.isNullOrBlank() }
             ?: ranked.firstOrNull { !Artwork.isChannel(it) && (it.poster != null || it.background != null) }
             ?: ranked.firstOrNull()
-        if (pick != null) hero = pick
+        if (pick != null) vm.updateHomeHero(pick)
     }
-    val tint = hero?.let { hueColor(it.name, 0.25f) } ?: Color.Black
-    // Cópia imutável para o item da lista: um `var` delegado não aceita smart cast.
-    val featured = hero
+    val featured = vm.homeHero
+    val tint = featured?.let { hueColor(it.name, 0.25f) } ?: Color.Black
     val filter = vm.homeFilter
     // Primeira abertura: enquanto os catálogos não chegam, mostra o esqueleto da
     // tela em vez de meia tela com uma rodinha no fim (o "Início bugado").
@@ -96,19 +96,28 @@ fun HomeScreen(vm: AppViewModel) {
     val loved = remember(u.ratings, u.list, ranked) { Recs.lovedBase(u) }
     // As semelhanças varrem o catálogo inteiro: saem da thread principal para a
     // abertura ficar fluida mesmo com histórico e lista grandes.
-    var likeLoved by remember { mutableStateOf(emptyList<Meta>()) }
+    val likeLoved = vm.homeLikeLoved
     LaunchedEffect(loved, ranked) {
-        likeLoved = if (loved != null) {
-            withContext(Dispatchers.Default) { Recs.similar(loved, ranked, 14, alreadyUnique = true) }
+        if (loved == null) {
+            if (likeLoved.isNotEmpty()) vm.updateHomeLikeLoved(emptyList())
         } else {
-            emptyList()
+            vm.updateHomeLikeLoved(withContext(Dispatchers.Default) { Recs.similar(loved, ranked, 14, alreadyUnique = true) })
         }
     }
     val lw = remember(u.history) { Recs.lastWatched(u) }
     // Filtros e fileiras sem repetição mudam pouco; não precisam ser refeitos a
     // cada recomposição (ex.: a cada progresso salvo pelo player).
     val contUnique = remember(cont) { cont.distinctBy { it.key } }
-    val rowsUnique = remember(rows) { rows.distinctBy { it.title } }
+    // Fileiras podem repetir o mesmo título (catálogos diferentes). A chave ganha um
+    // sufixo por ocorrência para a LazyColumn não descartar nenhuma delas.
+    val rowKeys = remember(rows) {
+        val seen = HashMap<String, Int>()
+        rows.map { row ->
+            val n = (seen[row.title] ?: 0) + 1
+            seen[row.title] = n
+            (row.title + "#" + n) to row
+        }
+    }
     val rankedRow = remember(ranked) { ranked.drop(1).take(16) }
     val shown = remember(filter, pool, u.list) {
         when (filter) {
@@ -117,12 +126,12 @@ fun HomeScreen(vm: AppViewModel) {
             else -> pool.filter { it.type == filter }
         }
     }
-    var sim by remember { mutableStateOf(emptyList<Meta>()) }
+    val sim = vm.homeSimilar
     LaunchedEffect(lw, pool) {
-        sim = if (lw != null) {
-            withContext(Dispatchers.Default) { Recs.similar(lw.toMeta(), pool, alreadyUnique = true) }
-        } else {
-            emptyList()
+        if (lw == null) {
+            if (sim.isNotEmpty()) vm.updateHomeSimilar(emptyList())
+        } else if (pool.isNotEmpty()) {
+            vm.updateHomeSimilar(withContext(Dispatchers.Default) { Recs.similar(lw.toMeta(), pool, alreadyUnique = true) })
         }
     }
     HomePreload(rows, ranked)
@@ -199,7 +208,7 @@ fun HomeScreen(vm: AppViewModel) {
                         item { PosterRow(sim, vm) }
                     }
                 }
-                items(rowsUnique, key = { it.title }, contentType = { "row" }) { row ->
+                items(rowKeys, key = { it.first }, contentType = { "row" }) { (_, row) ->
                     Column {
                         SectionTitle(row.title)
                         PosterRow(row.items, vm)

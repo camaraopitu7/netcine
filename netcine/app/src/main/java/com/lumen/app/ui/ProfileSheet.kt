@@ -38,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumen.app.AppViewModel
 import com.lumen.app.BuildConfig
+import com.lumen.app.ProfilePrefs
 import kotlinx.coroutines.delay
 
 private val SheetBg = Color(0xFF242424)
@@ -68,6 +70,14 @@ private sealed interface ProfileDialog {
     data class Delete(val name: String) : ProfileDialog
 }
 
+private sealed interface ProfilePinNeed {
+    val name: String
+    data class Switch(override val name: String) : ProfilePinNeed
+    data class OpenEdit(override val name: String) : ProfilePinNeed
+    data class Rename(override val name: String, val value: String) : ProfilePinNeed
+    data class Delete(override val name: String) : ProfilePinNeed
+}
+
 /** Folha "Perfil", aberta ao tocar no avatar/nome no topo da tela inicial. */
 @Composable
 fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
@@ -76,12 +86,49 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     var dialog by remember { mutableStateOf<ProfileDialog?>(null) }
     var input by remember { mutableStateOf("") }
     var editName by remember { mutableStateOf<String?>(null) }
+    var editPin by remember { mutableStateOf<String?>(null) }
     var shownEdit by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(editName) { if (editName != null) shownEdit = editName }
+    LaunchedEffect(editName) {
+        if (editName == null) {
+            shownEdit = null
+            editPin = null
+        } else {
+            shownEdit = editName
+        }
+    }
     var createNew by remember { mutableStateOf(false) }
     // Mantém a tela de criar perfil montada durante a animação de saída.
     var shownCreate by remember { mutableStateOf(false) }
     LaunchedEffect(createNew) { if (createNew) shownCreate = true }
+    var pinNeed by remember { mutableStateOf<ProfilePinNeed?>(null) }
+    var dialogPin by remember { mutableStateOf<String?>(null) }
+
+    fun openEdit(name: String) {
+        if (vm.profileNeedsPin(name)) pinNeed = ProfilePinNeed.OpenEdit(name)
+        else {
+            editPin = null
+            editName = name
+        }
+    }
+    fun requestSwitch(name: String) {
+        if (vm.profileNeedsPin(name)) pinNeed = ProfilePinNeed.Switch(name)
+        else vm.switchProfile(name)
+    }
+    fun requestRename(name: String, value: String) {
+        input = value
+        if (vm.profileNeedsPin(name)) pinNeed = ProfilePinNeed.Rename(name, value)
+        else {
+            dialogPin = null
+            dialog = ProfileDialog.Rename(name)
+        }
+    }
+    fun requestDelete(name: String) {
+        if (vm.profileNeedsPin(name)) pinNeed = ProfilePinNeed.Delete(name)
+        else {
+            dialogPin = null
+            dialog = ProfileDialog.Delete(name)
+        }
+    }
     val firstFocus = remember { FocusRequester() }
     if (BuildConfig.TV) {
         // Abre com o botão de fechar em foco e volta para ele ao fechar diálogos ou
@@ -149,11 +196,12 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                 onCloseMenus = onDismiss,
                 onManage = { manage = true },
                 onAdd = { createNew = true },
-                onRename = { name -> input = name; dialog = ProfileDialog.Rename(name) },
-                onDelete = { name -> dialog = ProfileDialog.Delete(name) },
+                onRename = { name -> requestRename(name, name) },
+                onDelete = { name -> requestDelete(name) },
                 onDone = { manage = false },
-                onEdit = { input = u.name; dialog = ProfileDialog.Rename(u.name) },
-                onEditProfile = { editName = it },
+                onEdit = { requestRename(u.name, u.name) },
+                onEditProfile = { name -> openEdit(name) },
+                onSwitch = { name -> requestSwitch(name) },
             )
             Spacer(Modifier.height(28.dp))
         }
@@ -165,7 +213,9 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
             exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it } + fadeOut(tween(220)),
         ) {
             if (shownCreate) {
-                EditProfileScreen(vm, profileName = "", onBack = { createNew = false }, create = true, onCreated = { })
+                key("create") {
+                    EditProfileScreen(vm, profileName = "", onBack = { createNew = false }, create = true, onCreated = { })
+                }
             }
         }
 
@@ -175,7 +225,16 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
             enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it } + fadeIn(tween(260)),
             exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it } + fadeOut(tween(220)),
         ) {
-            shownEdit?.let { n -> EditProfileScreen(vm, n) { editName = null; manage = false } }
+            shownEdit?.let { n ->
+                key(n, editPin) {
+                    EditProfileScreen(vm, n, pin = editPin) {
+                        editName = null
+                        shownEdit = null
+                        editPin = null
+                        manage = false
+                    }
+                }
+            }
         }
     }
 
@@ -184,8 +243,37 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
         dialog = dialog,
         input = input,
         onInput = { input = it },
-        onDismiss = { dialog = null },
+        onDismiss = { dialog = null; dialogPin = null },
+        renamePin = dialogPin,
+        deletePin = dialogPin,
     )
+
+    pinNeed?.let { need ->
+        ProfilePinDialog(
+            vm = vm,
+            name = need.name,
+            onDismiss = { pinNeed = null },
+            onOk = { pin ->
+                pinNeed = null
+                when (need) {
+                    is ProfilePinNeed.Switch -> vm.switchProfile(need.name, pin)
+                    is ProfilePinNeed.OpenEdit -> {
+                        editPin = pin
+                        editName = need.name
+                    }
+                    is ProfilePinNeed.Rename -> {
+                        dialogPin = pin
+                        input = need.value
+                        dialog = ProfileDialog.Rename(need.name)
+                    }
+                    is ProfilePinNeed.Delete -> {
+                        dialogPin = pin
+                        dialog = ProfileDialog.Delete(need.name)
+                    }
+                }
+            },
+        )
+    }
 }
 
 /** Aba "Minha Netcine": o mesmo perfil da inspiração, ocupando a tela inteira. */
@@ -195,6 +283,21 @@ fun ProfileTab(vm: AppViewModel) {
     var manage by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<ProfileDialog?>(null) }
     var input by remember { mutableStateOf("") }
+    var dialogPin by remember { mutableStateOf<String?>(null) }
+    var pinNeed by remember { mutableStateOf<ProfilePinNeed?>(null) }
+
+    fun requestSwitch(name: String) {
+        if (vm.profileNeedsPin(name)) pinNeed = ProfilePinNeed.Switch(name) else vm.switchProfile(name)
+    }
+    fun requestRename(name: String, value: String) {
+        input = value
+        if (vm.profileNeedsPin(name)) pinNeed = ProfilePinNeed.Rename(name, value)
+        else { dialogPin = null; dialog = ProfileDialog.Rename(name) }
+    }
+    fun requestDelete(name: String) {
+        if (vm.profileNeedsPin(name)) pinNeed = ProfilePinNeed.Delete(name)
+        else { dialogPin = null; dialog = ProfileDialog.Delete(name) }
+    }
 
     BackHandler(enabled = manage) { manage = false }
 
@@ -226,10 +329,11 @@ fun ProfileTab(vm: AppViewModel) {
             onCloseMenus = {},
             onManage = { manage = true },
             onAdd = { input = ""; dialog = ProfileDialog.New },
-            onRename = { name -> input = name; dialog = ProfileDialog.Rename(name) },
-            onDelete = { name -> dialog = ProfileDialog.Delete(name) },
+            onRename = { name -> requestRename(name, name) },
+            onDelete = { name -> requestDelete(name) },
             onDone = { manage = false },
-            onEdit = { input = u.name; dialog = ProfileDialog.Rename(u.name) },
+            onEdit = { requestRename(u.name, u.name) },
+            onSwitch = { name -> requestSwitch(name) },
         )
         Spacer(Modifier.height(120.dp))
     }
@@ -239,8 +343,34 @@ fun ProfileTab(vm: AppViewModel) {
         dialog = dialog,
         input = input,
         onInput = { input = it },
-        onDismiss = { dialog = null },
+        onDismiss = { dialog = null; dialogPin = null },
+        renamePin = dialogPin,
+        deletePin = dialogPin,
     )
+
+    pinNeed?.let { need ->
+        ProfilePinDialog(
+            vm = vm,
+            name = need.name,
+            onDismiss = { pinNeed = null },
+            onOk = { pin ->
+                pinNeed = null
+                when (need) {
+                    is ProfilePinNeed.Switch -> vm.switchProfile(need.name, pin)
+                    is ProfilePinNeed.Rename -> {
+                        dialogPin = pin
+                        input = need.value
+                        dialog = ProfileDialog.Rename(need.name)
+                    }
+                    is ProfilePinNeed.Delete -> {
+                        dialogPin = pin
+                        dialog = ProfileDialog.Delete(need.name)
+                    }
+                    is ProfilePinNeed.OpenEdit -> {}
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -254,6 +384,7 @@ private fun ProfileContent(
     onDelete: (String) -> Unit,
     onDone: () -> Unit,
     onEdit: () -> Unit,
+    onSwitch: (String) -> Unit,
     onEditProfile: ((String) -> Unit)? = null,
 ) {
     val u = vm.user ?: return
@@ -277,7 +408,7 @@ private fun ProfileContent(
                 val itemMod = if (centered) Modifier.width(96.dp) else Modifier.weight(1f)
                 Column(
                     itemMod.clickable {
-                        if (manage && onEditProfile != null) onEditProfile(name) else vm.switchProfile(name)
+                        if (manage && onEditProfile != null) onEditProfile(name) else onSwitch(name)
                     },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -358,6 +489,8 @@ private fun ProfileDialogs(
     input: String,
     onInput: (String) -> Unit,
     onDismiss: () -> Unit,
+    renamePin: String? = null,
+    deletePin: String? = null,
 ) {
     when (val d = dialog) {
         ProfileDialog.New -> NameDialog(
@@ -366,7 +499,7 @@ private fun ProfileDialogs(
             onValueChange = onInput,
             onCancel = onDismiss,
             onConfirm = {
-                val name = input.trim()
+                val name = ProfilePrefs.normalizeName(input)
                 if (vm.createProfile(name)) {
                     onDismiss()
                     vm.enterProfile(name)
@@ -379,7 +512,7 @@ private fun ProfileDialogs(
             onValueChange = onInput,
             onCancel = onDismiss,
             onConfirm = {
-                if (vm.renameProfile(d.name, input)) onDismiss()
+                if (vm.renameProfile(d.name, input, renamePin)) onDismiss()
             },
         )
         is ProfileDialog.Delete -> {
@@ -398,7 +531,7 @@ private fun ProfileDialogs(
                 title = { Text("Excluir “${d.name}”?") },
                 text = { Text("A lista, o histórico e as preferências deste perfil serão apagados deste aparelho.") },
                 confirmButton = {
-                    TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = { vm.deleteProfile(d.name); onDismiss() }) {
+                    TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = { if (vm.deleteProfile(d.name, deletePin)) onDismiss() }) {
                         Text("Excluir", color = Gold, fontWeight = FontWeight.Bold)
                     }
                 },
@@ -590,6 +723,7 @@ private fun NameDialog(
 fun ProfileGate(vm: AppViewModel) {
     var dialog by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
+    var pinName by remember { mutableStateOf<String?>(null) }
 
     Box(Modifier.fillMaxSize().background(Color.Black).navigationBarsPadding()) {
         Column(
@@ -607,7 +741,9 @@ fun ProfileGate(vm: AppViewModel) {
                 ) {
                     row.forEach { name ->
                         Column(
-                            Modifier.width(96.dp).clickable { vm.enterProfile(name) },
+                            Modifier.width(96.dp).clickable {
+                                if (vm.profileNeedsPin(name)) pinName = name else vm.enterProfile(name)
+                            },
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             ProfileAvatar(name, 88.dp)
@@ -647,11 +783,23 @@ fun ProfileGate(vm: AppViewModel) {
             onValueChange = { input = it },
             onCancel = { dialog = false },
             onConfirm = {
-                val name = input.trim()
+                val name = ProfilePrefs.normalizeName(input)
                 if (vm.createProfile(name)) {
                     dialog = false
                     vm.enterProfile(name)
                 }
+            },
+        )
+    }
+
+    pinName?.let { n ->
+        ProfilePinDialog(
+            vm = vm,
+            name = n,
+            onDismiss = { pinName = null },
+            onOk = { pin ->
+                pinName = null
+                vm.enterProfile(n, pin)
             },
         )
     }

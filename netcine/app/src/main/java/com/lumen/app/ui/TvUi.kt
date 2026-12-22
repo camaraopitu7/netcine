@@ -35,8 +35,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -188,7 +190,7 @@ fun TvTopBar(vm: AppViewModel, modifier: Modifier = Modifier) {
     ) {
         // Perfil: troca de perfil na tela "Quem está assistindo?".
         TvNavItem(selected = false, onClick = { vm.signOut() }) {
-            ProfileAvatar(vm.user?.name ?: "?", 30.dp, corner = 0.2f)
+            ProfileAvatar(vm, 30.dp, corner = 0.2f)
             Text("▾", color = TvSoft, fontSize = 11.sp, modifier = Modifier.padding(start = 5.dp))
         }
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -463,7 +465,8 @@ fun TvSearchScreen(vm: AppViewModel) {
         pool.flatMap { it.genres }.map { it.trim() }.filter { it.isNotEmpty() }
             .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(14).map { it.key }.distinct()
     }
-    var genre by remember { mutableStateOf<String?>(null) }
+    // Guarda o gênero escolhido ao trocar de aba (e em mudanças de configuração).
+    var genre by rememberSaveable { mutableStateOf("") }
     val query = vm.query
     val results = vm.results
     val recs = vm.recs
@@ -471,13 +474,13 @@ fun TvSearchScreen(vm: AppViewModel) {
     val shown: List<Meta> = remember(query, genre, pool, results, recs) {
         when {
             query.isNotBlank() -> results
-            genre != null -> pool.filter { m -> m.genres.any { it.equals(genre, true) } }
+            genre.isNotEmpty() -> pool.filter { m -> m.genres.any { it.equals(genre, true) } }
             else -> recs.take(32)
         }
     }
     val title = when {
         query.isNotBlank() -> "Resultados para “$query”"
-        genre != null -> genrePt(genre!!)
+        genre.isNotEmpty() -> genrePt(genre)
         else -> "Recomendações da sua busca"
     }
     val firstKey = remember { FocusRequester() }
@@ -496,7 +499,7 @@ fun TvSearchScreen(vm: AppViewModel) {
     Row(Modifier.fillMaxSize().padding(top = 78.dp)) {
         Column(Modifier.width(260.dp).fillMaxHeight().padding(start = TV_SIDE.dp)) {
             TvKeyboard(
-                onChar = { genre = null; vm.onQuery(vm.query + it) },
+                onChar = { genre = ""; vm.onQuery(vm.query + it) },
                 onDelete = { vm.onQuery(vm.query.dropLast(1)) },
                 first = firstKey,
             )
@@ -513,7 +516,7 @@ fun TvSearchScreen(vm: AppViewModel) {
                             .onFocusChanged { f = it.isFocused }
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (f) Color.White else Color.Transparent)
-                            .clickable { vm.onQuery(""); genre = if (genre == g) null else g }
+                            .clickable { vm.onQuery(""); genre = if (genre == g) "" else g }
                             .padding(horizontal = 12.dp, vertical = 9.dp),
                     )
                 }
@@ -677,10 +680,14 @@ private class PrefItem(val icon: String, val title: String, val sub: String, val
 @Composable
 fun TvPreferences(vm: AppViewModel) {
     var editProfile by remember { mutableStateOf(false) }
+    var editPin by remember { mutableStateOf<String?>(null) }
+    var askPin by remember { mutableStateOf(false) }
     val name = vm.user?.name ?: return
-    val items = remember(vm.addons.size, vm.profiles.size) {
+    val items = remember(vm.addons.size, vm.profiles.size, name) {
         listOf(
-            PrefItem("lang", "Idiomas e legendas", "Áudio, legendas e aparência das legendas") { editProfile = true },
+            PrefItem("lang", "Idiomas e legendas", "Áudio, legendas e aparência das legendas") {
+                if (vm.profileNeedsPin(name)) askPin = true else { editPin = null; editProfile = true }
+            },
             PrefItem("access", "Acessibilidade", "Recursos de acessibilidade") { vm.openPage("acessibilidade") },
             PrefItem("cog", "Configurações de reprodução", "Reprodução, downloads e atualizações") { vm.openPage("settings") },
             PrefItem("puzzle", "Add-ons", "${(vm.addons.size - 1).coerceAtLeast(0)} instalado(s), além do acervo livre") { vm.openPage("addons") },
@@ -745,9 +752,19 @@ fun TvPreferences(vm: AppViewModel) {
             exit = fadeOut(tween(180)),
         ) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
-                EditProfileScreen(vm, name, onBack = { editProfile = false })
+                key(name, editPin) {
+                    EditProfileScreen(vm, name, pin = editPin, onBack = { editProfile = false })
+                }
             }
         }
+    }
+    if (askPin) {
+        ProfilePinDialog(
+            vm = vm,
+            name = name,
+            onDismiss = { askPin = false },
+            onOk = { pin -> askPin = false; editPin = pin; editProfile = true },
+        )
     }
 }
 

@@ -58,19 +58,21 @@ fun AddonsScreen(vm: AppViewModel) {
     }
 
     val trimmed = text.trim()
+    val hostLike = Regex("^(?:localhost|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)(?::\\d+)?(?:/\\S*)?$")
     val isUrl = trimmed.startsWith("http", true) ||
         trimmed.startsWith("stremio:", true) ||
-        trimmed.contains("manifest.json", true)
-    val filter = if (isUrl) "" else trimmed.lowercase()
+        trimmed.contains("manifest.json", true) ||
+        (trimmed.isNotEmpty() && !trimmed.any { it.isWhitespace() } && hostLike.matches(trimmed))
+    val filter = if (isUrl) "" else normFilter(trimmed)
 
     val installedUrls = vm.addons.map { it.transportUrl }.toSet()
     val installed = vm.addons.filter {
-        filter.isEmpty() || it.name.lowercase().contains(filter) ||
-            it.description.lowercase().contains(filter) || it.transportUrl.lowercase().contains(filter)
+        filter.isEmpty() || normFilter(it.name).contains(filter) ||
+            normFilter(it.description).contains(filter) || normFilter(it.transportUrl).contains(filter)
     }
     val store = vm.directory.filter {
-        filter.isEmpty() || it.name.lowercase().contains(filter) ||
-            it.description.lowercase().contains(filter) || it.url.lowercase().contains(filter)
+        filter.isEmpty() || normFilter(it.name).contains(filter) ||
+            normFilter(it.description).contains(filter) || normFilter(it.url).contains(filter)
     }
 
     LazyColumn(
@@ -181,6 +183,10 @@ fun AddonsScreen(vm: AppViewModel) {
         }
     }
 }
+
+private fun normFilter(s: String): String =
+    java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "")
 
 @Composable
 private fun SectionLabel(text: String) {

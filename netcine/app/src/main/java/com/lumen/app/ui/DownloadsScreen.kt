@@ -315,7 +315,6 @@ private fun GroupRow(vm: AppViewModel, g: DlGroup, editing: Boolean) {
     }
     val downloading = g.items.filter { it.status == "downloading" }
     val waiting = g.items.count { it.status == "waiting" }
-    val busyTotal = downloading.size + waiting
     Row(
         Modifier.fillMaxWidth().clickable { if (!editing) vm.dlSub = "title:${g.id}" }
             .padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
@@ -334,7 +333,10 @@ private fun GroupRow(vm: AppViewModel, g: DlGroup, editing: Boolean) {
                 color = Muted, fontSize = 17.sp, modifier = Modifier.padding(top = 2.dp),
             )
             when {
-                downloading.isNotEmpty() -> Text("Baixando 1 de $busyTotal", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 5.dp))
+                downloading.isNotEmpty() -> {
+                    val idx = g.items.indexOfFirst { it.status == "downloading" }.coerceAtLeast(0)
+                    Text("Baixando ${idx + 1} de ${g.items.size}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 5.dp))
+                }
                 waiting > 0 -> Text("Aguardando Wi-Fi", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = DlWaitBlue, modifier = Modifier.padding(top = 5.dp))
             }
         }
@@ -359,6 +361,11 @@ private fun TitleDownloads(vm: AppViewModel, id: String, onBack: () -> Unit) {
     }
     LaunchedEffect(items.isEmpty()) { if (items.isEmpty()) onBack() }
     val title = items.firstOrNull()?.let { vm.title(it.name) } ?: ""
+    val doneItems = items.filter { it.status == "done" }
+    var sizes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+    LaunchedEffect(doneItems) {
+        sizes = withContext(Dispatchers.IO) { doneItems.associate { it.key to vm.dlBytes(it.key) } }
+    }
     Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()) {
         ScreenHeader(title, onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 130.dp)) {
@@ -387,7 +394,7 @@ private fun TitleDownloads(vm: AppViewModel, id: String, onBack: () -> Unit) {
                         val t = if (d.isEpisode) "${d.episode}. ${vm.title(d.epTitle).ifBlank { "Episódio ${d.episode}" }}" else vm.title(d.name)
                         Text(t, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         val sub = when (d.status) {
-                            "done" -> (if (d.isEpisode) "T${d.season} | " else "") + fmtSize(vm.dlBytes(d.key))
+                            "done" -> (if (d.isEpisode) "T${d.season} | " else "") + (sizes[d.key]?.let { fmtSize(it) } ?: "Baixado")
                             "downloading" -> if (d.progress >= 0) "Baixando… ${d.progress}%" else "Baixando…"
                             "waiting" -> "Aguardando Wi-Fi"
                             else -> d.message ?: "Download não concluído"

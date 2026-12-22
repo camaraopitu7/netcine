@@ -21,6 +21,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +37,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.lumen.app.AppViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
@@ -45,9 +48,18 @@ import kotlin.math.roundToInt
 @Composable
 fun SmartStartScreen(vm: AppViewModel, onBack: () -> Unit) {
     val name = vm.user?.name.orEmpty()
-    val maxGb = vm.smartMaxGb(name).coerceAtLeast(0f)
-    val ceilGb = (maxGb * 2).toInt() / 2f
-    var gb by remember { mutableStateOf(minOf(3f, ceilGb).coerceAtLeast(if (ceilGb >= 0.5f) 0.5f else 0f)) }
+    var maxGbState by remember(name) { mutableStateOf<Float?>(null) }
+    var gbState by remember(name) { mutableStateOf<Float?>(null) }
+    LaunchedEffect(name) {
+        val othersGb = vm.smartOthersGb(name)
+        val max = withContext(Dispatchers.IO) { vm.smartMaxGbFor(othersGb).coerceAtLeast(0f) }
+        maxGbState = max
+        val ceil = (max * 2).toInt() / 2f
+        gbState = minOf(3f, ceil).coerceAtLeast(if (ceil >= 0.5f) 0.5f else 0f)
+    }
+    val maxGb = maxGbState
+    val ceilGb = ((maxGb ?: 0f) * 2).toInt() / 2f
+    val gb = gbState ?: 0f
 
     Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()) {
         ScreenHeader("Downloads para você", onBack)
@@ -86,7 +98,13 @@ fun SmartStartScreen(vm: AppViewModel, onBack: () -> Unit) {
                 )
             }
 
-            if (ceilGb < 0.5f) {
+            if (maxGb == null) {
+                Text(
+                    "Calculando o espaço disponível…",
+                    color = Muted, fontSize = 15.sp, lineHeight = 22.sp,
+                    modifier = Modifier.padding(top = 22.dp),
+                )
+            } else if (ceilGb < 0.5f) {
                 Text(
                     "Não há espaço livre suficiente neste aparelho para reservar agora. Libere espaço em Downloads ou em Configurações e volte aqui.",
                     color = Muted, fontSize = 15.sp, lineHeight = 22.sp,
@@ -95,7 +113,7 @@ fun SmartStartScreen(vm: AppViewModel, onBack: () -> Unit) {
             } else {
                 Slider(
                     value = gb.coerceIn(0f, ceilGb),
-                    onValueChange = { gb = (it * 2).roundToInt() / 2f },
+                    onValueChange = { gbState = (it * 2).roundToInt() / 2f },
                     valueRange = 0f..ceilGb,
                     steps = ((ceilGb * 2).toInt() - 1).coerceAtLeast(0),
                     colors = SliderDefaults.colors(
@@ -121,10 +139,9 @@ fun SmartStartScreen(vm: AppViewModel, onBack: () -> Unit) {
             Box(
                 Modifier.fillMaxWidth().padding(top = 28.dp).height(54.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(if (ceilGb >= 0.5f) DlBlue else DlSoft)
-                    .clickable(enabled = ceilGb >= 0.5f) {
+                    .background(if (maxGb != null && ceilGb >= 0.5f) DlBlue else DlSoft)
+                    .clickable(enabled = maxGb != null && ceilGb >= 0.5f) {
                         vm.smartActivate(gb.coerceIn(0f, ceilGb))
-                        vm.smartMarkConfigured()
                         onBack()
                     },
                 contentAlignment = Alignment.Center,
@@ -158,7 +175,14 @@ fun SmartSettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
 
             if (vm.smartForYou) {
                 SectionTitle("Espaço reservado")
-                val usedGb = vm.smartBytes() / (1024f * 1024f * 1024f)
+                val smartItems = vm.downloadItems().filter { it.smart }
+                var usedBytes by remember { mutableStateOf<Long?>(null) }
+                LaunchedEffect(smartItems) {
+                    usedBytes = withContext(Dispatchers.IO) {
+                        smartItems.sumOf { d -> if (d.status == "waiting") 0L else vm.dlBytes(d.key) }
+                    }
+                }
+                val usedGb = (usedBytes ?: 0L) / (1024f * 1024f * 1024f)
                 val totalGb = vm.smartAllocatedGb()
                 Text(
                     "Usando ${fmtGb(usedGb)} GB de ${fmtGb(totalGb)} GB reservados neste aparelho.",
@@ -228,9 +252,17 @@ private fun SmartSwitchRow(title: String, text: String, checked: Boolean, onChan
 
 @Composable
 private fun ProfileSpaceRow(vm: AppViewModel, name: String) {
-    val maxGb = vm.smartMaxGb(name).coerceAtLeast(0f)
-    val current = vm.smartGb(name).coerceIn(0f, maxGb.coerceAtLeast(0f))
-    val ceilGb = (maxGb * 2).toInt() / 2f
+    val allNames = (vm.profiles + listOfNotNull(vm.user?.name)).distinctBy { it.trim().lowercase() }
+    val othersSig = allNames.filter { !it.trim().equals(name.trim(), true) }
+        .joinToString("|") { it.trim().lowercase() + "=" + vm.smartGb(it) }
+    val othersGb = vm.smartOthersGb(name)
+    var maxGbState by remember(name) { mutableStateOf<Float?>(null) }
+    LaunchedEffect(name, othersSig, othersGb) {
+        maxGbState = withContext(Dispatchers.IO) { vm.smartMaxGbFor(othersGb).coerceAtLeast(0f) }
+    }
+    val maxGb = maxGbState
+    val current = vm.smartGb(name).let { v -> if (maxGb != null) v.coerceIn(0f, maxGb.coerceAtLeast(0f)) else v.coerceAtLeast(0f) }
+    val ceilGb = ((maxGb ?: 0f) * 2).toInt() / 2f
     Column(Modifier.fillMaxWidth().padding(top = 18.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             ProfileAvatar(name, 30.dp, corner = 0.15f)
@@ -240,7 +272,7 @@ private fun ProfileSpaceRow(vm: AppViewModel, name: String) {
             )
             Text("${fmtGb(current)} GB", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = DlBlue)
         }
-        if (ceilGb >= 0.5f) {
+        if (maxGb != null && ceilGb >= 0.5f) {
             Slider(
                 value = current.coerceIn(0f, ceilGb),
                 onValueChange = { vm.smartSetGb(name, (it * 2).roundToInt() / 2f) },

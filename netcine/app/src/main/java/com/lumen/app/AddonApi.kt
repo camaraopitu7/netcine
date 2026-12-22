@@ -57,8 +57,11 @@ object Http {
     /**
      * Cliente do player: sem `callTimeout`, que encerraria a conexão no meio do
      * filme (o callTimeout vale para a chamada inteira, não para cada leitura).
+     * Conexão e leitura mais curtas evitam ficar preso num servidor morto.
      */
     val mediaClient: OkHttpClient = client.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 

@@ -1,5 +1,6 @@
 package com.lumen.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -123,9 +124,15 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
     // As sugestões cruzam o catálogo inteiro (e podem remover duplicatas): roda fora
     // da thread principal e mostra carregando até chegar, sem prender a abertura.
     var similar by remember(m.id) { mutableStateOf<List<Meta>?>(null) }
+    // Trocar de título limpa a lista; uma nova leva de fileiras do Início só recalcula
+    // em segundo plano, sem apagar as sugestões já visíveis (nada de rodinha piscando).
+    LaunchedEffect(m.id) { similar = null }
     LaunchedEffect(m.id, pool) {
-        similar = null
-        similar = withContext(Dispatchers.Default) { Recs.similar(m, pool, 9, alreadyUnique = true) }
+        if (pool.isEmpty()) {
+            if (similar == null) similar = emptyList()
+        } else {
+            similar = withContext(Dispatchers.Default) { Recs.similar(m, pool, 9, alreadyUnique = true) }
+        }
     }
     var coll by remember(m.id) { mutableStateOf<List<Meta>?>(null) }
     LaunchedEffect(m.id) { if (coll == null) coll = vm.collectionOf(m) }
@@ -548,6 +555,7 @@ private fun ActionButton(
 /** Janelinha de avaliação: fundo escurecido, balão com três opções e o X no lugar do botão Avaliar. */
 @Composable
 private fun RateOverlay(current: Int, rowTop: Float, onPick: (Int) -> Unit, onClose: () -> Unit) {
+    BackHandler { onClose() }
     val dens = LocalDensity.current
     Box(
         Modifier
@@ -733,6 +741,7 @@ private fun SeasonOverlay(
     labels: List<Pair<Int, String>>, current: Int, loading: Boolean,
     onPick: (Int) -> Unit, onClose: () -> Unit,
 ) {
+    BackHandler { onClose() }
     Box(
         Modifier
             .fillMaxSize()

@@ -16,6 +16,7 @@ data class SavedTitle(
     val poster: String?,
     val background: String?,
     val genres: List<String>,
+    val releaseInfo: String? = null,
 )
 
 /** Onde o usuário parou em um filme ou episódio. */
@@ -34,6 +35,7 @@ data class WatchEntry(
     val dur: Long,
     val t: Long,              // quando foi assistido por último
     val done: Boolean,
+    val releaseInfo: String? = null,
 )
 
 /** Tudo o que pertence a um nome de usuário. */
@@ -60,14 +62,22 @@ data class UserData(
     fun canonicalized(): UserData {
         fun normSaved(src: List<SavedTitle>): List<SavedTitle> =
             dedupeMetas(src.filter { !ContentFilter.isGame(it.id, it.name) }.map { it.toMeta() })
-                .map { SavedTitle(it.id, it.type, it.name, it.poster, it.background, it.genres) }
+                .map { SavedTitle(it.id, it.type, it.name, it.poster, it.background, it.genres, it.releaseInfo) }
 
         val byOld = HashMap<String, Meta>()
-        (list + trailers + ratedTitles).forEach { byOld[it.id] = it.toMeta() }
-        history.values.forEach { byOld[it.id] = it.toMeta() }
-        list.forEach { byOld[it.id] = it.toMeta() }
-        trailers.forEach { byOld[it.id] = it.toMeta() }
-        ratedTitles.forEach { byOld[it.id] = it.toMeta() }
+        fun remember(key: String, m: Meta) {
+            if (key.isNotBlank()) byOld[key] = m
+            byOld[key.lowercase()] = m
+        }
+        (list + trailers + ratedTitles).forEach { remember(it.id, it.toMeta()) }
+        history.values.forEach {
+            val m = it.toMeta()
+            remember(it.id, m)
+            remember(it.key, m)
+        }
+        list.forEach { remember(it.id, it.toMeta()) }
+        trailers.forEach { remember(it.id, it.toMeta()) }
+        ratedTitles.forEach { remember(it.id, it.toMeta()) }
 
         val nextList = normSaved(list)
         val nextTrailers = normSaved(trailers)
@@ -75,13 +85,24 @@ data class UserData(
         val nextRatings = LinkedHashMap<String, Int>()
         ratings.forEach { (rawKey, value) ->
             if (value == 0) return@forEach
-            val key = byOld[rawKey]?.let { metaStateKey(it) } ?: normalizeStateKey(rawKey)
+            val key = (byOld[rawKey] ?: byOld[rawKey.lowercase()])?.let { metaStateKey(it) }
+                ?: normalizeStateKey(rawKey)
             nextRatings[key] = value
         }
-        // Mantém no máximo uma avaliação por obra, mesmo se duas chaves antigas convergirem.
+        // Junta o mesmo episódio/filme que entrou por add-ons diferentes e mantém
+        // uma única chave canônica no histórico (o mais recente vence).
         val nextHist = LinkedHashMap<String, WatchEntry>()
-        history.forEach { (k, e) ->
-            if (!ContentFilter.isGame(e.id, e.name)) nextHist[k] = e
+        history.values.forEach { e ->
+            if (ContentFilter.isGame(e.id, e.name)) return@forEach
+            val k = e.canonicalHistoryKey()
+            val cur = nextHist[k]
+            if (cur == null || e.t >= cur.t) nextHist[k] = e.copy(key = k)
+        }
+        val nextAd = LinkedHashSet<String>()
+        adTitles.forEach { raw ->
+            if (raw.isBlank()) return@forEach
+            val mapped = (byOld[raw] ?: byOld[raw.lowercase()])?.let { metaStateKey(it) }
+            nextAd += mapped ?: normalizeStateKey(raw)
         }
         return copy(
             list = nextList,
@@ -89,7 +110,7 @@ data class UserData(
             ratedTitles = nextRated,
             ratings = nextRatings,
             history = nextHist,
-            adTitles = adTitles.map { normalizeStateKey(it) }.filter { it.isNotBlank() }.toSet(),
+            adTitles = nextAd,
         )
     }
 
@@ -102,40 +123,28 @@ data class UserData(
         val rt = JSONObject()
         ratings.forEach { (k, v) -> rt.put(k, v) }
         o.put("ratings", rt)
-        val l = JSONArray()
-        list.forEach { s ->
-            l.put(
-                JSONObject().put("id", s.id).put("type", s.type).put("name", s.name)
-                    .put("poster", s.poster ?: JSONObject.NULL).put("background", s.background ?: JSONObject.NULL)
-                    .put("genres", JSONArray(s.genres)),
-            )
+        fun savedJson(src: List<SavedTitle>): JSONArray {
+            val arr = JSONArray()
+            src.forEach { s ->
+                arr.put(
+                    JSONObject().put("id", s.id).put("type", s.type).put("name", s.name)
+                        .put("poster", s.poster ?: JSONObject.NULL).put("background", s.background ?: JSONObject.NULL)
+                        .put("genres", JSONArray(s.genres)).put("releaseInfo", s.releaseInfo ?: JSONObject.NULL),
+                )
+            }
+            return arr
         }
-        o.put("list", l)
-        val tr = JSONArray()
-        trailers.forEach { s ->
-            tr.put(
-                JSONObject().put("id", s.id).put("type", s.type).put("name", s.name)
-                    .put("poster", s.poster ?: JSONObject.NULL).put("background", s.background ?: JSONObject.NULL)
-                    .put("genres", JSONArray(s.genres)),
-            )
-        }
-        o.put("trailers", tr)
-        val rt2 = JSONArray()
-        ratedTitles.forEach { s ->
-            rt2.put(
-                JSONObject().put("id", s.id).put("type", s.type).put("name", s.name)
-                    .put("poster", s.poster ?: JSONObject.NULL).put("background", s.background ?: JSONObject.NULL)
-                    .put("genres", JSONArray(s.genres)),
-            )
-        }
-        o.put("ratedTitles", rt2)
+        o.put("list", savedJson(list))
+        o.put("trailers", savedJson(trailers))
+        o.put("ratedTitles", savedJson(ratedTitles))
         val h = JSONArray()
         history.values.forEach { e ->
             h.put(
                 JSONObject().put("key", e.key).put("id", e.id).put("type", e.type).put("name", e.name)
                     .put("poster", e.poster ?: JSONObject.NULL).put("background", e.background ?: JSONObject.NULL)
                     .put("genres", JSONArray(e.genres)).put("season", e.season).put("episode", e.episode)
-                    .put("epTitle", e.epTitle).put("pos", e.pos).put("dur", e.dur).put("t", e.t).put("done", e.done),
+                    .put("epTitle", e.epTitle).put("pos", e.pos).put("dur", e.dur).put("t", e.t).put("done", e.done)
+                    .put("releaseInfo", e.releaseInfo ?: JSONObject.NULL),
             )
         }
         o.put("history", h)
@@ -155,6 +164,7 @@ data class UserData(
                     id, s.str("type") ?: "movie", nm,
                     s.str("poster"), s.str("background"),
                     s.optJSONArray("genres")?.strList() ?: emptyList(),
+                    s.str("releaseInfo"),
                 )
             }
             val trailers = ArrayList<SavedTitle>()
@@ -168,6 +178,7 @@ data class UserData(
                     id, s.str("type") ?: "movie", nm,
                     s.str("poster"), s.str("background"),
                     s.optJSONArray("genres")?.strList() ?: emptyList(),
+                    s.str("releaseInfo"),
                 )
             }
             val ratedTitles = ArrayList<SavedTitle>()
@@ -181,6 +192,7 @@ data class UserData(
                     id, s.str("type") ?: "movie", nm,
                     s.str("poster"), s.str("background"),
                     s.optJSONArray("genres")?.strList() ?: emptyList(),
+                    s.str("releaseInfo"),
                 )
             }
             val hist = LinkedHashMap<String, WatchEntry>()
@@ -206,6 +218,7 @@ data class UserData(
                     dur = e.optLong("dur", 0L),
                     t = e.optLong("t", 0L),
                     done = e.optBoolean("done", false),
+                    releaseInfo = e.str("releaseInfo"),
                 )
             }
             return UserData(
@@ -251,7 +264,6 @@ class UserStore(context: Context) {
         // Nomes diferentes que viram a mesma chave (só maiúsculas/minúsculas) não podem apagar o perfil.
         if (!sameKey) e.remove("u_" + oldName.lowercase())
         e.apply()
-        if (lastUser.equals(oldName, true)) lastUser = newName
         return true
     }
 
@@ -267,13 +279,20 @@ class UserStore(context: Context) {
         return try { UserData.fromJson(JSONObject(raw), name) } catch (e: Exception) { null }
     }
 
-    fun save(u: UserData) {
+    /**
+     * Grava os dados do perfil. Em uso normal o perfil já está em [knownUsers]; só
+     * cria o registro na lista quando [addToKnown] é true (criação/migração). Assim
+     * uma gravação atrasada de um perfil excluído ou renomeado não o recria.
+     */
+    fun save(u: UserData, addToKnown: Boolean = false): Boolean {
         val users = knownUsers().toMutableList()
-        if (users.none { it.equals(u.name, true) }) users += u.name
-        prefs.edit()
-            .putString("u_" + u.name.lowercase(), u.toJson().toString())
-            .putString("users", JSONArray(users).toString())
-            .apply()
+        val exists = users.any { it.equals(u.name, true) }
+        if (!exists && !addToKnown) return false
+        if (!exists) users += u.name
+        val e = prefs.edit().putString("u_" + u.name.lowercase(), u.toJson().toString())
+        if (!exists) e.putString("users", JSONArray(users).toString())
+        e.apply()
+        return true
     }
 
     // ---- servidor de sincronização (Supabase), opcional

@@ -33,7 +33,10 @@ object ProfilePrefs {
         dir = File(app.filesDir, "avatars").apply { mkdirs() }
     }
 
-    private fun k(name: String, key: String) = "${name.trim().lowercase()}|$key"
+    /** Nome de perfil normalizado: sem espaços nas pontas e sem espaços repetidos. */
+    fun normalizeName(name: String): String = name.trim().replace(Regex("\\s+"), " ")
+
+    private fun k(name: String, key: String) = "${normalizeName(name).lowercase()}|$key"
     private fun str(name: String, key: String): String? = p?.getString(k(name, key), null)
     private fun put(name: String, key: String, v: String?) {
         val e = p?.edit() ?: return
@@ -143,8 +146,8 @@ object ProfilePrefs {
     /** Acompanha a troca de nome do perfil. */
     fun rename(old: String, new: String) {
         val sp = p ?: return
-        val from = "${old.trim().lowercase()}|"
-        val to = "${new.trim().lowercase()}|"
+        val from = "${normalizeName(old).lowercase()}|"
+        val to = "${normalizeName(new).lowercase()}|"
         if (from == to) return
         val e = sp.edit()
         sp.all.forEach { (key, value) ->
@@ -153,6 +156,9 @@ object ProfilePrefs {
                 when (value) {
                     is String -> e.putString(nk, value)
                     is Boolean -> e.putBoolean(nk, value)
+                    is Float -> e.putFloat(nk, value)
+                    is Int -> e.putInt(nk, value)
+                    is Long -> e.putLong(nk, value)
                 }
                 e.remove(key)
             }
@@ -164,7 +170,7 @@ object ProfilePrefs {
     fun clear(name: String) {
         val sp = p ?: return
         str(name, "photo")?.let { File(it).delete() }
-        val from = "${name.trim().lowercase()}|"
+        val from = "${normalizeName(name).lowercase()}|"
         val e = sp.edit()
         sp.all.keys.filter { it.startsWith(from) }.forEach { e.remove(it) }
         e.apply()

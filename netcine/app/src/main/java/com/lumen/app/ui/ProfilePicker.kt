@@ -53,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -112,7 +113,7 @@ private sealed class Tile {
 
 private sealed class PickerDialog {
     object Add : PickerDialog()
-    data class Pin(val name: String) : PickerDialog()
+    data class Pin(val name: String, val edit: Boolean = false) : PickerDialog()
 }
 
 private val AVATAR = 78.dp
@@ -286,13 +287,22 @@ private object BannerStore {
 @Composable
 fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     var chosen by remember { mutableStateOf<String?>(null) }
+    var chosenPin by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<PickerDialog?>(null) }
     var input by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<String?>(null) }
+    var editPin by remember { mutableStateOf<String?>(null) }
     var shownEdit by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(editTarget) { if (editTarget != null) shownEdit = editTarget }
+    LaunchedEffect(editTarget) {
+        if (editTarget == null) {
+            shownEdit = null
+            editPin = null
+        } else {
+            shownEdit = editTarget
+        }
+    }
     var createNew by remember { mutableStateOf(false) }
     // Criação de perfil: a pessoa escolhe o bonequinho ou uma foto da galeria
     // já na criação (bonequinho sorteado a cada abertura, para não ser sempre
@@ -568,9 +578,14 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                                 if (chosen != null) return@TileView
                                 when (t) {
                                     is Tile.Person -> when {
-                                        editing -> editTarget = t.name
-                                        ProfilePrefs.hasPin(t.name) -> { input = ""; pinError = false; dialog = PickerDialog.Pin(t.name) }
-                                        else -> chosen = t.name
+                                        editing && vm.profileNeedsPin(t.name) -> {
+                                            input = ""; pinError = false; dialog = PickerDialog.Pin(t.name, edit = true)
+                                        }
+                                        editing -> { editPin = null; editTarget = t.name }
+                                        vm.profileNeedsPin(t.name) -> {
+                                            input = ""; pinError = false; dialog = PickerDialog.Pin(t.name)
+                                        }
+                                        else -> { chosenPin = null; chosen = t.name }
                                     }
                                     Tile.Add -> {
                                         createNew = true
@@ -606,7 +621,16 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
             enter = slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(260)),
             exit = slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } + fadeOut(tween(220)),
         ) {
-            shownEdit?.let { n -> EditProfileScreen(vm, n) { editTarget = null; editing = false } }
+            shownEdit?.let { n ->
+                key(n, editPin) {
+                    EditProfileScreen(vm, n, pin = editPin) {
+                        editTarget = null
+                        shownEdit = null
+                        editPin = null
+                        editing = false
+                    }
+                }
+            }
         }
         // ---- criar perfil novo (tela cheia, igual editar perfil)
         AnimatedVisibility(
@@ -667,7 +691,10 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         }
         delay(950)
         if (!vm.user?.name.equals(name, true)) {
-            vm.enterProfile(name)
+            if (!vm.enterProfile(name, chosenPin)) {
+                chosen = null
+                chosenPin = null
+            }
         } else {
             vm.showProfileSheet = false
             vm.goHome()
@@ -795,7 +822,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
             },
             confirmButton = {
                 TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = {
-                    val created = input.trim().replace(Regex("\\s+"), " ")
+                    val created = ProfilePrefs.normalizeName(input)
                     if (created.isNotEmpty() && vm.createProfile(created)) {
                         val uri = newPhoto
                         if (uri != null) {
@@ -848,8 +875,15 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
             },
             confirmButton = {
                 TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = {
-                    if (ProfilePrefs.checkPin(dlg.name, input)) { dialog = null; chosen = dlg.name } else pinError = true
-                }) { Text("Entrar", color = Gold, fontWeight = FontWeight.Bold) }
+                    if (vm.profileUnlocked(dlg.name, input)) {
+                        dialog = null
+                        if (dlg.edit) { editPin = input; editTarget = dlg.name }
+                        else { chosenPin = input; chosen = dlg.name }
+                    } else {
+                        pinError = true
+                        input = ""
+                    }
+                }) { Text(if (dlg.edit) "Continuar" else "Entrar", color = Gold, fontWeight = FontWeight.Bold) }
             },
             dismissButton = { TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = { dialog = null }) { Text("Cancelar", color = Color.White) } },
         )

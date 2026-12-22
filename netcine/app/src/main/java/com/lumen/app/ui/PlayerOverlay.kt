@@ -141,6 +141,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
@@ -238,7 +239,7 @@ private fun ScrubPreview(req: PlayRequest, posMs: Long, modifier: Modifier) {
  */
 @Composable
 private fun NfSeekBar(
-    fraction: Float,
+    fraction: () -> Float,
     active: Boolean,
     onStart: (Float) -> Unit,
     onMove: (Float) -> Unit,
@@ -250,7 +251,6 @@ private fun NfSeekBar(
     val end by rememberUpdatedState(onEnd)
     val thumb by animateDpAsState(if (active) 22.dp else 15.dp, tween(140), label = "thumb")
     val track by animateDpAsState(if (active) 5.dp else 3.dp, tween(140), label = "track")
-    val f = fraction.coerceIn(0f, 1f)
     Canvas(
         modifier.height(44.dp).pointerInput(Unit) {
             val pad = 11.dp.toPx()
@@ -276,6 +276,7 @@ private fun NfSeekBar(
         val w = size.width - 2 * pad
         val y = size.height / 2f
         val th = track.toPx()
+        val f = fraction().coerceIn(0f, 1f)
         drawLine(Color(0xFF7C7C80), Offset(pad, y), Offset(pad + w, y), strokeWidth = th, cap = StrokeCap.Round)
         if (f > 0f) drawLine(Gold, Offset(pad, y), Offset(pad + w * f, y), strokeWidth = th, cap = StrokeCap.Round)
         drawCircle(Gold, thumb.toPx() / 2f, Offset(pad + w * f, y))
@@ -364,6 +365,17 @@ private fun clock(ms: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, c) else "%02d:%02d".format(m, c)
 }
 
+/** Relógio restante isolado: ler a posição aqui não recompõe o player inteiro. */
+@Composable
+private fun RemainingClock(remaining: () -> Long) {
+    Text(
+        clock(remaining().coerceAtLeast(0L)),
+        fontSize = 15.sp,
+        modifier = Modifier.padding(start = 12.dp).width(64.dp),
+        textAlign = TextAlign.End,
+    )
+}
+
 /** Player em tela cheia, dentro do app, com controles no estilo dos grandes streamings. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -373,6 +385,7 @@ fun PlayerOverlay(
     onProgress: (String, Long, Long, Boolean) -> Unit,
     onNext: (() -> Unit)?,
     onPrefetchNext: () -> Unit = {},
+    onWarmEpisode: (String) -> Unit = {},
     onAdChoice: (Boolean) -> Unit = {},
     onEpisode: (String) -> Unit,
     onFail: (Long) -> Boolean,
@@ -385,6 +398,7 @@ fun PlayerOverlay(
     },
     episodeOverview: (Video) -> String = { it.overview.orEmpty() },
     translate: (String?) -> String? = { it },
+    closing: Boolean = false,
 ) {
     val context = LocalContext.current
     // Em algumas telas o contexto vem embrulhado; sem desembrulhar, o brilho
@@ -427,22 +441,25 @@ fun PlayerOverlay(
 
     val exo = remember(req) {
         // O UA precisa ir também na mídia, não só no add-on.
-        // Começa a tocar com o mínimo de buffer necessário: o vídeo aparece
-        // rápido e o restante continua carregando durante a reprodução. Em canal
-        // ao vivo o buffer é ainda menor, para entrar perto do tempo real.
+        // Começa rápido, mas sem buffer tão curto que faça travar à toa: depois de
+        // uma pausa para reabastecer, volta com 1,2 s em vez de esperar mais.
         val load = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                if (req.live) 800 else 30_000,
-                if (req.live) 12_000 else 90_000,
-                if (req.live) 250 else 800,
-                if (req.live) 600 else 2_500,
+                if (req.live) 800 else 15_000,
+                if (req.live) 12_000 else 60_000,
+                if (req.live) 250 else 500,
+                if (req.live) 600 else 1_200,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         ExoPlayer.Builder(context)
             .setRenderersFactory(renderersFor(context))
             .setLoadControl(load)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(mediaFactory(context, req)))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(mediaFactory(context, req))
+                    // Um único retry curto para tropeços de rede; se continuar ruim, troca de fonte.
+                    .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(1)),
+            )
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
                 true,
@@ -690,6 +707,26 @@ fun PlayerOverlay(
         onDispose { if (Cast.connected) Cast.stop() }
     }
 
+    // Ao fechar o player (mesmo durante o fade de saída), corta o som na hora.
+    LaunchedEffect(closing) {
+        if (closing) {
+            reportProgress(force = true)
+            runCatching { exo.pause() }
+        }
+    }
+
+    // Ao abrir o painel de episódios, aquece os vizinhos do episódio atual; na TV,
+    // cada card focado também aquece a fonte dele.
+    LaunchedEffect(panel, req.episodes, req.currentVideoId) {
+        if (panel != "eps") return@LaunchedEffect
+        val eps = req.episodes
+        val i = eps.indexOfFirst { it.id == req.currentVideoId }
+        if (i < 0) return@LaunchedEffect
+        onWarmEpisode(eps[i].id)
+        eps.getOrNull(i + 1)?.let { onWarmEpisode(it.id) }
+        eps.getOrNull(i - 1)?.let { onWarmEpisode(it.id) }
+    }
+
     // Perto do fim (ou logo depois de começar), já busca fontes e legendas do
     // próximo episódio: ao passar, ele abre na hora.
     LaunchedEffect(req, canNext, started) {
@@ -737,16 +774,21 @@ fun PlayerOverlay(
         }
     }
 
-    // Posição e progresso, duas vezes por segundo.
+    // Posição e progresso, duas vezes por segundo, só enquanto está tocando.
     LaunchedEffect(exo) {
         var n = 0
         while (true) {
-            if (!seeking) pos = exo.currentPosition
-            val d = exo.duration
-            if (d > 0) dur = d
-            n++
-            // Enquanto a TV toca, quem manda no progresso é a transmissão.
-            if (n % 10 == 0 && dur > 0 && !seeking) reportProgress()
+            if (exo.playWhenReady && exo.isPlaying && !seeking) {
+                pos = exo.currentPosition
+                val d = exo.duration
+                if (d > 0) dur = d
+                n++
+                // Enquanto a TV toca, quem manda no progresso é a transmissão.
+                if (n % 10 == 0 && dur > 0) reportProgress()
+            } else if (dur <= 0L) {
+                val d = exo.duration
+                if (d > 0) dur = d
+            }
             delay(500)
         }
     }
@@ -767,7 +809,7 @@ fun PlayerOverlay(
     // Já estava tocando e o buffer travou de vez: em vez de ficar parado, tenta outra fonte.
     LaunchedEffect(buffering, started, error) {
         if (buffering && started && error == null) {
-            delay(12_000)
+            delay(7_000)
             if (buffering && started && error == null && exo.playWhenReady) {
                 if (!failNow()) error = "A reprodução travou nesta fonte. Tente novamente ou escolha outra."
             }
@@ -1151,7 +1193,7 @@ fun PlayerOverlay(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             var barFocused by remember { mutableStateOf(false) }
                             NfSeekBar(
-                                fraction = fractionState.value,
+                                fraction = { fractionState.value },
                                 active = seeking || barFocused,
                                 onStart = { f ->
                                     if (shownDur > 0) {
@@ -1183,10 +1225,10 @@ fun PlayerOverlay(
                                         }
                                     },
                             )
-                            Text(
-                                clock((shownDur - (if (seeking) seekPos.toLong() else pos)).coerceAtLeast(0L)),
-                                fontSize = 15.sp, modifier = Modifier.padding(start = 12.dp).width(64.dp), textAlign = TextAlign.End,
-                            )
+                            RemainingClock {
+                                val sp = if (seeking) seekPos.toLong() else pos
+                                shownDur - sp
+                            }
                         }
                     }
                     Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
@@ -1234,6 +1276,7 @@ fun PlayerOverlay(
                     episodeOverview = episodeOverview,
                     seasonName = { s, eps -> episodeSeasonName(s, eps.ifEmpty { req.episodes }) },
                     translate = translate,
+                    onWarm = onWarmEpisode,
                     onPlay = { id ->
                         // Trocar de episódio solta este player: não retoma o som por um instante.
                         if (id != req.currentVideoId) pausedByEps = false
@@ -1801,6 +1844,7 @@ private fun BoxScope.EpisodesPanel(
     episodeOverview: (Video) -> String,
     seasonName: (Int, List<Video>) -> String,
     translate: (String?) -> String?,
+    onWarm: (String) -> Unit = {},
     onPlay: (String) -> Unit,
     onDownload: (String) -> Unit,
     onClose: () -> Unit,
@@ -1867,6 +1911,7 @@ private fun BoxScope.EpisodesPanel(
                         translate = translate,
                         onPlay = onPlay,
                         onDownload = onDownload,
+                        onWarm = onWarm,
                         modifier = Modifier.fillMaxWidth().weight(1f),
                     )
                 }
@@ -1920,6 +1965,7 @@ private fun EpisodePager(
     translate: (String?) -> String?,
     onPlay: (String) -> Unit,
     onDownload: (String) -> Unit,
+    onWarm: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val start = initialPage.coerceIn(0, (eps.size - 1).coerceAtLeast(0))
@@ -1981,6 +2027,7 @@ private fun EpisodePager(
                     },
                     onPlay = { onPlay(ep.id) },
                     onDownload = { onDownload(ep.id) },
+                    onWarm = { onWarm(ep.id) },
                     modifier = Modifier.width(cardW)
                         .then(if (BuildConfig.TV) Modifier.focusRequester(focusers[page]) else Modifier),
                 )
@@ -2002,18 +2049,24 @@ private fun EpisodeCard(
     onNavigate: (Int) -> Unit,
     onPlay: () -> Unit,
     onDownload: () -> Unit,
+    onWarm: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val playState = rememberUpdatedState(onPlay)
     val downloadState = rememberUpdatedState(onDownload)
     val navState = rememberUpdatedState(onNavigate)
+    val warmState = rememberUpdatedState(onWarm)
     val dlFocus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     var dlFocused by remember { mutableStateOf(false) }
     val radius = RoundedCornerShape(14.dp)
     Column(
         modifier
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                val now = it.isFocused
+                if (now && !focused) warmState.value()
+                focused = now
+            }
             .then(if (BuildConfig.TV && focused) Modifier.border(2.dp, Color.White, RoundedCornerShape(10.dp)) else Modifier)
             .then(
                 if (BuildConfig.TV) Modifier.onKeyEvent { ev ->

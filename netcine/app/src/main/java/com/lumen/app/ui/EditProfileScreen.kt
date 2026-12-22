@@ -42,6 +42,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -87,10 +88,34 @@ private fun label(opts: List<Opt>, key: String) = opts.firstOrNull { it.key == k
  * ajustes de reprodução deste perfil. Tudo o que aparece aqui funciona de verdade.
  */
 @Composable
-fun EditProfileScreen(vm: AppViewModel, profileName: String, create: Boolean = false, onCreated: (String) -> Unit = {}, onBack: () -> Unit) {
+fun EditProfileScreen(
+    vm: AppViewModel,
+    profileName: String,
+    create: Boolean = false,
+    onCreated: (String) -> Unit = {},
+    pin: String? = null,
+    onBack: () -> Unit,
+) {
+    // Todo o estado da tela pertence ao perfil aberto: trocar de perfil não reaproveita
+    // nome/PIN/ajustes do perfil anterior.
+    key(profileName, create) {
+        EditProfileScreenContent(vm, profileName, create, onCreated, pin, onBack)
+    }
+}
+
+@Composable
+private fun EditProfileScreenContent(
+    vm: AppViewModel,
+    profileName: String,
+    create: Boolean,
+    onCreated: (String) -> Unit,
+    pin: String?,
+    onBack: () -> Unit,
+) {
     val name = profileName
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    var authPin by remember { mutableStateOf(pin) }
     var page by remember { mutableStateOf("main") }
     var nameInput by remember { mutableStateOf(if (create) "" else name) }
 
@@ -112,7 +137,7 @@ fun EditProfileScreen(vm: AppViewModel, profileName: String, create: Boolean = f
     var firstPin by remember { mutableStateOf("") }
 
     fun save() {
-        val n = nameInput.trim()
+        val n = ProfilePrefs.normalizeName(nameInput)
         if (create) {
             if (n.isEmpty()) { vm.toast("Digite um nome para o perfil."); return }
             if (!vm.createProfile(n)) return
@@ -139,7 +164,7 @@ fun EditProfileScreen(vm: AppViewModel, profileName: String, create: Boolean = f
             return
         }
         if (n.isNotEmpty() && n != name) {
-            if (vm.renameProfile(name, n)) onBack()
+            if (vm.renameProfile(name, n, authPin)) onBack()
         } else {
             onBack()
         }
@@ -156,13 +181,13 @@ fun EditProfileScreen(vm: AppViewModel, profileName: String, create: Boolean = f
         when (pinStep) {
             "new" -> { firstPin = d; pinInput = ""; pinStep = "confirm" }
             "confirm" -> if (d == firstPin) {
-                ProfilePrefs.setPin(name, d); hasPin = true
+                ProfilePrefs.setPin(name, d); hasPin = true; authPin = d
                 vm.toast("Bloqueio de perfil criado.")
                 pinInput = ""; page = "main"
             } else { pinError = true; pinInput = "" }
-            "verify_change" -> if (ProfilePrefs.checkPin(name, d)) { pinInput = ""; pinStep = "new" } else { pinError = true; pinInput = "" }
-            "verify_remove" -> if (ProfilePrefs.checkPin(name, d)) {
-                ProfilePrefs.setPin(name, null); hasPin = false
+            "verify_change" -> if (vm.profileUnlocked(name, d)) { pinInput = ""; pinStep = "new" } else { pinError = true; pinInput = "" }
+            "verify_remove" -> if (vm.profileUnlocked(name, d)) {
+                ProfilePrefs.setPin(name, null); hasPin = false; authPin = null
                 vm.toast("Bloqueio de perfil removido.")
                 pinInput = ""; page = "main"
             } else { pinError = true; pinInput = "" }
@@ -406,7 +431,7 @@ fun EditProfileScreen(vm: AppViewModel, profileName: String, create: Boolean = f
                 title = { Text("Excluir perfil?", fontWeight = FontWeight.Bold) },
                 text = { Text("O histórico, a lista e as notas de $name serão apagados deste aparelho.") },
                 confirmButton = {
-                    TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = { dlg = null; vm.deleteProfile(name); onBack() }) {
+                    TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = { dlg = null; if (vm.deleteProfile(name, authPin)) onBack() }) {
                         Text("Excluir", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
                     }
                 },

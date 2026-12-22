@@ -70,6 +70,11 @@ class Downloads(private val context: Context) {
     private val dir = File(context.applicationContext.filesDir, "downloads").apply { mkdirs() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<String, Job>()
+    private val calls = ConcurrentHashMap<String, okhttp3.Call>()
+    /** Geração de cada tentativa de download: gravações antigas não mexem no item novo/apagado. */
+    private val attempts = ConcurrentHashMap<String, Long>()
+    private val attemptSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val lifecycleLock = Any()
     private val store = ConcurrentHashMap<String, DlItem>()
     private val main = Handler(Looper.getMainLooper())
     /** Espelho observável para a tela de Downloads. */
@@ -125,6 +130,10 @@ class Downloads(private val context: Context) {
             store[key] = item
             state[key] = item
         }
+        // Sobras .part de tentativas antigas (o app pode ter sido encerrado no meio).
+        runCatching {
+            dir.listFiles { f -> f.name.endsWith(".part") }?.forEach { it.delete() }
+        }
     }
 
     private fun persist() {
@@ -142,19 +151,37 @@ class Downloads(private val context: Context) {
         prefs.edit().putString("items", arr.toString()).apply()
     }
 
-    /** Atualiza a verdade interna e agenda o espelho da interface na thread principal. */
-    private fun update(item: DlItem, save: Boolean = false) {
-        store[item.key] = item
-        if (save) persist()
-        if (Looper.myLooper() == Looper.getMainLooper()) state[item.key] = item
-        else main.post { state[item.key] = item }
+    private fun publishState(item: DlItem, token: Long?) {
+        val run = Runnable {
+            if (token == null || attempts[item.key] == token) state[item.key] = item
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run.run() else main.post(run)
     }
 
-    private fun removeFromState(key: String) {
-        store.remove(key)
-        if (Looper.myLooper() == Looper.getMainLooper()) state.remove(key)
-        else main.post { state.remove(key) }
+    private fun publishRemove(key: String) {
+        val run = Runnable { state.remove(key) }
+        if (Looper.myLooper() == Looper.getMainLooper()) run.run() else main.post(run)
     }
+
+    /**
+     * Muda o item só se a tentativa [token] ainda for a atual (ou se token for null).
+     * Devolve null quando o download foi cancelado/substituído/apagado no meio.
+     */
+    private fun mutate(key: String, token: Long?, save: Boolean = false, block: (DlItem) -> DlItem): DlItem? {
+        val out = synchronized(lifecycleLock) {
+            if (token != null && attempts[key] != token) return null
+            val cur = store[key] ?: return null
+            val next = block(cur)
+            store[key] = next
+            if (save) persist()
+            next
+        }
+        publishState(out, token)
+        return out
+    }
+
+    private fun isCurrent(key: String, token: Long): Boolean =
+        attempts[key] == token
 
     /** Fonte que pode virar um arquivo de vídeo único (fora fluxos HLS e links inválidos). */
     private fun usableSource(s: StreamItem): Boolean {
@@ -171,18 +198,18 @@ class Downloads(private val context: Context) {
     /** Estado atual de um download, observável pela interface. */
     fun stateItem(key: String): DlItem? = state[key]
 
-    /** Bytes que este download já ocupa no aparelho (pronto ou parcial). */
+    /** Bytes que este download já ocupa no aparelho (pronto ou da tentativa atual). */
     fun sizeBytes(key: String): Long {
-        val d = state[key] ?: return 0L
+        val d = store[key] ?: return 0L
         if (d.status == "waiting") return 0L
         val name = d.file ?: fileNameFor(key)
         if (d.status == "done") return runCatching { File(dir, name).length() }.getOrDefault(0L)
-        val parts = dir.listFiles { f -> f.name.startsWith("$name.") && f.name.endsWith(".part") } ?: return 0L
-        return parts.sumOf { it.length() }
+        val token = attempts[key] ?: return 0L
+        return runCatching { File(dir, "$name.$token.part").length() }.getOrDefault(0L)
     }
 
     /** Espaço ocupado por todos os downloads automáticos ("Downloads para você"). */
-    fun smartBytes(): Long = state.values.filter { it.smart }.sumOf { sizeBytes(it.key) }
+    fun smartBytes(): Long = store.values.filter { it.smart }.sumOf { sizeBytes(it.key) }
 
     /** Itens que estão esperando o Wi-Fi para começar. */
     fun waiting(): List<DlItem> =
@@ -190,28 +217,43 @@ class Downloads(private val context: Context) {
 
     /** Marca um pedido como "Aguardando Wi-Fi": começa sozinho quando o Wi-Fi conectar. */
     fun markWaiting(key: String, m: Meta, video: Video?) {
-        val cur = store[key]
-        if (cur?.status == "downloading" || cur?.status == "done") return
-        jobs.remove(key)?.cancel()
-        val item = DlItem(
-            key = key,
-            id = m.id,
-            type = m.type,
-            name = m.name,
-            poster = m.poster,
-            background = m.background,
-            genres = m.genres,
-            season = video?.season ?: 0,
-            episode = video?.episode ?: 0,
-            epTitle = video?.title ?: "",
-            status = "waiting",
-            progress = 0,
-            file = null,
-            message = null,
-            updatedAt = System.currentTimeMillis(),
-            smart = false,
-        )
-        update(item, save = true)
+        synchronized(lifecycleLock) {
+            val cur = store[key]
+            if (cur?.status == "downloading" || cur?.status == "done") return
+            val token = attemptSeq.incrementAndGet()
+            attempts[key] = token
+            jobs.remove(key)?.cancel()
+            calls.remove(key)?.cancel()
+            val item = DlItem(
+                key = key,
+                id = m.id,
+                type = m.type,
+                name = m.name,
+                poster = m.poster,
+                background = m.background,
+                genres = m.genres,
+                season = video?.season ?: 0,
+                episode = video?.episode ?: 0,
+                epTitle = video?.title ?: "",
+                status = "waiting",
+                progress = 0,
+                file = null,
+                message = null,
+                updatedAt = System.currentTimeMillis(),
+                smart = cur?.smart == true,
+            )
+            store[key] = item
+            persist()
+            publishState(item, token)
+        }
+    }
+
+    /** Marca como falho sem apagar da lista (ex.: pedido aguardando Wi-Fi sem fonte utilizável). */
+    fun fail(key: String, message: String) {
+        val token = attempts[key]
+        mutate(key, token, save = true) { cur ->
+            cur.copy(status = "failed", progress = 0, file = null, message = message, updatedAt = System.currentTimeMillis())
+        }
     }
 
     /** Inicia o download e devolve true se foi aceito. */
@@ -231,46 +273,51 @@ class Downloads(private val context: Context) {
     ): Boolean {
         val list = sources.filter { usableSource(it) }
         if (list.isEmpty()) return false
-        val prev = store[key]
-        if (prev?.status == "downloading" || prev?.status == "done") return true
-        val now = System.currentTimeMillis()
-        val fileName = fileNameFor(key)
-        val item = DlItem(
-            key = key,
-            id = m.id,
-            type = m.type,
-            name = m.name,
-            poster = m.poster,
-            background = m.background,
-            genres = m.genres,
-            season = video?.season ?: 0,
-            episode = video?.episode ?: 0,
-            epTitle = video?.title ?: "",
-            status = "downloading",
-            progress = 0,
-            file = fileName,
-            message = null,
-            updatedAt = now,
-            smart = smart || prev?.smart == true,
-        )
-        update(item, save = true)
-        val previous = jobs[key]
-        val job = scope.launch {
-            runDownload(item, list, force)
+        val job: Job
+        synchronized(lifecycleLock) {
+            val prev = store[key]
+            if (prev?.status == "downloading" || prev?.status == "done") return true
+            val now = System.currentTimeMillis()
+            val fileName = fileNameFor(key)
+            val token = attemptSeq.incrementAndGet()
+            val item = DlItem(
+                key = key,
+                id = m.id,
+                type = m.type,
+                name = m.name,
+                poster = m.poster,
+                background = m.background,
+                genres = m.genres,
+                season = video?.season ?: 0,
+                episode = video?.episode ?: 0,
+                epTitle = video?.title ?: "",
+                status = "downloading",
+                progress = 0,
+                file = fileName,
+                message = null,
+                updatedAt = now,
+                smart = smart || prev?.smart == true,
+            )
+            attempts[key] = token
+            jobs.remove(key)?.cancel()
+            calls.remove(key)?.cancel()
+            store[key] = item
+            persist()
+            publishState(item, token)
+            job = scope.launch { runDownload(item, list, force, token) }
+            jobs[key] = job
         }
-        jobs[key] = job
-        previous?.cancel()
         // Só remove a própria entrada: um trabalho antigo cancelado não pode
         // apagar das jobs o download novo que acabou de começar.
         job.invokeOnCompletion { if (jobs[key] === job) jobs.remove(key) }
         return true
     }
 
-    private suspend fun runDownload(item: DlItem, sources: List<StreamItem>, force: Boolean = false) {
+    private suspend fun runDownload(item: DlItem, sources: List<StreamItem>, force: Boolean = false, token: Long) {
         val name = item.file ?: return
-        // Arquivo temporário próprio de cada tentativa: um download antigo
+        // Arquivo temporário identificado pela tentativa: um download antigo
         // cancelado não apaga o .part do novo que começou logo depois.
-        val part = File(dir, "$name.${System.nanoTime()}.part")
+        val part = File(dir, "$name.$token.part")
         val started = System.currentTimeMillis()
         try {
             if (!force && settings.wifiOnlyDownload && !isOnWifi(context)) {
@@ -279,65 +326,90 @@ class Downloads(private val context: Context) {
             var lastError: Exception? = null
             for (src in sources) {
                 currentCoroutineContext().ensureActive()
+                if (!isCurrent(item.key, token)) throw CancellationException("Download cancelado")
                 try {
-                    downloadFrom(item, src, part, started)
+                    downloadFrom(item, src, part, started, token)
                     lastError = null
                     break
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     runCatching { part.delete() }
+                    if (!isCurrent(item.key, token)) throw CancellationException("Download cancelado")
                     lastError = e
                 }
             }
+            currentCoroutineContext().ensureActive()
             if (lastError != null) throw lastError
             if (!part.exists() || part.length() <= 0L) throw IOException("Arquivo vazio")
             val dest = File(dir, name)
-            if (dest.exists()) dest.delete()
-            if (!part.renameTo(dest)) {
-                part.copyTo(dest, overwrite = true)
-                part.delete()
+            var done: DlItem? = null
+            synchronized(lifecycleLock) {
+                if (attempts[item.key] != token) {
+                    runCatching { part.delete() }
+                    return
+                }
+                if (dest.exists()) dest.delete()
+                if (!part.renameTo(dest)) {
+                    try {
+                        part.copyTo(dest, overwrite = true)
+                    } finally {
+                        runCatching { part.delete() }
+                    }
+                }
+                val cur = store[item.key] ?: run {
+                    runCatching { dest.delete() }
+                    return
+                }
+                val next = cur.copy(
+                    status = "done", progress = 100, file = dest.name, message = null,
+                    updatedAt = System.currentTimeMillis(),
+                )
+                store[item.key] = next
+                persist()
+                publishState(next, token)
+                done = next
             }
-            val cur = store[item.key] ?: return
-            val done = cur.copy(
-                status = "done", progress = 100, file = dest.name, message = null,
-                updatedAt = System.currentTimeMillis(),
-            )
-            update(done, save = true)
-            notifyDone(done)
+            done?.let { notifyDone(it) }
         } catch (e: CancellationException) {
             runCatching { part.delete() }
             throw e
         } catch (e: Exception) {
             runCatching { part.delete() }
-            val cur = store[item.key] ?: return
-            // A rede caiu ou virou dados móveis no meio do caminho: em vez de dar
-            // o download como falho, deixa "Aguardando Wi-Fi" para retomar sozinho.
-            if (!force && settings.wifiOnlyDownload && !isOnWifi(context)) {
-                update(
-                    cur.copy(
+            synchronized(lifecycleLock) {
+                if (attempts[item.key] != token) return
+                val cur = store[item.key] ?: return
+                // A rede caiu ou virou dados móveis no meio do caminho: em vez de dar
+                // o download como falho, deixa "Aguardando Wi-Fi" para retomar sozinho.
+                if (!force && settings.wifiOnlyDownload && !isOnWifi(context)) {
+                    val waiting = cur.copy(
                         status = "waiting", progress = 0, file = null, message = null,
                         updatedAt = System.currentTimeMillis(),
-                    ),
-                    save = true,
-                )
-                return
+                    )
+                    store[item.key] = waiting
+                    persist()
+                    publishState(waiting, token)
+                    return
+                }
+                val msg = when {
+                    e is IOException && (e.message ?: "").contains("Wi-Fi", true) -> "Conecte-se ao Wi-Fi para baixar."
+                    e is IOException && (e.message ?: "").contains("HTML", true) -> "A fonte não entrega um arquivo de vídeo (link expirado ou página de aviso)."
+                    e is IOException && (e.message ?: "").contains("ZIP", true) -> "Esta fonte entrega um pacote ZIP, não um vídeo único."
+                    e is IOException && (e.message ?: "").contains("HLS", true) -> "Esta fonte usa transmissão HLS, que não vira um arquivo único."
+                    e is IOException && (e.message ?: "").startsWith("HTTP") -> "A fonte recusou o download (${e.message})."
+                    e is IOException && (e.message ?: "").contains("timeout", true) -> "A fonte demorou para responder."
+                    else -> "Não consegui baixar desta fonte."
+                }
+                val failed = cur.copy(status = "failed", progress = 0, message = msg, updatedAt = System.currentTimeMillis())
+                store[item.key] = failed
+                persist()
+                publishState(failed, token)
             }
-            val msg = when {
-                e is IOException && (e.message ?: "").contains("Wi-Fi", true) -> "Conecte-se ao Wi-Fi para baixar."
-                e is IOException && (e.message ?: "").contains("HTML", true) -> "A fonte não entrega um arquivo de vídeo (link expirado ou página de aviso)."
-                e is IOException && (e.message ?: "").contains("ZIP", true) -> "Esta fonte entrega um pacote ZIP, não um vídeo único."
-                e is IOException && (e.message ?: "").contains("HLS", true) -> "Esta fonte usa transmissão HLS, que não vira um arquivo único."
-                e is IOException && (e.message ?: "").startsWith("HTTP") -> "A fonte recusou o download (${e.message})."
-                e is IOException && (e.message ?: "").contains("timeout", true) -> "A fonte demorou para responder."
-                else -> "Não consegui baixar desta fonte."
-            }
-            update(cur.copy(status = "failed", progress = 0, message = msg, updatedAt = System.currentTimeMillis()), save = true)
         }
     }
 
     /** Baixa de uma fonte específica; só retorna normalmente se o arquivo for vídeo de verdade. */
-    private suspend fun downloadFrom(item: DlItem, s: StreamItem, part: File, started: Long) {
+    private suspend fun downloadFrom(item: DlItem, s: StreamItem, part: File, started: Long, token: Long) {
         val url = s.url.trim()
         val rb = Request.Builder().url(url)
         s.headers.forEach { (k, v) ->
@@ -349,8 +421,16 @@ class Downloads(private val context: Context) {
         if (s.headers.keys.none { it.equals("User-Agent", true) }) rb.header("User-Agent", Http.PLAYER_UA)
         if (s.headers.keys.none { it.equals("Accept-Language", true) }) rb.header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
         val call = Http.mediaClient.newCall(rb.build())
+        synchronized(lifecycleLock) {
+            if (attempts[item.key] != token) {
+                runCatching { call.cancel() }
+                throw CancellationException("Download cancelado")
+            }
+            calls[item.key] = call
+        }
         try {
             call.execute().use { resp ->
+                if (!isCurrent(item.key, token)) throw CancellationException("Download cancelado")
                 if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
                 val body = resp.body ?: throw IOException("Resposta vazia")
                 // Vários links de episódio expiram e passam a devolver uma página
@@ -377,6 +457,7 @@ class Downloads(private val context: Context) {
                         var first = true
                         while (true) {
                             currentCoroutineContext().ensureActive()
+                            if (!isCurrent(item.key, token)) throw CancellationException("Download cancelado")
                             val n = input.read(buf)
                             if (n < 0) break
                             if (n == 0) continue
@@ -397,10 +478,12 @@ class Downloads(private val context: Context) {
                             if (pct != lastPercent || now - lastState > 500L) {
                                 lastPercent = pct
                                 lastState = now
-                                val cur = store[item.key] ?: throw IOException("Download cancelado")
                                 val saveNow = now - lastSave >= 5_000L
                                 if (saveNow) lastSave = now
-                                update(cur.copy(progress = pct, updatedAt = started), save = saveNow)
+                                val updated = mutate(item.key, token, save = saveNow) { cur ->
+                                    cur.copy(progress = pct, updatedAt = started)
+                                } ?: throw CancellationException("Download cancelado")
+                                if (updated.status != "downloading") throw CancellationException("Download cancelado")
                             }
                         }
                         out.flush()
@@ -409,6 +492,9 @@ class Downloads(private val context: Context) {
                 if (done <= 0L) throw IOException("Arquivo vazio")
             }
         } finally {
+            synchronized(lifecycleLock) {
+                if (calls[item.key] === call) calls.remove(item.key)
+            }
             runCatching { call.cancel() }
         }
     }
@@ -444,16 +530,24 @@ class Downloads(private val context: Context) {
 
     /** Apaga o arquivo interno e tira o item da lista. */
     fun delete(key: String) {
-        jobs.remove(key)?.cancel()
-        val d = store[key]
-        val name = d?.file ?: fileNameFor(key)
-        runCatching { File(dir, name).delete() }
-        runCatching {
-            dir.listFiles { f -> f.name.startsWith("$name.") && f.name.endsWith(".part") }
-                ?.forEach { it.delete() }
+        val jobToCancel: Job?
+        val callToCancel: okhttp3.Call?
+        synchronized(lifecycleLock) {
+            attempts.remove(key)
+            jobToCancel = jobs.remove(key)
+            callToCancel = calls.remove(key)
+            val d = store.remove(key)
+            val name = d?.file ?: fileNameFor(key)
+            runCatching { File(dir, name).delete() }
+            runCatching {
+                dir.listFiles { f -> f.name.startsWith("$name.") && f.name.endsWith(".part") }
+                    ?.forEach { it.delete() }
+            }
+            persist()
+            publishRemove(key)
         }
-        removeFromState(key)
-        persist()
+        jobToCancel?.cancel()
+        callToCancel?.cancel()
     }
 
     private fun notifyDone(d: DlItem) {

@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.lumen.app.AppViewModel
 import com.lumen.app.ProfilePrefs
 import kotlin.math.abs
 
@@ -111,6 +112,18 @@ fun AvatarArt(top: Color, bottom: Color, face: Int, size: Dp, corner: Float = 0.
             .clip(RoundedCornerShape(size * corner))
             .background(Brush.verticalGradient(listOf(top, bottom))),
     ) { Canvas(Modifier.fillMaxSize()) { drawFace(face) } }
+}
+
+/** Avatar do perfil ativo: a leitura do usuário fica isolada neste composable. */
+@Composable
+fun ProfileAvatar(
+    vm: AppViewModel,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    corner: Float = 0.24f,
+) {
+    ProfileAvatar(vm.user?.name ?: "?", size, modifier, selected, corner)
 }
 
 /** Avatar quadrado arredondado: ícone escolhido, foto da galeria ou a carinha padrão. */
