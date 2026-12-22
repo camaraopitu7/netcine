@@ -66,9 +66,6 @@ fun TrailerOverlay(
 ) {
     val tap by rememberUpdatedState(onTap)
     var scrubMs by remember { mutableStateOf<Long?>(null) }
-    val duration = controller.durationMs
-    val shownMs = scrubMs ?: controller.positionMs
-    val fraction = if (duration > 0L) (shownMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
 
     LaunchedEffect(controlsShown) { if (!controlsShown) scrubMs = null }
 
@@ -85,6 +82,9 @@ fun TrailerOverlay(
             exit = fadeOut(tween(180)),
             modifier = Modifier.fillMaxSize(),
         ) {
+            // A posição do trailer muda 10 vezes por segundo e é lida só onde aparece
+            // (barra e relógio): os controles não recompoem o overlay inteiro a cada passo.
+            val duration = controller.durationMs
             // Escurecida leve só sobre o trailer para os controles se destacarem.
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.34f))) {
                 Box(
@@ -117,7 +117,10 @@ fun TrailerOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TrailerSeekBar(
-                            fraction = fraction,
+                            fraction = {
+                                val ms = scrubMs ?: controller.positionMs
+                                if (duration > 0L) (ms.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
+                            },
                             enabled = duration > 0L,
                             onStart = { f ->
                                 if (duration > 0L) scrubMs = (f * duration).toLong()
@@ -135,14 +138,9 @@ fun TrailerOverlay(
                             },
                             modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            text = trailerClock(shownMs),
-                            color = Color.White,
-                            fontSize = if (BuildConfig.TV) 16.sp else 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            textAlign = TextAlign.End,
+                        TrailerClock(
+                            controller = controller,
+                            scrubMs = { scrubMs },
                             modifier = Modifier.width(if (BuildConfig.TV) 54.dp else 44.dp).padding(start = 8.dp),
                         )
                     }
@@ -182,9 +180,28 @@ private fun Modifier.playAction(onClick: () -> Unit, onFocus: (Boolean) -> Unit)
     }
 }
 
+/** Relógio do trailer: única parte que recompoe a cada atualização de posição. */
+@Composable
+private fun TrailerClock(
+    controller: TrailerController,
+    scrubMs: () -> Long?,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = trailerClock(scrubMs() ?: controller.positionMs),
+        color = Color.White,
+        fontSize = if (BuildConfig.TV) 16.sp else 14.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        softWrap = false,
+        textAlign = TextAlign.End,
+        modifier = modifier,
+    )
+}
+
 @Composable
 private fun TrailerSeekBar(
-    fraction: Float,
+    fraction: () -> Float,
     enabled: Boolean,
     onStart: (Float) -> Unit,
     onMove: (Float) -> Unit,
@@ -194,7 +211,6 @@ private fun TrailerSeekBar(
     val start by rememberUpdatedState(onStart)
     val move by rememberUpdatedState(onMove)
     val end by rememberUpdatedState(onEnd)
-    val f = fraction.coerceIn(0f, 1f)
     Canvas(
         modifier.height(44.dp).pointerInput(enabled) {
             if (!enabled) return@pointerInput
@@ -223,6 +239,7 @@ private fun TrailerSeekBar(
             }
         },
     ) {
+        val f = fraction().coerceIn(0f, 1f)
         val pad = 10.dp.toPx()
         val w = (size.width - 2 * pad).coerceAtLeast(1f)
         val y = size.height / 2f

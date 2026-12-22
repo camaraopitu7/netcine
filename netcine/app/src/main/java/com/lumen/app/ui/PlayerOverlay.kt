@@ -1308,7 +1308,7 @@ fun PlayerOverlay(
                         exo.play()
                     }
                 },
-                onProgress = { p, d -> onProgress(req.key, p, d, false) },
+                onProgress = { p, d -> onProgress(req.key, p, d, true) },
             )
         }
     }
