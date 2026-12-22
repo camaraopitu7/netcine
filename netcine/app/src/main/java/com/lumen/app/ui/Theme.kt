@@ -27,6 +27,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import com.lumen.app.BuildConfig
 import com.lumen.app.genrePt
+import com.lumen.app.searchCardInfo
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -177,7 +178,10 @@ fun PosterCard(
                         title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
-                    val info = meta.genres.take(2).joinToString(" • ") { genrePt(it) }
+                    val info = listOf(
+                        searchCardInfo(meta),
+                        meta.genres.take(2).joinToString(" • ") { genrePt(it) },
+                    ).filter { it.isNotEmpty() }.joinToString(" • ")
                     if (info.isNotEmpty()) {
                         Text(
                             info, color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp,

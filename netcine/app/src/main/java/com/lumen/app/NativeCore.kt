@@ -39,7 +39,10 @@ object NativeCore {
 
 internal object KotlinFallback {
     // Mesmas regras do núcleo em Rust: se a biblioteca nativa faltar no APK, o resultado é o mesmo.
-    private val dubMarks = listOf("dublado", "dual", "pt-br", "ptbr", "dub pt", "audio pt", "\uD83C\uDDE7\uD83C\uDDF7")
+    private val dubMarks = listOf(
+        "dublado", "dublada", "dublagem", "pt-br", "ptbr", "dub pt", "audio pt",
+        "audio em portugues", "audio portugues", "\uD83C\uDDE7\uD83C\uDDF7",
+    )
     private val badMarks = listOf("hdcam", "camrip", "telesync", "hdts", "telecine", " cam ")
     private val adMarks = listOf(
         "audiodescri", "audiodescrito", "audiodescrita", "audionarra",
@@ -70,7 +73,25 @@ internal object KotlinFallback {
             if (!seen.add(url)) continue
             val text = (o.optString("name") + " " + o.optString("title") + " " + o.optString("description")).lowercase()
             val res = resolution(text)
-            val dubbed = dubMarks.any { it in text }
+            val langs = o.optJSONArray("audioLanguages")
+            val ptAudio = when {
+                langs != null -> (0 until langs.length()).any { i ->
+                    val l = langs.optString(i).trim().lowercase()
+                    l == "pt" || l.startsWith("pt-") || l.startsWith("pt_") || l == "por" || l == "pob" ||
+                        l == "portuguese" || l == "portugues" || l == "português"
+                }
+                else -> o.optString("audioLanguages").split(',', ';', '/', '|').any { raw ->
+                    val l = raw.trim().lowercase()
+                    l == "pt" || l.startsWith("pt-") || l.startsWith("pt_") || l == "por" || l == "pob" ||
+                        l == "portuguese" || l == "portugues" || l == "português"
+                }
+            }
+            val urlText = o.optString("url").lowercase()
+            val ptUrl = listOf(
+                "pt_portug", "portugues", "portuguese", "pt-br", "pt_br", "audio_pt",
+                "_pt_", "_pt/", "-pt-", "/pt/", "=pt", "&pt",
+            ).any { it in urlText }
+            val dubbed = ptAudio || ptUrl || dubMarks.any { it in text }
             val ad = o.optBoolean("audioDescription") || o.optBoolean("ad") || adMarks.any { it in text }
             val hdr = "hdr" in text
             val bad = badMarks.any { it in text }

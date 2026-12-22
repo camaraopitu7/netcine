@@ -54,6 +54,8 @@ const val MAGNETAR = "https://7e2a912be9c9-magnetar.baby-beamup.club/manifest.js
 const val TORRENTCLAW = "https://torrentclaw.com/api/stremio/manifest.json"
 const val NOTORRENT = "https://addon.notorrent2.workers.dev/manifest.json"
 const val CNCVERSE = "https://cncverse.dpdns.org/u/p_0w1h8kl2m1r1eu/manifest.json"
+// Catálogos e links com faixa em português (inclusive caminhos "pt_Português.m3u8").
+const val IRACEMAFLIX = "https://iracemaflix-addon.eu.cc/manifest.json"
 
 // Os padrões atuais: só fontes que respondem e ajudam de verdade na busca,
 // nos catálogos ou na reprodução. Add-ons de torrent sem debrid e os que
@@ -68,6 +70,7 @@ private val DEFAULT_ADDONS = listOf(
     TORRENTCLAW,
     NOTORRENT,
     CNCVERSE,
+    IRACEMAFLIX,
     // O usuário pediu o Brazuca de volta: é referência em fontes dubladas.
     BRAZUCA,
 )
@@ -119,6 +122,12 @@ class Repository(private val context: Context) {
             val urls = installedUrls()
             if (BRAZUCA !in urls) save(urls + BRAZUCA)
             prefs.edit().putBoolean("stream_defaults_115", true).apply()
+        }
+        // Iracemaflix amplia os catálogos e as fontes com faixa em português.
+        if (!prefs.getBoolean("stream_defaults_116", false)) {
+            val urls = installedUrls()
+            if (IRACEMAFLIX !in urls) save(urls + IRACEMAFLIX)
+            prefs.edit().putBoolean("stream_defaults_116", true).apply()
         }
     }
 

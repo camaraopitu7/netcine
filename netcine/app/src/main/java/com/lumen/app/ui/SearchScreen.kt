@@ -84,6 +84,7 @@ import com.lumen.app.dedupeMetas
 import com.lumen.app.genrePt
 import com.lumen.app.metaKey
 import com.lumen.app.metaStateKey
+import com.lumen.app.searchCardInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -395,16 +396,28 @@ private fun CategoryRow(row: SearchRow, vm: AppViewModel) {
             ) {
                 items(row.items, key = { metaKey(it) }, contentType = { "category_poster" }) { m ->
                     val ch = Artwork.isChannel(m)
-                    Box(
-                        Modifier.width(card).aspectRatio(if (landscape) 16f / 9f else 2f / 3f)
-                            .clip(RoundedCornerShape(4.dp)).bounceClick { vm.openDetail(m) },
-                    ) {
-                        Cover(
-                            m.poster ?: m.background, vm.title(m.name), Modifier.fillMaxSize(),
-                            fallbackUrl = m.background, id = m.id,
-                            kind = if (ch || landscape) "background" else "poster",
-                            fit = ch, plainDark = ch,
-                        )
+                    Column(Modifier.width(card)) {
+                        Box(
+                            Modifier.fillMaxWidth().aspectRatio(if (landscape) 16f / 9f else 2f / 3f)
+                                .clip(RoundedCornerShape(4.dp)).bounceClick { vm.openDetail(m) },
+                        ) {
+                            Cover(
+                                m.poster ?: m.background, vm.title(m.name), Modifier.fillMaxSize(),
+                                fallbackUrl = m.background, id = m.id,
+                                kind = if (ch || landscape) "background" else "poster",
+                                fit = ch, plainDark = ch,
+                            )
+                        }
+                        // Ano e tipo logo abaixo da capa: títulos homônimos (ex.: "Os Vingadores"
+                        // de 1961, 1998, 2012 e 2024) deixam de parecer repetidos.
+                        val info = if (ch) "" else searchCardInfo(m)
+                        if (info.isNotEmpty()) {
+                            Text(
+                                info, color = Muted, fontSize = 11.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 4.dp, start = 2.dp, end = 2.dp),
+                            )
+                        }
                     }
                 }
             }

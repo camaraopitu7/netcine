@@ -609,6 +609,29 @@ object AddonApi {
                     descText + " " + (s.str("name") ?: "") + " " + (s.str("title") ?: ""),
                 )
 
+            // Idiomas de áudio declarados pelo add-on (ex.: FenixFlix manda
+            // ["pt-BR"]). Ajuda a reconhecer dublagem sem depender só do texto.
+            val audioLangs = JSONArray()
+            fun addLangs(v: Any?) {
+                when (v) {
+                    is JSONArray -> for (i in 0 until v.length()) {
+                        val s = v.optString(i).trim()
+                        if (s.isNotEmpty() && s != "null") audioLangs.put(s)
+                    }
+                    is String -> v.split(',', ';', '/', '|').forEach { part ->
+                        val s = part.trim()
+                        if (s.isNotEmpty()) audioLangs.put(s)
+                    }
+                }
+            }
+            addLangs(s.opt("audioLanguages"))
+            addLangs(s.opt("audio_languages"))
+            addLangs(s.opt("language"))
+            addLangs(s.opt("audioLanguage"))
+            addLangs(s.opt("audio_language"))
+            addLangs(hints?.opt("audioLanguages"))
+            addLangs(hints?.opt("audio_languages"))
+
             out += JSONObject()
                 .put("addon", a.name)
                 .put("name", s.str("name") ?: "")
@@ -619,6 +642,7 @@ object AddonApi {
                 .put("provider", provider)
                 .put("hls", hls)
                 .put("audioDescription", adFlag)
+                .put("audioLanguages", audioLangs)
                 .put("notWebReady", hints?.optBoolean("notWebReady", false) ?: false)
         }
         RawStreams(out, torrents, others)

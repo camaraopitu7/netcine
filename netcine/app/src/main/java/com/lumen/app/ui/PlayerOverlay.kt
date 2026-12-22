@@ -114,6 +114,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.isOutOfBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -291,9 +297,14 @@ private class TrackOpt(val group: Tracks.Group, val index: Int, val label: Strin
  */
 private fun isAdFormat(f: Format): Boolean {
     if (f.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0) return true
-    val text = listOfNotNull(f.label, f.language, f.id, f.codecs, f.sampleMimeType).joinToString(" ")
+    val text = listOfNotNull(f.label, f.language, f.id).joinToString(" ")
     return AudioDescription.matchesTrack(text)
 }
+
+private fun TrackOpt.langCode(): String = group.getTrackFormat(index).language.orEmpty()
+
+private fun sameTrack(a: TrackOpt, b: TrackOpt): Boolean =
+    a.index == b.index && a.group.mediaTrackGroup === b.group.mediaTrackGroup
 
 private fun langName(code: String?, fallback: String): String {
     if (code.isNullOrBlank() || code == "und") return fallback
@@ -330,13 +341,78 @@ private fun friendly(e: PlaybackException): String = when (e.errorCode) {
     else -> "Não foi possível reproduzir este título agora. Tente outra fonte."
 }
 
-/** O idioma da faixa ("pt", "por", "en"...) é o idioma escolhido ("pt", "en" ou "es")? */
+/**
+ * Espera o dedo levantar só se o toque continuar sendo um toque direto:
+ * um único dedo, sem arrastar/deslizar além do limite mínimo e sem sair da tela.
+ * Um arrasto devolve null e não abre controles nem o cadeado.
+ */
+private suspend fun AwaitPointerEventScope.waitDirectUp(down: PointerInputChange): PointerInputChange? {
+    val slop = viewConfiguration.touchSlop
+    while (true) {
+        val event = awaitPointerEvent()
+        if (event.changes.any { it.isConsumed || it.isOutOfBounds(size, extendedTouchPadding) }) return null
+        if (event.changes.count { it.pressed } > 1) return null
+        if (event.changes.all { it.changedToUp() }) {
+            val up = event.changes.firstOrNull { it.id == down.id } ?: return null
+            return if ((up.position - down.position).getDistance() <= slop) up else null
+        }
+        val c = event.changes.firstOrNull { it.id == down.id } ?: return null
+        if (!c.pressed) return null
+        if ((c.position - down.position).getDistance() > slop) return null
+        val finalPass = awaitPointerEvent(PointerEventPass.Final)
+        if (finalPass.changes.any { it.isConsumed }) return null
+    }
+}
+
+private suspend fun AwaitPointerEventScope.awaitSecondDirectDown(firstUp: PointerInputChange): PointerInputChange? {
+    val minUptime = firstUp.uptimeMillis + viewConfiguration.doubleTapMinTimeMillis
+    return withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
+        var change = awaitFirstDown()
+        while (change.uptimeMillis < minUptime) {
+            change = awaitFirstDown()
+        }
+        change
+    }
+}
+
+/** Toque único direto (e, opcionalmente, toque duplo). Arrastos e deslizes são ignorados. */
+private suspend fun PointerInputScope.detectDirectTaps(
+    onTap: (Offset) -> Unit,
+    onDoubleTap: ((Offset) -> Unit)? = null,
+) {
+    awaitEachGesture {
+        val down = awaitFirstDown()
+        down.consume()
+        val up = waitDirectUp(down)
+        if (up != null) {
+            up.consume()
+            if (onDoubleTap == null) {
+                onTap(up.position)
+            } else {
+                val secondDown = awaitSecondDirectDown(up)
+                if (secondDown == null) {
+                    onTap(up.position)
+                } else {
+                    secondDown.consume()
+                    val secondUp = waitDirectUp(secondDown)
+                    if (secondUp != null) {
+                        secondUp.consume()
+                        onDoubleTap(secondUp.position)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** O idioma da faixa ("pt", "por", "pt-BR", "eng"...) é o idioma escolhido ("pt", "en" ou "es")? */
 private fun langIs(l: String?, code: String): Boolean {
-    if (l == null) return false
+    if (l.isNullOrBlank()) return false
+    val v = l.trim().lowercase(Locale.ROOT)
     return when (code) {
-        "pt" -> l.startsWith("pt", true) || l.startsWith("por", true)
-        "en" -> l.startsWith("en", true)
-        "es" -> l.startsWith("es", true) || l.startsWith("spa", true)
+        "pt" -> v == "pt" || v.startsWith("pt-") || v.startsWith("pt_") || v == "por" || v == "pob"
+        "en" -> v == "en" || v.startsWith("en-") || v.startsWith("en_") || v == "eng"
+        "es" -> v == "es" || v.startsWith("es-") || v.startsWith("es_") || v == "spa"
         else -> false
     }
 }
@@ -622,45 +698,63 @@ fun PlayerOverlay(
                         if (!failNow()) error = if (noVideo) "Este aparelho não consegue mostrar a imagem deste vídeo. Tente outra fonte." else "Este aparelho não consegue tocar o som deste vídeo. Tente outra fonte."
                     }
                 }
+                // Áudio preferido é o do perfil (pt por padrão), mas todas as faixas
+                // continuam listadas e escolhíveis no menu de idiomas.
                 // Audiodescrição só toca quando foi escolhida para este título/série.
                 val all = trackOpts(t, C.TRACK_TYPE_AUDIO, "Áudio")
+                var sel = all.firstOrNull { it.selected }
                 if (all.isNotEmpty()) {
                     fun select(o: TrackOpt) {
                         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                             .setOverrideForType(TrackSelectionOverride(o.group.mediaTrackGroup, o.index))
                             .build()
                     }
+                    fun applyTrack(o: TrackOpt?) {
+                        val cur = sel
+                        if (o != null && (cur == null || !sameTrack(o, cur))) {
+                            select(o)
+                            sel = o
+                        }
+                    }
                     val adTracks = all.filter { it.ad }
-                    val sel = all.firstOrNull { it.selected }
+                    val normalTracks = all.filter { !it.ad }
+                    val normalPref = normalTracks.firstOrNull { langIs(it.langCode(), audioLang) } ?: normalTracks.firstOrNull()
+                    val adPref = adTracks.firstOrNull { langIs(it.langCode(), audioLang) } ?: adTracks.firstOrNull()
+                    val cur = sel
                     if (!autoAudioDone) {
                         autoAudioDone = true
                         if (adWanted.value) {
-                            if (sel == null || !sel.ad) adTracks.firstOrNull()?.let { select(it) }
-                        } else if (sel != null && sel.ad) {
-                            val lang = sel.group.getTrackFormat(sel.index).language
-                            val normal = all.firstOrNull { !it.ad && it.group.getTrackFormat(it.index).language == lang }
-                                ?: all.firstOrNull { !it.ad }
-                            normal?.let { select(it) }
+                            // Com AD ligada, procura a faixa de audiodescrição (de preferência
+                            // no idioma escolhido); sem nenhuma faixa AD, segue no áudio normal.
+                            if (cur == null || !cur.ad) applyTrack(adPref ?: normalPref)
+                            else adPref?.let { if (!sameTrack(it, cur)) applyTrack(it) }
+                        } else if (cur == null || cur.ad || !langIs(cur.langCode(), audioLang)) {
+                            applyTrack(normalPref)
                         }
-                    } else if (adWanted.value && sel != null && !sel.ad && adTracks.isNotEmpty()) {
+                    } else if (adWanted.value) {
                         // A lista de faixas pode chegar em etapas (HLS): assim que a de AD aparece, ela assume.
-                        select(adTracks.first())
+                        // Se já está em uma faixa AD (inclusive escolhida à mão), não troca o idioma dela.
+                        if (cur == null || !cur.ad) applyTrack(adPref)
+                    } else if (cur != null && cur.ad) {
+                        // AD desligada: volta para o áudio normal (mesmo idioma, se houver).
+                        val sameLang = normalTracks.firstOrNull { langIs(it.langCode(), cur.langCode()) }
+                        applyTrack(sameLang ?: normalPref)
                     }
                 }
-                // Áudio que não é português: liga a legenda em português, se existir.
+                // Áudio fora do idioma preferido do perfil: liga a legenda no idioma escolhido, se existir.
                 if (!autoSubDone) {
-                    val audio = trackOpts(t, C.TRACK_TYPE_AUDIO, "Áudio").firstOrNull { it.selected }
                     val text = trackOpts(t, C.TRACK_TYPE_TEXT, "Legenda")
+                    val audio = sel
                     if (audio != null && text.isNotEmpty() && subLang != "off") {
                         autoSubDone = true
-                        val lang = audio.group.getTrackFormat(audio.index).language ?: ""
-                        val isPt = langIs(lang, subLang)
-                        val pt = text.firstOrNull { langIs(it.group.getTrackFormat(it.index).language, subLang) }
-                        if (!isPt && pt != null) {
-                            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                .setOverrideForType(TrackSelectionOverride(pt.group.mediaTrackGroup, pt.index))
-                                .build()
+                        if (!langIs(audio.langCode(), audioLang)) {
+                            val sub = text.firstOrNull { langIs(it.langCode(), subLang) }
+                            if (sub != null) {
+                                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                    .setOverrideForType(TrackSelectionOverride(sub.group.mediaTrackGroup, sub.index))
+                                    .build()
+                            }
                         }
                     }
                 }
@@ -1011,7 +1105,7 @@ fun PlayerOverlay(
             // Toque de fundo na raiz: os botões e a barra consomem o próprio toque,
             // então pausar/continuar não é mais engolido pelo "mostrar controles".
             .pointerInput(Unit) {
-                detectTapGestures(
+                detectDirectTaps(
                     onTap = { tapOn.value() },
                     onDoubleTap = { off -> tapDouble.value(off, size.width) },
                 )
@@ -1621,7 +1715,7 @@ private fun LockScreen(
                         1f to Color.Black.copy(alpha = 0.35f * scrim),
                     ),
                 )
-                .pointerInput(Unit) { detectTapGestures(onTap = { outsideTapState.value() }) },
+                .pointerInput(Unit) { detectDirectTaps({ outsideTapState.value() }) },
         )
         AnimatedVisibility(
             visible = shown,
@@ -1639,7 +1733,7 @@ private fun LockScreen(
                 ) {
                     Box(
                         Modifier.height(60.dp).width(pillWidth).clip(RoundedCornerShape(50)).background(Color.White)
-                            .pointerInput(Unit) { detectTapGestures(onTap = { tapState.value() }) },
+                            .pointerInput(Unit) { detectDirectTaps({ tapState.value() }) },
                         contentAlignment = Alignment.Center,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
@@ -2203,6 +2297,12 @@ private fun BoxScope.LangPanel(
         Row(Modifier.fillMaxSize().padding(start = 40.dp, end = 40.dp, top = 28.dp, bottom = 88.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 Text("Áudio", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(bottom = 12.dp))
+                if (adOn && audio.none { it.ad }) {
+                    Text(
+                        "Audiodescrição ligada para este título, mas esta fonte não tem faixa de audiodescrição. Escolha outra fonte ou desligue ao escolher um áudio normal.",
+                        color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 10.dp),
+                    )
+                }
                 if (audio.isEmpty()) Text("Faixa única", color = Muted, fontSize = 18.sp)
                 audio.forEachIndexed { i, o ->
                     LangRow(

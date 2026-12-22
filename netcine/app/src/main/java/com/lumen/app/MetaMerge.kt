@@ -125,10 +125,45 @@ internal fun sameTitleMatcher(others: List<Meta>): (Meta) -> Boolean {
 private fun yearsClose(a: Int?, b: Int?): Boolean =
     a == null || b == null || kotlin.math.abs(a - b) <= 1
 
+/**
+ * Registro sem nenhuma informação própria além do título (ano, capa, sinopse,
+ * nota, gêneros, episódios...). Alguns add-ons de catálogo criam cópias assim,
+ * às vezes com um id IMDb errado para a mesma obra.
+ */
+private fun isBareMeta(m: Meta): Boolean {
+    val desc = m.description?.trim().orEmpty()
+    return titleYear(m) == null &&
+        m.poster.isNullOrBlank() && m.background.isNullOrBlank() && m.logo.isNullOrBlank() &&
+        desc.isEmpty() && m.rating.isNullOrBlank() && m.runtime.isNullOrBlank() &&
+        m.genres.isEmpty() && m.videos.isEmpty() && m.cast.isEmpty() &&
+        m.director.isNullOrBlank() && m.ageRating.isNullOrBlank()
+}
+
+/** O outro registro tem dados suficientes para ser a obra "de verdade" desta duplicata. */
+private fun hasMetaEvidence(m: Meta): Boolean {
+    val desc = m.description?.trim().orEmpty()
+    return titleYear(m) != null ||
+        (!m.poster.isNullOrBlank() && desc.isNotEmpty()) ||
+        (!m.background.isNullOrBlank() && desc.isNotEmpty())
+}
+
 private fun sameTitle(a: MetaFacts, b: MetaFacts): Boolean {
     val ia = a.imdb
     val ib = b.imdb
-    if (ia != null && ib != null && ia != ib) return false
+    if (ia != null && ib != null && ia != ib) {
+        // Mesmo nome localizado + mesmo tipo, mas um dos lados é só um "esqueleto"
+        // com IMDb divergente e sem ano/capa/sinopse (ex.: catálogo que inventa um
+        // tt para "Vingadores - Era de Ultron" enquanto outro add-on tem o registro
+        // completo de "Vingadores: Era de Ultron"). Junta no registro completo;
+        // obras diferentes com o mesmo nome (remakes, séries homônimas) têm dados
+        // próprios e continuam separadas.
+        if (a.type != b.type || a.baseKey != b.baseKey) return false
+        val aBare = isBareMeta(a.meta)
+        val bBare = isBareMeta(b.meta)
+        if (aBare == bBare) return false
+        val rich = if (aBare) b.meta else a.meta
+        return hasMetaEvidence(rich)
+    }
     if (ia != null && ib != null) return true
     if (a.baseKey == b.baseKey) return yearsClose(a.year, b.year)
     if (!namesCompatible(a.variants, b.variants)) return false
@@ -162,6 +197,17 @@ internal fun metaQuality(m: Meta): Int {
         (if (!m.director.isNullOrBlank()) 2 else 0) +
         (if (!m.ageRating.isNullOrBlank()) 2 else 0) +
         (if (metaImdbId(m) != null) 6 else 0)
+}
+
+/** Rótulo curto para diferenciar obras homônimas na busca (ano e tipo). */
+internal fun searchCardInfo(m: Meta): String {
+    val year = titleYear(m)
+    val kind = when (metaTypeKey(m)) {
+        "series" -> "Série"
+        "movie" -> "Filme"
+        else -> ""
+    }
+    return listOfNotNull(year, kind.takeIf { it.isNotEmpty() }).joinToString(" · ")
 }
 
 /** Junta dois registros do mesmo título: mantém a melhor base e todos os dados úteis. */

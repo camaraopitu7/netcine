@@ -22,7 +22,20 @@ use std::collections::HashSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 // "português" sozinho não vale: aparece também em "legendado em português".
-const DUB_MARKS: [&str; 7] = ["dublado", "dual", "pt-br", "ptbr", "dub pt", "audio pt", "🇧🇷"];
+// "dual" sozinho também não vale: releases indianas marcam "DUAL" para hindi+inglês.
+// O idioma declarado em `audioLanguages` (ex.: ["pt-BR"]) confirma a dublagem.
+const DUB_MARKS: [&str; 10] = [
+    "dublado",
+    "dublada",
+    "dublagem",
+    "pt-br",
+    "ptbr",
+    "dub pt",
+    "audio pt",
+    "audio em portugues",
+    "audio portugues",
+    "🇧🇷",
+];
 const BAD_MARKS: [&str; 6] = ["hdcam", "camrip", "telesync", "hdts", "telecine", " cam "];
 const AD_MARKS: [&str; 28] = [
     "audiodescri",
@@ -145,6 +158,56 @@ fn parse_array(input: &str) -> Option<Vec<Value>> {
     }
 }
 
+/// O add-on declarou áudio em português? Aceita array (`["pt-BR","en"]`) ou texto.
+fn has_pt_audio(obj: &Map<String, Value>) -> bool {
+    fn is_pt(raw: &str) -> bool {
+        let t = raw.trim().to_ascii_lowercase();
+        t == "pt"
+            || t.starts_with("pt-")
+            || t.starts_with("pt_")
+            || t == "por"
+            || t == "pob"
+            || t == "portuguese"
+            || t == "portugues"
+            || t == "português"
+    }
+    let declared = match obj.get("audioLanguages") {
+        Some(Value::Array(list)) => list
+            .iter()
+            .filter_map(Value::as_str)
+            .any(is_pt),
+        Some(Value::String(text)) => text
+            .split(|c| c == ',' || c == ';' || c == '/' || c == '|')
+            .any(is_pt),
+        _ => false,
+    };
+    if declared {
+        return true;
+    }
+    // Alguns add-ons (ex.: Iracemaflix) põem o idioma só no caminho do arquivo:
+    // ".../1080p/pt_Português.m3u8" ou ".../audio_en_pt/...". O caminho com "pt"
+    // é sinal claro de faixa em português; "legendado" não aparece aqui.
+    obj.get("url")
+        .and_then(Value::as_str)
+        .map(|u| {
+            let u = u.to_ascii_lowercase();
+            u.contains("pt_portug")
+                || u.contains("pt_portugues")
+                || u.contains("portugues")
+                || u.contains("portuguese")
+                || u.contains("pt-br")
+                || u.contains("pt_br")
+                || u.contains("audio_pt")
+                || u.contains("_pt_")
+                || u.contains("_pt/")
+                || u.contains("-pt-")
+                || u.contains("/pt/")
+                || u.contains("=pt")
+                || u.contains("&pt")
+        })
+        .unwrap_or(false)
+}
+
 /// Recebe um array JSON de fontes e devolve outro, filtrado e ordenado.
 /// Cada item ganha os campos `quality`, `dubbed`, `audioDescription` e `score`.
 pub fn rank_streams(input: &str) -> String {
@@ -177,7 +240,7 @@ pub fn rank_streams(input: &str) -> String {
 
         let text = search_text(&obj);
         let res = resolution(&text);
-        let dubbed = has_any(&text, &DUB_MARKS);
+        let dubbed = has_pt_audio(&obj) || has_any(&text, &DUB_MARKS);
         let hdr = text.contains("hdr");
         let flag = |k: &str| obj.get(k).and_then(Value::as_bool).unwrap_or(false);
         let audio_description = flag("audioDescription") || flag("ad") || has_any(&text, &AD_MARKS);
@@ -343,6 +406,45 @@ mod tests {
         let item = &out.as_array().unwrap()[0];
         assert_eq!(item["dubbed"], true);
         assert_eq!(item["audioDescription"], true);
+    }
+
+    #[test]
+    fn idioma_pt_declarado_conta_como_dublado() {
+        let input = r#"[
+            {"name":"Servidor A","title":"Stranger Things T01E01","audioLanguages":["pt-BR","en"],"url":"http://pt"},
+            {"name":"Servidor B","title":"Outer Banks","audioLanguages":["en"],"url":"http://en"},
+            {"name":"Servidor C","title":"Filme","audioLanguages":"pt-BR, en","url":"http://pt2"}
+        ]"#;
+        let out: Value = serde_json::from_str(&rank_streams(input)).unwrap();
+        let arr = out.as_array().unwrap();
+        let by_url = |u: &str| arr.iter().find(|v| v["url"] == u).unwrap();
+        assert_eq!(by_url("http://pt")["dubbed"], true);
+        assert_eq!(by_url("http://en")["dubbed"], false);
+        assert_eq!(by_url("http://pt2")["dubbed"], true);
+    }
+
+    #[test]
+    fn idioma_pt_no_caminho_do_link_conta_como_dublado() {
+        let input = r#"[
+            {"name":"Iracemaflix","title":"Stranger Things S01E01","url":"https://cdn.example/series/abc/1080p/pt_Portugu%C3%AAs.m3u8"},
+            {"name":"Iracemaflix","title":"Stranger Things S01E01","url":"https://cdn.example/series/abc/1080p/en_English.m3u8"},
+            {"name":"Outro","title":"Filme","url":"https://cdn.example/audio_en_pt/1080p/index.m3u8"}
+        ]"#;
+        let out: Value = serde_json::from_str(&rank_streams(input)).unwrap();
+        let arr = out.as_array().unwrap();
+        let by_url = |part: &str| arr.iter().find(|v| v["url"].as_str().unwrap().contains(part)).unwrap();
+        assert_eq!(by_url("pt_Portugu")["dubbed"], true);
+        assert_eq!(by_url("en_English")["dubbed"], false);
+        assert_eq!(by_url("audio_en_pt")["dubbed"], true);
+    }
+
+    #[test]
+    fn dual_sem_portugues_nao_e_dublado() {
+        let input = r#"[
+            {"name":"Movies4u","title":"The Night Agent S01E01 WEB-DL NF DUAL","url":"http://x"}
+        ]"#;
+        let out: Value = serde_json::from_str(&rank_streams(input)).unwrap();
+        assert_eq!(out.as_array().unwrap()[0]["dubbed"], false);
     }
 
     #[test]

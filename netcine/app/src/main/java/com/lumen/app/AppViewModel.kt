@@ -339,6 +339,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return list
     }
 
+    /** Idioma de áudio preferido do perfil é português (padrão). */
+    private fun prefersPtAudio(): Boolean = ProfilePrefs.audioLang(user?.name) == "pt"
+
+    /** Espera curta por uma fonte dublada antes de começar com uma fonte em outro idioma. */
+    private val dubWaitMs = 2_500L
+
     private fun putStreamCache(key: String, items: List<StreamItem>) {
         streamCache[key] = items
         streamCacheAt[key] = System.currentTimeMillis()
@@ -2690,10 +2696,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun warmStreams(type: String, id: String): CompletableDeferred<List<StreamItem>> {
         val key = streamsKey(type, id)
-        cachedStreamList(key)?.let { return CompletableDeferred(it) }
-        streamWaiters[key]?.let { if (!it.isCompleted) return it }
+        // Se já existe uma busca em andamento, entra nela (mesmo que um lote parcial
+        // já esteja no cache): o resultado pode melhorar quando outra fonte responder.
+        val active = streamWaiters[key]
+        if (active != null && !active.isCompleted) return active
+        val wantsPt = prefersPtAudio()
+        cachedStreamList(key)?.let { cached ->
+            // Com áudio preferido em português, um cache sem dublagem só é
+            // reaproveitado se a busca já terminou (ou ainda está em andamento,
+            // depois do tempo de espera). Cache antigo de outro perfil é renovado.
+            if (!wantsPt || cached.any { it.dubbed } ||
+                streamJobs[key]?.isActive == true || streamInfo[key]?.final == true
+            ) return CompletableDeferred(cached)
+        }
         val deferred = CompletableDeferred<List<StreamItem>>()
         streamWaiters[key] = deferred
+        var graceJob: Job? = null
         val job = viewModelScope.launch(safeHandler) {
             try {
                 withTimeoutOrNull(15_000) {
@@ -2701,7 +2719,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         streamInfo[key] = r
                         if (r.items.isNotEmpty()) {
                             putStreamCache(key, r.items)
-                            if (!deferred.isCompleted) deferred.complete(r.items)
+                            if (!deferred.isCompleted) {
+                                val hasDub = !wantsPt || r.items.any { it.dubbed }
+                                if (hasDub || r.final) {
+                                    deferred.complete(r.items)
+                                } else if (graceJob == null) {
+                                    // Primeiro lote só com outros idiomas: dá um instante para o
+                                    // add-on dublado responder e libera o player de qualquer forma
+                                    // se ele não chegar (mantendo a lista completa em segundo plano).
+                                    graceJob = viewModelScope.launch(safeHandler) {
+                                        delay(dubWaitMs)
+                                        if (!deferred.isCompleted) {
+                                            deferred.complete(cachedStreamList(key) ?: r.items)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2710,6 +2743,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (_: Exception) {
                 // Um add-on com problema não impede os outros de responder.
             } finally {
+                graceJob?.cancel()
                 if (!deferred.isCompleted) {
                     deferred.complete(cachedStreamList(key) ?: emptyList())
                 }
@@ -2830,7 +2864,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun firstStreams(m: Meta, id: String): List<StreamItem> {
         val key = streamsKey(m.type, id)
-        cachedStreamList(key)?.let { return it }
+        cachedStreamList(key)?.let { cached ->
+            // Com áudio preferido em português, um cache que só tem fontes em outro
+            // idioma ainda pode melhorar: espera o lote dublado em vez de abrir dublado não.
+            if (!prefersPtAudio() || cached.any { it.dubbed }) return cached
+        }
         val pending = warmStreams(m.type, id)
         // Espera o primeiro add-on com link direto (o FenixFlix costuma responder
         // em ~1 s). O teto cobre o tempo limite de um add-on lento sem desistir
@@ -3476,6 +3514,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** A melhor fonte primeiro, mantendo a ordem do ranking e jogando servidores ruins para o fim. */
     private fun pick(streams: List<StreamItem>): List<StreamItem> = orderByHealth(streams)
 
+    /** Na reprodução, título com audiodescrição ligada prefere fontes que oferecem AD. */
+    private fun pickStreams(m: Meta, streams: List<StreamItem>): List<StreamItem> {
+        val ordered = orderByHealth(streams)
+        if (!isAdTitle(m)) return ordered
+        val (ad, normal) = ordered.partition { it.audioDescription }
+        return ad + normal
+    }
+
     /** Toca direto: continua de onde parou, ou começa do primeiro episódio. */
     fun quickPlay(m: Meta) {
         playJob?.cancel()
@@ -3676,7 +3722,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Usa a lista completa (inclusive o que chegou em segundo plano), sem as
         // fontes que já falharam e com os servidores problemáticos no fim.
         cachedStreamList(cacheKey)?.let { cached ->
-            val fresh = pick(cached).filter { playableUrl(it.url) && it.url !in failedStreamUrls }
+            val fresh = pickStreams(m, cached).filter { playableUrl(it.url) && it.url !in failedStreamUrls }
             if (fresh.isNotEmpty()) {
                 cand = fresh
                 candIdx = 0
@@ -3700,7 +3746,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     l
                 }
                 val list = fresh
-                    ?.let { pick(it).filter { s -> playableUrl(s.url) && s.url !in failedStreamUrls } }
+                    ?.let { pickStreams(m, it).filter { s -> playableUrl(s.url) && s.url !in failedStreamUrls } }
                     .orEmpty()
                 if (list.isEmpty()) {
                     preparing = false
@@ -3716,7 +3762,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         // Ainda pode haver fontes já carregadas na lista atual.
-        val rest = pick(cand).filter { playableUrl(it.url) && it.url !in failedStreamUrls }
+        val rest = pickStreams(m, cand).filter { playableUrl(it.url) && it.url !in failedStreamUrls }
         if (rest.isNotEmpty()) {
             cand = rest
             candIdx = 0
@@ -3764,7 +3810,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     candPending = false
                     cand = listOf(StreamItem("local", "Baixado", "", local, "", false, emptyMap()))
                 } else {
-                    val remembered = if (live) null else lastSource(key)
+                    val wantsAd = isAdTitle(m)
+                    val remembered = if (live) null else lastSource(key)?.takeIf {
+                        // Se a pessoa prefere português, não reabre direto numa fonte
+                        // lembrada sem dublagem quando outra fonte dublada pode existir.
+                        // Com AD ligada, também só reaproveita fonte que oferece AD.
+                        (!prefersPtAudio() || it.dubbed) && (!wantsAd || it.audioDescription)
+                    }
                     if (remembered != null) {
                         // Fonte que já tocou neste aparelho: o vídeo abre na hora,
                         // enquanto as demais fontes continuam sendo buscadas em segundo plano.
@@ -3774,7 +3826,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     } else {
                         candPending = false
                         val list = firstStreams(m, key)
-                        cand = pick(list).filter { playableUrl(it.url) }
+                        cand = pickStreams(m, list).filter { playableUrl(it.url) }
                     }
                 }
             }
