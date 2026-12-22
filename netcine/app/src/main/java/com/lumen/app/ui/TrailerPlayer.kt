@@ -155,7 +155,9 @@ fun TrailerPlayer(
                 else setMediaSource(ProgressiveMediaSource.Factory(dsf).createMediaSource(item))
                 repeatMode = Player.REPEAT_MODE_ONE
                 volume = 0f
-                playWhenReady = false
+                // Já nasce tocando quando o clipe está no topo e o app em foco:
+                // evita um quadro de atraso esperando o efeito de reprodução.
+                playWhenReady = playing && lifeOn
                 prepare()
             }
     }

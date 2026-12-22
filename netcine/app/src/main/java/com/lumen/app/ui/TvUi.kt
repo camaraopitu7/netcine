@@ -789,9 +789,9 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
         similar = withContext(Dispatchers.Default) { Recs.similar(m, pool, 12, alreadyUnique = true) }
     }
     val sound = TrailerSound.enabled
-    // Ao abrir os detalhes o trailer fica parado na capa, com o botão de play.
-    // O player só é montado depois que a pessoa aperta o play.
-    var trailerPaused by remember(m.id) { mutableStateOf(true) }
+    // Na TV o trailer também começa sozinho assim que o clipe chega (som
+    // desligado por padrão); o player só é montado quando ele existe.
+    var trailerPaused by remember(m.id) { mutableStateOf(false) }
     var trailerStarted by remember(m.id) { mutableStateOf(false) }
     var trailerControls by remember(m.id) { mutableStateOf(true) }
     var trailerTouch by remember(m.id) { mutableStateOf(0) }
@@ -801,8 +801,8 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     val memory = remember { TvFocusMemory() }
 
     LaunchedEffect(m.id) {
-        // Lista completa em paralelo; o clipe do topo chega pelo caminho rápido.
-        vm.requestTrailers(m)
+        // Só o trailer principal: a lista completa não é usada na TV e
+        // atrasava a abertura com buscas extras.
         vm.loadTrailer(m)
     }
     if (BuildConfig.TV) {
@@ -816,23 +816,20 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
         }
     }
     val activeClip = vm.trailerClip(m)
-    LaunchedEffect(activeClip?.id) {
-        trailerPaused = true
-        trailerStarted = false
-        trailerControls = true
-        trailerCtl.reset()
-    }
     val trailerOn = activeClip != null && vm.playing == null && ProfilePrefs.autoPreview(vm.user?.name)
-    LaunchedEffect(trailerOn) {
-        if (!trailerOn) {
-            trailerPaused = true
+    LaunchedEffect(activeClip?.id, trailerOn) {
+        trailerCtl.reset()
+        trailerControls = true
+        if (trailerOn && activeClip != null) {
+            trailerStarted = true
+            trailerPaused = false
+        } else {
             trailerStarted = false
-            trailerControls = true
+            trailerPaused = true
             trailerPlayFocused = false
-            trailerCtl.reset()
         }
     }
-    // Marca "trailer visto" apenas quando o player foi iniciado pela pessoa e está tocando.
+    // Marca "trailer visto" quando o player está realmente tocando no topo.
     LaunchedEffect(trailerOn, trailerStarted, trailerPaused, m.id) {
         if (trailerOn && trailerStarted && !trailerPaused) vm.trailerSeen(m)
     }
@@ -954,7 +951,41 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                             }
                             if (!isSeries) runtimeShort(m.runtime)?.let { Text(it, color = Color.White, fontSize = 14.sp) }
                         }
-                        val tvDesc = Synopsis.short(m.description)
+                        if (isSeries && t.video != null && t.resume) {
+                            val e = t.entry
+                            val frac = if (t.isNext) 0f else if (e != null && e.dur > 0) e.pos.toFloat() / e.dur else 0f
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    "T${t.video.season}:E${t.video.episode} \"${vm.title(t.video.title)}\"",
+                                    color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ProgressLine(frac, Modifier.weight(1f))
+                                    val rem = if (t.isNext) "Próximo episódio" else if (e != null) "Tempo restante: ${remainingLabel(e.pos, e.dur)}" else ""
+                                    if (rem.isNotBlank()) Text(
+                                        rem, color = Color.White.copy(alpha = 0.78f), fontSize = 13.sp,
+                                        maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 12.dp),
+                                    )
+                                }
+                            }
+                        } else if (!isSeries && t.resume) {
+                            t.entry?.let { e ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ProgressLine(if (e.dur > 0) e.pos.toFloat() / e.dur else 0f, Modifier.weight(1f))
+                                    Text(
+                                        "Tempo restante: ${remainingLabel(e.pos, e.dur)}",
+                                        color = Color.White.copy(alpha = 0.78f), fontSize = 13.sp,
+                                        maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 12.dp),
+                                    )
+                                }
+                            }
+                        }
+                        // Série já iniciada: a sinopse principal é a do episódio em
+                        // destaque; sem episódio/sinopse, mantém a descrição geral.
+                        val tvStartedEpisode = isSeries && t.video != null && t.resume
+                        val tvDesc = Synopsis.short(if (tvStartedEpisode) t.video?.overview else null)
+                            ?: Synopsis.short(m.description)
                         val synopsis = vm.pt(tvDesc) ?: if (tvDesc.isNullOrBlank()) Synopsis.fallbackTitle(m) else ""
                         if (synopsis.isNotBlank()) Text(synopsis, color = Color.White, fontSize = 15.sp, lineHeight = 22.sp)
                     }

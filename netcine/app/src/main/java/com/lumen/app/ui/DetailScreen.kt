@@ -89,9 +89,13 @@ import com.lumen.app.dedupeMetas
 import com.lumen.app.genrePt
 import com.lumen.app.runtimeShort
 
-private fun remaining(posMs: Long, durMs: Long): String {
+internal fun remainingLabel(posMs: Long, durMs: Long): String {
     val m = ((durMs - posMs) / 60000L).coerceAtLeast(1L)
-    return if (m >= 60) "${m / 60} h ${m % 60} min" else "$m min"
+    return if (m >= 60) {
+        val h = m / 60
+        val r = m % 60
+        if (r == 0L) "${h}h" else "${h}h ${r}m"
+    } else "${m}m"
 }
 
 /** Faixa preta no topo dos detalhes, como na inspiração: voltar à esquerda e transmitir à direita. */
@@ -152,9 +156,10 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val sound = TrailerSound.enabled
-    // Ao abrir os detalhes o trailer fica parado na capa, com o botão de play.
-    // O player só é montado depois que a pessoa aperta o play.
-    var trailerPaused by remember(m.id) { mutableStateOf(true) }
+    // O trailer já começa sozinho assim que o clipe principal chega (som
+    // desligado por padrão). O player só é montado quando o clipe existe e o
+    // autoplay está ligado no perfil.
+    var trailerPaused by remember(m.id) { mutableStateOf(false) }
     var trailerStarted by remember(m.id) { mutableStateOf(false) }
     var trailerControls by remember(m.id) { mutableStateOf(true) }
     var trailerTouch by remember(m.id) { mutableStateOf(0) }
@@ -166,25 +171,32 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
         // Evita o teclado da busca continuar aberto por cima dos detalhes.
         focus.clearFocus()
         keyboard?.hide()
-        // O primeiro trailer chega pelo caminho rápido; a lista completa vem em paralelo.
-        launch { vm.loadTrailer(m) }
-        vm.requestTrailers(m)
+        // O trailer principal chega pelo caminho rápido e já começa sozinho.
+        vm.loadTrailer(m)
     }
     val trailers = vm.trailersFor(m)
     val activeClip = trailers.firstOrNull { it.id == picked } ?: vm.trailerClip(m) ?: trailers.firstOrNull()
-    LaunchedEffect(activeClip?.id) {
-        trailerPaused = true
-        trailerStarted = false
-        trailerControls = true
-        trailerCtl.reset()
+    val quickPending = vm.trailerPending(m)
+    // A lista completa ("Trailers e mais") só é montada depois que os dados do
+    // título e a busca rápida terminam — e em segundo plano, com uma pequena
+    // folga para não competir com o buffer do primeiro trailer. Se a pessoa abrir
+    // a aba, começa na hora.
+    LaunchedEffect(m.id, m, d.loading, quickPending, tab) {
+        if (d.loading || quickPending) return@LaunchedEffect
+        if (tab != 2) delay(1200)
+        vm.requestTrailers(m)
     }
     val trailerOn = activeClip != null && vm.playing == null && ProfilePrefs.autoPreview(vm.user?.name)
-    LaunchedEffect(trailerOn) {
-        if (!trailerOn) {
-            trailerPaused = true
+    LaunchedEffect(activeClip?.id, trailerOn) {
+        trailerCtl.reset()
+        trailerControls = true
+        if (trailerOn && activeClip != null) {
+            trailerStarted = true
+            trailerPaused = false
+        } else {
             trailerStarted = false
+            trailerPaused = true
             trailerControls = true
-            trailerCtl.reset()
         }
     }
     var headerPx by remember { mutableStateOf(1) }
@@ -345,24 +357,42 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
 
                     if (isSeries && t.video != null && t.resume) {
                         val e = t.entry
-                        val frac = if (e != null && e.dur > 0) e.pos.toFloat() / e.dur else 0f
-                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("T${t.video.season}:E${t.video.episode} \"${vm.title(t.video.title)}\"", fontWeight = FontWeight.Bold)
-                            ProgressLine(if (t.isNext) 0f else frac)
+                        val frac = if (t.isNext) 0f else if (e != null && e.dur > 0) e.pos.toFloat() / e.dur else 0f
+                        // Como no print: episódio em destaque acima da barra fina e o
+                        // tempo restante à direita, sem cartão cinza ao redor.
+                        Column(Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                if (t.isNext) "Próximo episódio" else if (e != null) "Tempo restante: ${remaining(e.pos, e.dur)}" else "",
-                                color = Muted, fontSize = 12.5.sp,
+                                "T${t.video.season}:E${t.video.episode} \"${vm.title(t.video.title)}\"",
+                                fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 20.sp,
                             )
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                ProgressLine(frac, Modifier.weight(1f))
+                                val rem = if (t.isNext) "Próximo episódio" else if (e != null) "Tempo restante: ${remainingLabel(e.pos, e.dur)}" else ""
+                                if (rem.isNotBlank()) Text(
+                                    rem, color = Color(0xFFB5B5BC), fontSize = 12.5.sp,
+                                    maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 10.dp),
+                                )
+                            }
                         }
-                    } else if (!isSeries && t.resume && t.entry != null) {
-                        val e = t.entry!!
-                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ProgressLine(if (e.dur > 0) e.pos.toFloat() / e.dur else 0f)
-                            Text("Tempo restante: ${remaining(e.pos, e.dur)}", color = Muted, fontSize = 12.5.sp)
+                    } else if (!isSeries && t.resume) {
+                        t.entry?.let { e ->
+                            Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                ProgressLine(if (e.dur > 0) e.pos.toFloat() / e.dur else 0f, Modifier.weight(1f))
+                                Text(
+                                    "Tempo restante: ${remainingLabel(e.pos, e.dur)}",
+                                    color = Color(0xFFB5B5BC), fontSize = 12.5.sp,
+                                    maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 10.dp),
+                                )
+                            }
                         }
                     }
 
-                    val shortDesc = Synopsis.short(m.description)
+                    // Série já iniciada mostra a sinopse do episódio em destaque (e
+                    // não a sinopse geral). Sem progresso ou sem sinopse do episódio,
+                    // continua valendo a descrição geral da série/filme.
+                    val startedEpisode = isSeries && t.video != null && t.resume
+                    val shortDesc = Synopsis.short(if (startedEpisode) t.video?.overview else null)
+                        ?: Synopsis.short(m.description)
                     val synopsis = vm.pt(shortDesc) ?: if (shortDesc.isNullOrBlank()) Synopsis.fallbackTitle(m) else ""
                     if (synopsis.isNotBlank()) Text(
                         synopsis, color = Color(0xFFD4D4D8), fontSize = 13.5.sp, lineHeight = 19.sp,

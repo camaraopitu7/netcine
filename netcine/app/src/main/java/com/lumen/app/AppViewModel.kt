@@ -493,6 +493,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         sortedVideos(m).take(8).forEach { v ->
             Synopsis.short(v.overview)?.let { texts += it }
         }
+        // O episódio em destaque no topo dos detalhes (onde a pessoa continuou)
+        // também precisa chegar já traduzido.
+        target(m).video?.let { v ->
+            if (v.overview != null) Synopsis.short(v.overview)?.let { texts += it }
+        }
         val todo = texts.distinct().filter { it !in trAsked && it !in trFailed && trMap[it] == null && Translator.cached(it) == null }
         queueOrWarmTranslations(todo)
     }
@@ -903,7 +908,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (dubbed.isNotEmpty()) return dubbed
         val ptAudio = list.filter { !isEnglishAudio(it) && !isSpanishClip(it) && !isPortugueseSubbed(it) }
         if (ptAudio.isNotEmpty()) return ptAudio
-        return list.filter { isPortugueseSubbed(it) && !isSpanishClip(it) }
+        val ptSub = list.filter { isPortugueseSubbed(it) && !isSpanishClip(it) }
+        if (ptSub.isNotEmpty()) return ptSub
+        // Último caso: não existe nada dublado nem em português, então o trailer
+        // original (de outros idiomas, exceto espanhol) ainda pode ser exibido.
+        return list.filter { !isSpanishClip(it) }
     }
 
     private fun rankedRelevant(
@@ -1044,6 +1053,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { withTimeoutOrNull(3_500) { TrailerSources.searchDailymotion(q, limit) } }
                     .getOrNull().orEmpty()
             }
+        // Dispara já as buscas pelo nome informado enquanto os nomes localizados
+        // (quando ainda não estão no dicionário) são resolvidos em paralelo: o
+        // primeiro trailer começa sem esperar essa etapa.
+        val baseQueries = listOf(
+            "${m.name} trailer dublado",
+            "${m.name} trailer oficial dublado",
+            "${m.name} dublado",
+        )
+        val baseJob = async {
+            coroutineScope { baseQueries.map { q -> async { search(q, 8) } }.awaitAll().flatten() }
+        }
         val aliases = aliasesFor(m, year)
         val aliasNames = aliases.drop(1)
             .filter { SearchRank.norm(it) != SearchRank.norm(m.name) }
@@ -1056,9 +1076,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "${m.name} dublado",
         ) + aliasNames.take(2).flatMap { listOf("$it trailer dublado", "$it dublado") })
             .distinct().take(6)
-        val first = coroutineScope {
-            firstQueries.map { q -> async { search(q, 8) } }.awaitAll().flatten()
+        val aliasFirst = firstQueries.filterNot { it in baseQueries }
+        val aliasFirstJob = async {
+            coroutineScope { aliasFirst.map { q -> async { search(q, 8) } }.awaitAll().flatten() }
         }
+        val first = baseJob.await() + aliasFirstJob.await()
         var list = rankedRelevant(first, aliases, year, isSeries, ::ok)
         // Só para cedo quando já achou dublado; senão procura o trailer em português
         // (legendado/oficial) e pelos nomes originais antes de desistir.
@@ -1067,7 +1089,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "${m.name} trailer oficial",
                 "${m.name} trailer legendado",
                 "${m.name} trailer",
-            ) + aliasNames.map { "$it trailer" }).distinct().take(5)
+            ) + aliasNames.map { "$it trailer" }).distinct()
+                .filterNot { it in firstQueries }.take(5)
             val extra = coroutineScope {
                 extraQueries.map { q -> async { search(q, 7) } }.awaitAll().flatten()
             }
@@ -1165,7 +1188,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val seasonClips = LinkedHashMap<Int, MutableList<TrailerClip>>()
         fun addSeasonClip(s: Int, c: TrailerClip) {
             val list = seasonClips.getOrPut(s) { ArrayList() }
-            if (list.size < 3 && list.none { it.id == c.id || clipSignature(it) == clipSignature(c) }) list += c.copy(season = s)
+            // Guarda todos os candidatos relevantes da temporada (até um limite
+            // seguro) para escolher depois o idioma certo sem perder um dublado
+            // que tenha aparecido numa busca seguinte.
+            if (list.size < 24 && list.none { it.id == c.id || clipSignature(it) == clipSignature(c) }) list += c.copy(season = s)
         }
         val generic = ArrayList<TrailerClip>()
         for ((season, clips) in results) {
@@ -1198,11 +1224,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return true
         }
 
-        val rankedGeneric = bestLanguageClips(rankedRelevant(generic, aliases, year, isSeries, ::ok))
+        // Se existir trailer dublado em qualquer grupo, a aba inteira fica só com
+        // os dublados; só cai para português e depois original quando não há nenhum.
+        val hasDubbed = generic.any { isDubbed(it) } ||
+            seasonClips.values.any { group -> group.any { isDubbed(it) } }
+        fun bestFor(list: List<TrailerClip>): List<TrailerClip> =
+            if (hasDubbed) list.filter { isDubbed(it) } else bestLanguageClips(list)
+
+        val rankedGeneric = bestFor(rankedRelevant(generic, aliases, year, isSeries, ::ok))
         rankedGeneric.firstOrNull()?.let { put(it, "Trailer oficial") }
 
         seasonClips.toSortedMap().forEach { (s, list) ->
-            val sorted = bestLanguageClips(rankedRelevant(list, aliases, year, isSeries, ::ok)).take(3)
+            val sorted = bestFor(rankedRelevant(list, aliases, year, isSeries, ::ok)).take(3)
             sorted.forEachIndexed { i, c ->
                 val label = if (sorted.size == 1) "Temporada $s" else "Temporada $s · ${i + 1}"
                 put(c, label, s)
@@ -2596,14 +2629,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } else if (m.videos.isNotEmpty()) {
             target(m).video?.let { warmPlayback(m.type, it.id) }
         }
-        // O trailer começa a ser procurado já na abertura, para tocar sozinho
-        // assim que a tela de detalhes aparece, sem tela preta esperando; o
-        // endereço do vídeo já é resolvido junto para o primeiro quadro sair rápido.
-        viewModelScope.launch(safeHandler) {
-            runCatching { loadTrailer(m) }
-            trailerClip(m)?.let { c -> runCatching { TrailerSources.resolve(c) } }
-        }
-        requestTrailers(m)
+        // A tela de detalhes procura o trailer principal assim que aparece e só
+        // depois carrega a lista completa em segundo plano, sem competir com o
+        // início da reprodução.
         if (m.type == "series" && m.videos.isEmpty()) {
             viewModelScope.launch(safeHandler) {
                 val quick = quickCinemetaMeta(m) ?: return@launch
@@ -2613,7 +2641,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 d.loading = false
                 enrichEpisodeRuntimes(d, merged)
                 warmTranslations(merged)
-                requestTrailers(merged)
             }
         }
         viewModelScope.launch(safeHandler) {
@@ -2640,7 +2667,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             d.loading = false
             enrichEpisodeRuntimes(d, mergedShown)
             if (mergedShown !== m) warmTranslations(mergedShown)
-            if (mergedShown !== m) requestTrailers(mergedShown)
             // Algumas fontes abrem sem sinopse ou com episódios sem resumo. Nesse caso
             // procura o mesmo título em outra fonte (pelo nome) e completa os dados.
             val needsFill = mergedShown.description.isNullOrBlank() ||
