@@ -370,7 +370,7 @@ private fun clock(ms: Long): String {
 fun PlayerOverlay(
     req: PlayRequest,
     onClose: () -> Unit,
-    onProgress: (String, Long, Long) -> Unit,
+    onProgress: (String, Long, Long, Boolean) -> Unit,
     onNext: (() -> Unit)?,
     onPrefetchNext: () -> Unit = {},
     onAdChoice: (Boolean) -> Unit = {},
@@ -531,7 +531,7 @@ fun PlayerOverlay(
     // Informa o ponto atual (inclusive um salto recém-feito na barra) antes de
     // fechar, trocar de vídeo ou sair do aplicativo. A chave do pedido vai junto
     // para o progresso nunca ser gravado no episódio errado nem perdido na saída.
-    fun reportProgress(atMs: Long? = null) {
+    fun reportProgress(atMs: Long? = null, force: Boolean = false) {
         if (req.live || Cast.connected) return
         // Um player que nem chegou a tocar (fonte recusada ou saída durante o
         // carregamento) não pode apagar o progresso que já existia. Saltos
@@ -544,7 +544,7 @@ fun PlayerOverlay(
             seeking -> seekPos.toLong()
             else -> exo.currentPosition
         }.coerceIn(0L, d)
-        onProgress(req.key, p, d)
+        onProgress(req.key, p, d, force)
     }
 
     // Antes de trocar de fonte, grava o ponto exato em que o vídeo estava e o
@@ -559,7 +559,7 @@ fun PlayerOverlay(
             // o ponto que este pedido já tinha para retomar, em vez de voltar a zero.
             else -> req.startMs.coerceAtLeast(0L)
         }
-        if (started && at > 0L && canResume) reportProgress(at)
+        if (started && at > 0L && canResume) reportProgress(at, force = true)
         return onFail(at)
     }
 
@@ -585,7 +585,7 @@ fun PlayerOverlay(
                 buffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_ENDED) {
                     val endDur = exo.duration.takeIf { it > 0L } ?: dur.takeIf { it > 0L } ?: req.durMs
-                    if (endDur > 0L) onProgress(req.key, endDur, endDur)
+                    if (endDur > 0L) onProgress(req.key, endDur, endDur, true)
                     if (advancing) visible = true
                     else if (onNext != null && autoNext) { advancing = true; onNext() }
                     else onClose()
@@ -655,13 +655,13 @@ fun PlayerOverlay(
             // Último ponto antes de soltar o player (fechar, trocar de episódio
             // ou fonte, sair da tela): é o que deixa a linha de progresso e a
             // retomada com o ponto exato em que a reprodução parou.
-            reportProgress()
+            reportProgress(force = true)
             exo.release()
         }
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
-        reportProgress()
+        reportProgress(force = true)
         if (exo.playWhenReady) {
             resumeOnReturn = true
             exo.pause()
@@ -868,7 +868,7 @@ fun PlayerOverlay(
         pos = t
         lastSeekTarget = t
         lastSeekAt = now
-        reportProgress(t)
+        reportProgress(t, force = true)
     }
 
     fun commitScrub() {
@@ -883,7 +883,7 @@ fun PlayerOverlay(
             resumeAfterScrub = false
             exo.play()
         }
-        reportProgress(t)
+        reportProgress(t, force = true)
     }
 
     // Controle remoto: cada toque nas setas anda 10 s; segurando, o passo cresce (até 60 s).
@@ -1308,7 +1308,7 @@ fun PlayerOverlay(
                         exo.play()
                     }
                 },
-                onProgress = { p, d -> onProgress(req.key, p, d) },
+                onProgress = { p, d -> onProgress(req.key, p, d, false) },
             )
         }
     }

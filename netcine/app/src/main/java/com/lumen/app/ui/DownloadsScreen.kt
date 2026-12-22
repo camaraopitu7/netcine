@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,7 +56,9 @@ import com.lumen.app.Meta
 import com.lumen.app.dedupeMetas
 import com.lumen.app.metaStateKey
 import com.lumen.app.toMeta
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 internal val DlBlue = Color(0xFF3B6CF0)
@@ -126,7 +129,14 @@ fun DownloadsScreen(vm: AppViewModel, onBack: () -> Unit) {
     AnimatedContent(
         targetState = vm.dlSub,
         transitionSpec = {
-            val forward = targetState != null
+            fun depth(sub: String?): Int = when {
+                sub == null -> 0
+                sub.startsWith("title:") -> 2
+                else -> 1
+            }
+            val from = depth(initialState)
+            val to = depth(targetState)
+            val forward = to > from || (to == from && targetState != null)
             val spec = if (forward) {
                 slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it }
                     .togetherWith(slideOutHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { -it / 5 } + fadeOut(tween(Motion.EnterMs)))
@@ -170,9 +180,10 @@ internal fun ScreenHeader(title: String, onBack: () -> Unit, cast: Boolean = tru
 
 @Composable
 private fun DownloadsMain(vm: AppViewModel, onBack: () -> Unit) {
-    val all = vm.downloadItems()
-    val manual = groupDownloads(all.filter { !it.smart })
-    val smart = groupDownloads(all.filter { it.smart })
+    // Observa o mapa de downloads: só recompõe quando algum item realmente muda.
+    val all by remember { derivedStateOf { vm.downloadItems() } }
+    val manual = remember(all) { groupDownloads(all.filter { !it.smart }) }
+    val smart = remember(all) { groupDownloads(all.filter { it.smart }) }
     var editing by remember { mutableStateOf(false) }
     val backFocus = remember { FocusRequester() }
     val blocked = vm.detail != null || vm.playing != null || vm.showProfileSheet
@@ -296,7 +307,12 @@ private fun updatedText(t: Long): String {
 /** Linha de um título: miniatura 16:9, nome, "N episódios | X MB" e a seta para os episódios. */
 @Composable
 private fun GroupRow(vm: AppViewModel, g: DlGroup, editing: Boolean) {
-    val bytes = g.items.sumOf { vm.dlBytes(it.key) }
+    // Tamanho em disco/parcial: medir arquivos é I/O e sai da thread principal.
+    // O valor anterior fica na tela enquanto o novo é medido, sem piscar.
+    var bytes by remember(g.id) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(g.items) {
+        bytes = withContext(Dispatchers.IO) { g.items.sumOf { vm.dlBytes(it.key) } }
+    }
     val downloading = g.items.filter { it.status == "downloading" }
     val waiting = g.items.count { it.status == "waiting" }
     val busyTotal = downloading.size + waiting
@@ -313,7 +329,10 @@ private fun GroupRow(vm: AppViewModel, g: DlGroup, editing: Boolean) {
         }
         Column(Modifier.weight(1f).padding(start = 14.dp, end = 6.dp)) {
             Text(vm.title(g.name), fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text("${countLabel(g.items)} | ${fmtSize(bytes)}", color = Muted, fontSize = 17.sp, modifier = Modifier.padding(top = 2.dp))
+            Text(
+                countLabel(g.items) + (bytes?.let { " | ${fmtSize(it)}" } ?: ""),
+                color = Muted, fontSize = 17.sp, modifier = Modifier.padding(top = 2.dp),
+            )
             when {
                 downloading.isNotEmpty() -> Text("Baixando 1 de $busyTotal", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 5.dp))
                 waiting > 0 -> Text("Aguardando Wi-Fi", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = DlWaitBlue, modifier = Modifier.padding(top = 5.dp))
@@ -332,8 +351,12 @@ private fun GroupRow(vm: AppViewModel, g: DlGroup, editing: Boolean) {
 /** Episódios (ou o filme) baixados de um título. */
 @Composable
 private fun TitleDownloads(vm: AppViewModel, id: String, onBack: () -> Unit) {
-    val items = vm.downloadItems().filter { it.id == id || metaStateKey(it.toMeta()) == id }
-        .sortedWith(compareBy({ it.season }, { it.episode }))
+    val items by remember(id) {
+        derivedStateOf {
+            vm.downloadItems().filter { it.id == id || metaStateKey(it.toMeta()) == id }
+                .sortedWith(compareBy({ it.season }, { it.episode }))
+        }
+    }
     LaunchedEffect(items.isEmpty()) { if (items.isEmpty()) onBack() }
     val title = items.firstOrNull()?.let { vm.title(it.name) } ?: ""
     Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()) {
@@ -390,12 +413,14 @@ internal fun Fan(vm: AppViewModel, scale: Float = 1f) {
     val pool = remember(vm.homeRows, vm.recs) {
         dedupeMetas((vm.recs + vm.homeRows.flatMap { it.items }).filter { !Artwork.isChannel(it) && it.poster != null })
     }
-    val picked: List<Meta> = if (pool.size >= 3) pool.take(3) else {
-        val extra = dedupeMetas(
-            (vm.user?.list.orEmpty().map { it.toMeta() } + vm.historyList().map { it.toMeta() })
-                .filter { !Artwork.isChannel(it) && it.poster != null },
-        )
-        dedupeMetas(pool + extra).take(3)
+    val picked: List<Meta> = remember(pool, vm.user?.list, vm.user?.history) {
+        if (pool.size >= 3) pool.take(3) else {
+            val extra = dedupeMetas(
+                (vm.user?.list.orEmpty().map { it.toMeta() } + vm.historyList().map { it.toMeta() })
+                    .filter { !Artwork.isChannel(it) && it.poster != null },
+            )
+            dedupeMetas(pool + extra).take(3)
+        }
     }
     Box(Modifier.fillMaxWidth().height((270 * scale).dp).padding(top = 10.dp), contentAlignment = Alignment.BottomCenter) {
         Box(Modifier.align(Alignment.BottomCenter).size((250 * scale).dp).clip(CircleShape).background(Color(0xFF2A2A2D)))

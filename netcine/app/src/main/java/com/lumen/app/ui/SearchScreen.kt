@@ -162,6 +162,9 @@ fun SearchScreen(vm: AppViewModel) {
     ) {
         value = withContext(Dispatchers.Default) { buildRows(vm.results, pool) }
     }
+    // A lista já sai sem títulos repetidos; guardar evita refazer o distinct a
+    // cada recomposição enquanto a pessoa digita ou rola.
+    val uniqueRows = remember(rows) { rows.distinctBy { it.title } }
 
     // Título "Buscar" e botão de transmitir ficam recolhidos enquanto o teclado está
     // aberto ou enquanto a pessoa rola o conteúdo para baixo. Reaparecem com uma
@@ -345,7 +348,7 @@ fun SearchScreen(vm: AppViewModel) {
                         )
                     }
                     if (suggestions.isEmpty()) item { Text("Carregando sugestões…", color = Muted, modifier = Modifier.padding(13.dp)) }
-                    items(suggestions, key = { "g_" + metaKey(it) }) { m ->
+                    items(suggestions, key = { "g_" + metaKey(it) }, contentType = { "suggestion" }) { m ->
                         Box(Modifier.padding(horizontal = 13.dp)) { TitleRow(m, { vm.openDetail(m) }, { vm.quickPlay(m) }, title = vm.title(m.name)) }
                     }
                 }
@@ -357,7 +360,7 @@ fun SearchScreen(vm: AppViewModel) {
                     if (vm.searched && !vm.searching && vm.results.isEmpty()) item {
                         Text("Nada encontrado para “${vm.query}”.", color = Muted, modifier = Modifier.padding(13.dp).padding(top = 12.dp))
                     }
-                    items(rows.distinctBy { it.title }, key = { "row_" + it.title }) { row ->
+                    items(uniqueRows, key = { "row_" + it.title }, contentType = { "category" }) { row ->
                         CategoryRow(row, vm)
                     }
                 }
@@ -390,7 +393,7 @@ private fun CategoryRow(row: SearchRow, vm: AppViewModel) {
                 contentPadding = PaddingValues(horizontal = if (BuildConfig.TV) 48.dp else 13.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 16.dp else 6.dp),
             ) {
-                items(row.items, key = { metaKey(it) }) { m ->
+                items(row.items, key = { metaKey(it) }, contentType = { "category_poster" }) { m ->
                     val ch = Artwork.isChannel(m)
                     Box(
                         Modifier.width(card).aspectRatio(if (landscape) 16f / 9f else 2f / 3f)

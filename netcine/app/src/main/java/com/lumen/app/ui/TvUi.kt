@@ -79,7 +79,9 @@ import com.lumen.app.runtimeShort
 import com.lumen.app.toMeta
 import androidx.compose.ui.text.withStyle
 import androidx.compose.material3.LocalContentColor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /*
  * Interface da edição de TV, feita para o controle remoto: barra de navegação no topo,
@@ -276,6 +278,8 @@ private fun TvHomeBody(vm: AppViewModel, type: String?, active: Boolean) {
             ?: shownRows.firstNotNullOfOrNull { r -> r.items.firstOrNull { !Artwork.isChannel(it) } }
     }
     val cont = remember(u.history, type) { vm.continueList().filter { type == null || it.type == type } }
+    val contUnique = remember(cont) { cont.distinctBy { it.key } }
+    val next = remember(ranked) { ranked.drop(1).take(18) }
     HomePreload(rows, ranked)
     // Chaves únicas por fileira (dois add-ons podem ter fileiras com o mesmo nome).
     // Sem o número da posição na chave, uma fileira nova chegando no meio da lista não
@@ -322,12 +326,11 @@ private fun TvHomeBody(vm: AppViewModel, type: String?, active: Boolean) {
                     Column {
                         TvRowTitle("Continuar assistindo")
                         LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            items(cont.distinctBy { it.key }, key = { it.key }, contentType = { "continue" }) { e -> TvContinueCard(e, vm, memory, "cont") }
+                            items(contUnique, key = { it.key }, contentType = { "continue" }) { e -> TvContinueCard(e, vm, memory, "cont") }
                         }
                     }
                 }
             }
-            val next = ranked.drop(1).take(18)
             if (next.isNotEmpty()) {
                 item(key = "next") {
                     Column {
@@ -458,7 +461,7 @@ fun TvSearchScreen(vm: AppViewModel) {
     }
     val genres = remember(pool) {
         pool.flatMap { it.genres }.map { it.trim() }.filter { it.isNotEmpty() }
-            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(14).map { it.key }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(14).map { it.key }.distinct()
     }
     var genre by remember { mutableStateOf<String?>(null) }
     val query = vm.query
@@ -498,7 +501,7 @@ fun TvSearchScreen(vm: AppViewModel) {
                 first = firstKey,
             )
             LazyColumn(Modifier.padding(top = 10.dp), contentPadding = PaddingValues(bottom = 40.dp)) {
-                items(genres.distinct(), key = { it }) { g ->
+                items(genres, key = { it }, contentType = { "genre" }) { g ->
                     var f by remember { mutableStateOf(false) }
                     Text(
                         genrePt(g),
@@ -530,7 +533,7 @@ fun TvSearchScreen(vm: AppViewModel) {
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    gridItems(shown, key = { metaKey(it) }) { m ->
+                    gridItems(shown, key = { metaKey(it) }, contentType = { "poster" }) { m ->
                         PosterCard(m, Modifier.fillMaxWidth(), focusMemory = memory, focusKey = "s:${metaKey(m)}", title = vm.title(m.name)) { vm.openDetail(m) }
                     }
                 }
@@ -582,6 +585,8 @@ fun TvMyNetcine(vm: AppViewModel) {
     val hist = remember(u.history) { vm.historyList().take(20) }
     val liked = remember(u.ratedTitles, u.ratings) { u.ratedTitles.filter { u.ratingFor(it.toMeta()) > 0 } }
     val likedMetas = remember(liked) { dedupeMetas(liked.map { it.toMeta() }) }
+    val contUnique = remember(cont) { cont.distinctBy { it.key } }
+    val histUnique = remember(hist) { hist.distinctBy { it.key } }
     val first = remember { FocusRequester() }
     val memory = remember { TvFocusMemory() }
     val blocked = vm.detail != null || vm.playing != null || vm.downloadsOpen || vm.showProfileSheet
@@ -641,7 +646,7 @@ fun TvMyNetcine(vm: AppViewModel) {
             Column {
                 TvRowTitle("Continuar assistindo")
                 LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(cont.distinctBy { it.key }, key = { it.key }) { e -> TvContinueCard(e, vm, memory, "mc") }
+                    items(contUnique, key = { it.key }, contentType = { "continue" }) { e -> TvContinueCard(e, vm, memory, "mc") }
                 }
             }
         }
@@ -655,7 +660,7 @@ fun TvMyNetcine(vm: AppViewModel) {
             Column {
                 TvRowTitle("Assistidos recentemente")
                 LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(hist.distinctBy { it.key }, key = { it.key }) { e ->
+                    items(histUnique, key = { it.key }, contentType = { "recent" }) { e ->
                         val m = e.toMeta()
                         PosterCard(m, Modifier.width(230.dp), fixedLandscape = true, focusMemory = memory, focusKey = "h:${e.key}", title = vm.title(m.name)) { vm.openDetail(m) }
                     }
@@ -707,7 +712,7 @@ fun TvPreferences(vm: AppViewModel) {
                 Modifier.clip(RoundedCornerShape(14.dp)).background(TvCard),
                 contentPadding = PaddingValues(vertical = 4.dp),
             ) {
-                items(items.size) { i ->
+                items(items.size, key = { "pref_$it" }, contentType = { "pref" }) { i ->
                     val p = items[i]
                     var f by remember { mutableStateOf(false) }
                     Row(
@@ -760,7 +765,12 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     val inList = vm.inList(m)
     val rating = vm.ratingOf(m)
     val pool = remember(vm.homeRows) { vm.homeRows.flatMap { it.items } }
-    val similar = remember(m.id, pool) { Recs.similar(m, pool, 12, alreadyUnique = true) }
+    // Semelhanças cruzam o catálogo: calcula fora da thread principal.
+    var similar by remember(m.id) { mutableStateOf<List<Meta>?>(null) }
+    LaunchedEffect(m.id, pool) {
+        similar = null
+        similar = withContext(Dispatchers.Default) { Recs.similar(m, pool, 12, alreadyUnique = true) }
+    }
     val sound = TrailerSound.enabled
     // Ao abrir os detalhes o trailer fica parado na capa, com o botão de play.
     // O player só é montado depois que a pessoa aperta o play.
@@ -954,13 +964,14 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                         }
                     }
                 }
-                items(eps.size, key = { i -> "${i}_${eps[i].id}" }) { i -> TvEpisodeRow(vm, m, eps[i], i + 1, memory) }
+                items(eps.size, key = { i -> "${i}_${eps[i].id}" }, contentType = { "episode" }) { i -> TvEpisodeRow(vm, m, eps[i], i + 1, memory) }
             }
-            if (similar.isNotEmpty()) {
-                item {
+            val sim = similar
+            if (!sim.isNullOrEmpty()) {
+                item(key = "similar", contentType = "similar") {
                     Column(Modifier.padding(top = 20.dp)) {
                         TvRowTitle("Títulos semelhantes")
-                        TvPosterRow(similar, vm)
+                        TvPosterRow(sim, vm)
                     }
                 }
             }

@@ -33,6 +33,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.onFocusChanged
@@ -49,8 +50,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.border
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -117,7 +120,13 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
     val seasons = remember(m) { vm.seasonsOf(m).filter { it > 0 } }
     val season = if (d.season > 0) d.season else ((t.video?.season ?: 0).takeIf { it > 0 } ?: seasons.firstOrNull() ?: 1)
     val pool = remember(vm.homeRows) { vm.homeRows.flatMap { it.items } }
-    val similar = remember(m.id, pool) { Recs.similar(m, pool, 9, alreadyUnique = true) }
+    // As sugestões cruzam o catálogo inteiro (e podem remover duplicatas): roda fora
+    // da thread principal e mostra carregando até chegar, sem prender a abertura.
+    var similar by remember(m.id) { mutableStateOf<List<Meta>?>(null) }
+    LaunchedEffect(m.id, pool) {
+        similar = null
+        similar = withContext(Dispatchers.Default) { Recs.similar(m, pool, 9, alreadyUnique = true) }
+    }
     var coll by remember(m.id) { mutableStateOf<List<Meta>?>(null) }
     LaunchedEffect(m.id) { if (coll == null) coll = vm.collectionOf(m) }
     val hasCollection = coll?.isNotEmpty() == true
@@ -126,7 +135,9 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
         d.tab == 3 && !hasCollection -> 2
         else -> d.tab
     }
-    var rowTop by remember { mutableStateOf(0f) }
+    // Posição da linha de botões lida só quando o balão de avaliação abre; guardar
+    // num array comum evita acordar a composição a cada quadro de rolagem.
+    val rowTop = remember { floatArrayOf(0f) }
     val inList = vm.inList(m)
     var seasonOpen by remember { mutableStateOf(false) }
     var rateOpen by remember { mutableStateOf(false) }
@@ -221,7 +232,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                         Modifier.fillMaxWidth()
                             .then(if (BuildConfig.TV) Modifier.height(430.dp) else Modifier.aspectRatio(16f / 9f))
                             .background(Color.Black)
-                            .onGloballyPositioned { headerPx = it.size.height },
+                            .onSizeChanged { headerPx = it.height },
                     ) {
                         Cover(
                             m.background ?: m.poster, vm.title(m.name), Modifier.fillMaxSize(),
@@ -357,7 +368,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                     }
                     if (m.genres.isNotEmpty()) Text("Gêneros: " + m.genres.joinToString(", ") { genrePt(it) }, color = Muted, fontSize = 12.5.sp)
 
-                    Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp).onGloballyPositioned { rowTop = it.positionInRoot().y }, verticalAlignment = Alignment.Top) {
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp).onGloballyPositioned { rowTop[0] = it.positionInRoot().y }, verticalAlignment = Alignment.Top) {
                         ActionButton(if (inList) "check" else "plus", "Minha lista", inList, Modifier.weight(1f)) { vm.toggleList(m) }
                         ActionButton("thumb", "Avaliar", rating != 0, Modifier.weight(1f), solid = rating != 0, rotate = if (rating == -1) 180f else 0f) { rateOpen = true }
                         ActionButton("share", "Compartilhe", false, Modifier.weight(1f)) { vm.share(m) }
@@ -402,7 +413,11 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                         Text("Nenhum episódio encontrado para esta temporada.", color = Muted, modifier = Modifier.padding(16.dp))
                     }
                 }
-                items(eps.size) { i -> EpisodeRow(vm, m, eps[i], i + 1) }
+                items(
+                    count = eps.size,
+                    key = { "ep_" + eps[it].id + "#" + it },
+                    contentType = { "episode" },
+                ) { i -> EpisodeRow(vm, m, eps[i], i + 1) }
             } else if (tab == 2) {
                 if (trailers.isEmpty()) item {
                     Text(
@@ -410,7 +425,11 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                         color = Muted, modifier = Modifier.padding(16.dp),
                     )
                 }
-                items(trailers.size, key = { "trailer_" + trailers[it].id + "#" + it }) { i ->
+                items(
+                    count = trailers.size,
+                    key = { "trailer_" + trailers[it].id + "#" + it },
+                    contentType = { "trailer" },
+                ) { i ->
                     val clip = trailers[i]
                     TrailerRow(clip, clip.id == activeClip?.id, m.background ?: m.poster) {
                         picked = clip.id
@@ -426,7 +445,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                 }
                 val cols = if (BuildConfig.TV) 5 else 3
                 val rows = (coll ?: emptyList()).chunked(cols)
-                items(rows.size) { i ->
+                items(rows.size, contentType = { "collection_row" }) { i ->
                     val land = rows[i].count { Artwork.isChannel(it) } > rows[i].size / 2
                     Row(
                         Modifier.fillMaxWidth()
@@ -438,10 +457,15 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                     }
                 }
             } else {
-                if (similar.isEmpty()) item { Text("Sem sugestões por enquanto.", color = Muted, modifier = Modifier.padding(16.dp)) }
+                val sim = similar
+                if (sim == null) item(key = "similar_loading", contentType = "similar_status") {
+                    Box(Modifier.fillMaxWidth().padding(30.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Gold) }
+                } else if (sim.isEmpty()) item(key = "similar_empty", contentType = "similar_status") {
+                    Text("Sem sugestões por enquanto.", color = Muted, modifier = Modifier.padding(16.dp))
+                }
                 val cols = if (BuildConfig.TV) 5 else 3
-                val rows = similar.chunked(cols)
-                items(rows.size) { i ->
+                val rows = (sim ?: emptyList()).chunked(cols)
+                items(rows.size, key = { "similar_row_" + it }, contentType = { "similar_row" }) { i ->
                     val land = rows[i].count { Artwork.isChannel(it) } > rows[i].size / 2
                     Row(
                         Modifier.fillMaxWidth()
@@ -461,7 +485,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
             enter = fadeIn(androidx.compose.animation.core.tween(220)),
             exit = fadeOut(androidx.compose.animation.core.tween(180)),
         ) {
-            RateOverlay(rating, rowTop, onPick = { vm.rate(m, it); rateOpen = false }, onClose = { rateOpen = false })
+            RateOverlay(rating, rowTop[0], onPick = { vm.rate(m, it); rateOpen = false }, onClose = { rateOpen = false })
         }
 
         AnimatedVisibility(

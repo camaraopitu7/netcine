@@ -3504,7 +3504,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * final, que chega depois de fechar o player ou trocar de episódio, nunca
      * cai no título errado nem é descartado.
      */
-    fun saveProgress(key: String, pos: Long, dur: Long) {
+    fun saveProgress(key: String, pos: Long, dur: Long, force: Boolean = true) {
         val info = playInfos[key] ?: return
         if (info.live || dur <= 0L) return
         val at = pos.coerceIn(0L, dur)
@@ -3541,6 +3541,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Só guarda a fonte depois que o vídeo realmente andou: assim a próxima
         // abertura é instantânea sem arriscar fixar um link que não funciona.
         if (at > 20_000L) rememberSource(key, info.source)
+        // Os avisos automáticos (~10 s) não precisam recriar o perfil inteiro nem
+        // regravar o JSON quando o ponto mal mudou. Pausa, salto, saída e troca de
+        // fonte vêm com force = true e sempre gravam o ponto exato.
+        if (!force && !done && existing != null && !existing.done &&
+            kotlin.math.abs(at - existing.pos) < 8_000L
+        ) return
         val before = u.history.values.filter { sameTitleAsInfo(it) }
         val firstSeen = before.isEmpty()
         val wasDone = before.any { it.done }

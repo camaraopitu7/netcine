@@ -105,6 +105,18 @@ fun HomeScreen(vm: AppViewModel) {
         }
     }
     val lw = remember(u.history) { Recs.lastWatched(u) }
+    // Filtros e fileiras sem repetição mudam pouco; não precisam ser refeitos a
+    // cada recomposição (ex.: a cada progresso salvo pelo player).
+    val contUnique = remember(cont) { cont.distinctBy { it.key } }
+    val rowsUnique = remember(rows) { rows.distinctBy { it.title } }
+    val rankedRow = remember(ranked) { ranked.drop(1).take(16) }
+    val shown = remember(filter, pool, u.list) {
+        when (filter) {
+            null -> emptyList()
+            "list" -> dedupeMetas(u.list.map { it.toMeta() })
+            else -> pool.filter { it.type == filter }
+        }
+    }
     var sim by remember { mutableStateOf(emptyList<Meta>()) }
     LaunchedEffect(lw, pool) {
         sim = if (lw != null) {
@@ -154,10 +166,6 @@ fun HomeScreen(vm: AppViewModel) {
             item { Chips(vm) }
 
             if (filter != null) {
-                val shown: List<Meta> = when (filter) {
-                    "list" -> dedupeMetas(u.list.map { it.toMeta() })
-                    else -> pool.filter { it.type == filter }
-                }
                 item {
                     if (shown.isEmpty()) {
                         Text(
@@ -175,13 +183,13 @@ fun HomeScreen(vm: AppViewModel) {
                     item { SectionTitle("Continuar assistindo") }
                     item {
                         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(cont.distinctBy { it.key }, key = { it.key }, contentType = { "continue" }) { e -> ContinueCard(e, vm) }
+                            items(contUnique, key = { it.key }, contentType = { "continue" }) { e -> ContinueCard(e, vm) }
                         }
                     }
                 }
                 if (ranked.isNotEmpty()) {
                     item { SectionTitle(if (Recs.hasTaste(u)) "Escolhas para você" else "Em alta no Netcine") }
-                    item { PosterRow(ranked.drop(1).take(16), vm) }
+                    item { PosterRow(rankedRow, vm) }
                     if (loved != null && likeLoved.size >= 4) {
                         item { SectionTitle("Porque você gostou de ${vm.title(loved.name)}") }
                         item { PosterRow(likeLoved, vm) }
@@ -191,7 +199,7 @@ fun HomeScreen(vm: AppViewModel) {
                         item { PosterRow(sim, vm) }
                     }
                 }
-                items(rows.distinctBy { it.title }, key = { it.title }, contentType = { "row" }) { row ->
+                items(rowsUnique, key = { it.title }, contentType = { "row" }) { row ->
                     Column {
                         SectionTitle(row.title)
                         PosterRow(row.items, vm)

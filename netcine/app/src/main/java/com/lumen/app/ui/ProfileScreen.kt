@@ -297,7 +297,7 @@ private fun ListPage(vm: AppViewModel) {
                 )
             } else {
                 LazyColumn(contentPadding = PaddingValues(start = 13.dp, end = 13.dp, bottom = 130.dp)) {
-                    items(shown, key = { metaKey(it) }) { m ->
+                    items(shown, key = { metaKey(it) }, contentType = { "list_row" }) { m ->
                         // Mesma linha da busca: capa 16:9, nome em negrito e botão redondo.
                         TitleRow(
                             meta = m,
@@ -315,13 +315,13 @@ private fun ListPage(vm: AppViewModel) {
 
 @Composable
 private fun HistoryPage(vm: AppViewModel) {
-    val hist = vm.historyList()
+    val hist = remember(vm.user?.history) { vm.historyList() }
     if (hist.isEmpty()) {
         Text("Seu histórico aparece aqui depois que você assistir alguma coisa.", color = Muted, modifier = Modifier.padding(24.dp))
         return
     }
     LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 130.dp)) {
-        items(hist, key = { it.key }) { e ->
+        items(hist, key = { it.key }, contentType = { "history_row" }) { e ->
             val frac = if (e.dur > 0) e.pos.toFloat() / e.dur else 0f
             Row(
                 Modifier.fillMaxWidth().clickable { vm.openDetail(e.toMeta()) }.padding(vertical = 8.dp),

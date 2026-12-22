@@ -80,23 +80,28 @@ fun MinhaNetcineHome(vm: AppViewModel) {
     val pool = remember(vm.homeRows) {
         vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) }
     }
-    val history = vm.historyList()
-    val cont = vm.continueList()
+    // Listas derivadas do histórico só mudam quando o histórico muda de fato.
+    val history = remember(u.history) { vm.historyList() }
+    val cont = remember(u.history) { vm.continueList() }
+    val contUnique = remember(cont) { cont.distinctBy { it.key } }
+    val historyUnique = remember(history) { history.take(12).distinctBy { it.key } }
 
     // Títulos que o usuário curtiu ou amou (avaliação 1 ou 2), com capa de onde der para achar.
-    val known = HashMap<String, Meta>()
-    fun putKnown(m: Meta) {
-        known.putIfAbsent(metaStateKey(m), m)
-        known.putIfAbsent(normalizeStateKey(m.id), m)
+    val liked = remember(pool, u.ratedTitles, u.list, u.ratings, history) {
+        val known = HashMap<String, Meta>()
+        fun putKnown(m: Meta) {
+            known.putIfAbsent(metaStateKey(m), m)
+            known.putIfAbsent(normalizeStateKey(m.id), m)
+        }
+        pool.forEach { putKnown(it) }
+        u.ratedTitles.forEach { putKnown(it.toMeta()) }
+        u.list.forEach { putKnown(it.toMeta()) }
+        history.forEach { putKnown(it.toMeta()) }
+        dedupeMetas(
+            u.ratings.filterValues { it > 0 }.keys
+                .mapNotNull { known[normalizeStateKey(it)] ?: known[it] },
+        )
     }
-    pool.forEach { putKnown(it) }
-    u.ratedTitles.forEach { putKnown(it.toMeta()) }
-    u.list.forEach { putKnown(it.toMeta()) }
-    history.forEach { putKnown(it.toMeta()) }
-    val liked = dedupeMetas(
-        u.ratings.filterValues { it > 0 }.keys
-            .mapNotNull { known[normalizeStateKey(it)] ?: known[it] },
-    )
     val saved = remember(u.list) { dedupeMetas(u.list.map { it.toMeta() }) }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -110,7 +115,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val w = tvWidth(maxWidth, 0.30f, 250.dp)
                 LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    items(cont.distinctBy { it.key }, key = { it.key }, contentType = { "continue" }) { e -> ContinueTile(vm, e, w) }
+                    items(contUnique, key = { it.key }, contentType = { "continue" }) { e -> ContinueTile(vm, e, w) }
                 }
             }
         }
@@ -173,7 +178,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val w = tvWidth(maxWidth, 0.56f, 380.dp)
                 LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(history.take(12).distinctBy { it.key }, key = { it.key }, contentType = { "recent" }) { e -> RecentTile(vm, e, w) }
+                    items(historyUnique, key = { it.key }, contentType = { "recent" }) { e -> RecentTile(vm, e, w) }
                 }
             }
         }
@@ -209,7 +214,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
             color = Muted, fontSize = 17.sp, lineHeight = 26.sp,
             modifier = Modifier.padding(start = 25.dp, end = 25.dp, bottom = 14.dp),
         )
-        val fan = pool.take(3)
+        val fan = remember(pool) { pool.take(3) }
         if (fan.size == 3) {
             Box(Modifier.fillMaxWidth().height(240.dp), contentAlignment = Alignment.BottomCenter) {
                 Box(Modifier.align(Alignment.BottomCenter).size(240.dp).clip(CircleShape).background(Color(0xFF1C1C1F)))

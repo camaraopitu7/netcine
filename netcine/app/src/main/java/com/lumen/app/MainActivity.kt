@@ -33,8 +33,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,8 +41,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
-import com.lumen.app.ui.NetcineMark
 import com.lumen.app.ui.TvHomeScreen
 import com.lumen.app.ui.TvSearchScreen
 import com.lumen.app.ui.TvTopBar
@@ -67,6 +63,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.lumen.app.ui.SplashScreen
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -77,7 +74,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -232,7 +228,13 @@ fun NetcineRoot(vm: AppViewModel) {
             // Na TV, a escolha de perfil é modal: o aviso de atualização só entra depois dela.
             if (!BuildConfig.TV || !picker) UpdateHost()
 
-            if (picker) ProfilePicker(vm, start = !splash || handoff) { picker = false }
+            AnimatedVisibility(
+                visible = picker,
+                enter = fadeIn(tween(240)),
+                exit = fadeOut(tween(320)),
+            ) {
+                ProfilePicker(vm, start = !splash || handoff) { picker = false }
+            }
 
             AnimatedVisibility(visible = splash, exit = fadeOut(tween(360))) {
                 SplashScreen(onHandoff = { handoff = true }) { splash = false }
@@ -309,6 +311,8 @@ private fun MainContent(vm: AppViewModel) {
             ),
             label = "depth",
         )
+        // Guarda rolagem, filtros e estado de cada aba: trocar de aba não recria tudo do zero.
+        val tabState = rememberSaveableStateHolder()
         // Na TV, o que está por trás de uma tela aberta não pode receber o foco das setas.
         val behind = detail != null || vm.downloadsOpen || playing != null || vm.showProfileSheet
         Box(
@@ -333,12 +337,14 @@ private fun MainContent(vm: AppViewModel) {
                 },
                 label = "tabs",
             ) { tab ->
-                if (BuildConfig.TV) {
-                    // A tela que está saindo no fade não aceita mais o controle remoto: o foco
-                    // só existe na aba ativa, então as setas nunca "escapam" para a antiga.
-                    Box(Modifier.fillMaxSize().tvFocusGate(tab != vm.tab)) { TabScreen(vm, tab) }
-                } else {
-                    TabScreen(vm, tab)
+                tabState.SaveableStateProvider(tab) {
+                    if (BuildConfig.TV) {
+                        // A tela que está saindo no fade não aceita mais o controle remoto: o foco
+                        // só existe na aba ativa, então as setas nunca "escapam" para a antiga.
+                        Box(Modifier.fillMaxSize().tvFocusGate(tab != vm.tab)) { TabScreen(vm, tab) }
+                    } else {
+                        TabScreen(vm, tab)
+                    }
                 }
             }
         }
@@ -396,13 +402,14 @@ private fun MainContent(vm: AppViewModel) {
 
         // Detalhes entram deslizando pela direita e voltam pelo mesmo caminho.
         var shownDetail by remember { mutableStateOf<DetailState?>(null) }
+        val activeDetail = detail ?: shownDetail
         LaunchedEffect(detail) { if (detail != null) shownDetail = detail }
         AnimatedVisibility(
             visible = detail != null,
             enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it },
             exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
         ) {
-            shownDetail?.let { d ->
+            activeDetail?.let { d ->
                 Box(
                     Modifier.fillMaxSize().then(
                         if (BuildConfig.TV) Modifier.tvFocusGate(playing != null || vm.showProfileSheet) else Modifier,
@@ -414,19 +421,20 @@ private fun MainContent(vm: AppViewModel) {
         }
 
         var shownPlaying by remember { mutableStateOf<PlayRequest?>(null) }
+        val activePlaying = playing ?: shownPlaying
         LaunchedEffect(playing) { if (playing != null) shownPlaying = playing }
         AnimatedVisibility(
             visible = playing != null,
             enter = fadeIn(tween(Motion.EnterMs, easing = Motion.Decel)),
             exit = fadeOut(tween(Motion.ExitMs)),
         ) {
-            shownPlaying?.let { req ->
+            activePlaying?.let { req ->
                 // Sem key(req): trocar de fonte recria o ExoPlayer por dentro (remember(req)),
                 // mas mantém o overlay montado e evita a tela ficar virando ao tentar outra fonte.
                 PlayerOverlay(
                     req = req,
                     onClose = { vm.stopPlaying() },
-                    onProgress = { key, pos, dur -> vm.saveProgress(key, pos, dur) },
+                    onProgress = { key, pos, dur, force -> vm.saveProgress(key, pos, dur, force) },
                     onNext = if (req.hasNext) ({ vm.playNext() }) else null,
                     onPrefetchNext = { vm.prefetchNext() },
                     onAdChoice = { on -> vm.setAdForCurrentTitle(on) },
@@ -522,8 +530,13 @@ private fun NetcineNavBar(vm: AppViewModel, modifier: Modifier) {
 @Composable
 private fun RowScope.NavItem(vm: AppViewModel, index: Int, label: String, icon: String) {
     val selected = vm.tab == index
-    val sel by animateFloatAsState(if (selected) 1f else 0f, tween(260, easing = Motion.Decel), label = "nav")
-    val tint = lerp(Color.White.copy(alpha = 0.55f), Color.White, sel)
+    val sel = animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(260, easing = Motion.Decel),
+        label = "nav",
+    )
+    // A cor/alpha animados são lidos só dentro de graphicsLayer: o item não
+    // recompõe a cada quadro do toque na aba. O negrito troca uma vez só.
     Column(
         Modifier
             .weight(1f)
@@ -531,98 +544,39 @@ private fun RowScope.NavItem(vm: AppViewModel, index: Int, label: String, icon: 
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.graphicsLayer { scaleX = 1f + 0.10f * sel; scaleY = 1f + 0.10f * sel }) {
+        Box(
+            Modifier.graphicsLayer {
+                val s = sel.value
+                scaleX = 1f + 0.10f * s
+                scaleY = 1f + 0.10f * s
+                if (index != 3) alpha = 0.55f + 0.45f * s
+            },
+        ) {
             if (index == 3) {
                 ProfileAvatar(vm.user?.name ?: "?", 26.dp)
             } else {
-                LIcon(icon, tint, 25.dp, stroke = 1.8f)
+                LIcon(icon, Color.White, 25.dp, stroke = 1.8f)
             }
         }
         Text(
             label,
-            color = tint,
+            color = Color.White,
             fontSize = 10.5.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier.padding(top = 3.dp),
+            modifier = Modifier
+                .padding(top = 3.dp)
+                .graphicsLayer { alpha = 0.55f + 0.45f * sel.value },
         )
         // Traço vermelho da aba ativa, embaixo do nome; ocupa sempre o mesmo espaço
         // para a barra não pular ao trocar de aba.
         Box(
             Modifier.padding(top = 3.dp).width(22.dp).height(3.dp).clip(RoundedCornerShape(50))
-                .graphicsLayer { alpha = sel; scaleX = 0.55f + 0.45f * sel }
+                .graphicsLayer {
+                    val s = sel.value
+                    alpha = s
+                    scaleX = 0.55f + 0.45f * s
+                }
                 .background(Gold),
-        )
-    }
-}
-
-/** Faixa lateral da edição de TV: marca no topo, abas grandes embaixo, feitas
- *  para serem alcançadas com as setas do controle remoto. O item em foco
- *  ganha moldura vermelha para a seleção ser visível de longe. */
-@Composable
-private fun TvSideRail(vm: AppViewModel) {
-    Column(
-        Modifier
-            .width(92.dp)
-            .fillMaxHeight()
-            .background(Color(0xFF0D0D10))
-            .border(1.dp, Color.White.copy(alpha = 0.06f))
-            .padding(top = 26.dp, bottom = 18.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        NetcineMark(height = 34.dp)
-        Spacer(Modifier.height(34.dp))
-        TvRailItem(vm, 0, "Início", "home")
-        TvRailItem(vm, 1, "Clipes", "clips")
-        TvRailItem(vm, 2, "Buscar", "search")
-        TvRailItem(vm, 3, "Minha\nNetcine", "profile")
-    }
-}
-
-@Composable
-private fun TvRailItem(vm: AppViewModel, index: Int, label: String, icon: String) {
-    val selected = vm.tab == index
-    var focused by remember { mutableStateOf(false) }
-    val tint = if (selected) Color.White else Color.White.copy(alpha = 0.62f)
-    val shape = RoundedCornerShape(16.dp)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 5.dp)
-            .onFocusChanged { focused = it.isFocused }
-            .graphicsLayer {
-                val s = if (focused) 1.10f else 1f
-                scaleX = s; scaleY = s
-            }
-            .clip(shape)
-            .background(
-                when {
-                    selected -> Color.White.copy(alpha = 0.14f)
-                    focused -> Color.White.copy(alpha = 0.08f)
-                    else -> Color.Transparent
-                },
-            )
-            .border(if (focused) 2.dp else 0.dp, if (focused) Gold else Color.Transparent, shape)
-            .clickable { vm.selectTab(index) }
-            .padding(vertical = 11.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        if (index == 3) {
-            ProfileAvatar(vm.user?.name ?: "?", 27.dp)
-        } else {
-            LIcon(icon, tint, 26.dp, stroke = 1.8f)
-        }
-        Text(
-            label,
-            color = tint,
-            fontSize = 11.5.sp,
-            lineHeight = 14.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            modifier = Modifier.padding(top = 5.dp),
-        )
-        Box(
-            Modifier.padding(top = 5.dp).width(22.dp).height(3.dp).clip(RoundedCornerShape(50))
-                .background(if (selected) Gold else Color.Transparent),
         )
     }
 }

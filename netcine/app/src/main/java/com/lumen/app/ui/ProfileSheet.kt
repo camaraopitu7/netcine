@@ -79,6 +79,9 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     var shownEdit by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(editName) { if (editName != null) shownEdit = editName }
     var createNew by remember { mutableStateOf(false) }
+    // Mantém a tela de criar perfil montada durante a animação de saída.
+    var shownCreate by remember { mutableStateOf(false) }
+    LaunchedEffect(createNew) { if (createNew) shownCreate = true }
     val firstFocus = remember { FocusRequester() }
     if (BuildConfig.TV) {
         // Abre com o botão de fechar em foco e volta para ele ao fechar diálogos ou
@@ -158,10 +161,10 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
         // Criar perfil novo (tela cheia, igual editar perfil)
         AnimatedVisibility(
             visible = createNew,
-            enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it / 5 } + fadeIn(tween(260)),
-            exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it / 5 } + fadeOut(tween(220)),
+            enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it } + fadeIn(tween(260)),
+            exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it } + fadeOut(tween(220)),
         ) {
-            if (createNew) {
+            if (shownCreate) {
                 EditProfileScreen(vm, profileName = "", onBack = { createNew = false }, create = true, onCreated = { })
             }
         }
@@ -169,8 +172,8 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
         // Tela "Editar perfil" por cima da folha (lápis do perfil atual ou de qualquer perfil em "Gerenciar perfis")
         AnimatedVisibility(
             visible = editName != null,
-            enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it / 5 } + fadeIn(tween(260)),
-            exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it / 5 } + fadeOut(tween(220)),
+            enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it } + fadeIn(tween(260)),
+            exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it } + fadeOut(tween(220)),
         ) {
             shownEdit?.let { n -> EditProfileScreen(vm, n) { editName = null; manage = false } }
         }
