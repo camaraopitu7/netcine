@@ -917,16 +917,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Português com certeza: dublado ou com marca explícita no título/descrição.
-     * O campo language sozinho não basta (o Dailymotion marca trailer original
-     * de canal gringo como "pt"), então ele não entra aqui.
+     * Português com certeza: dublado ou com marca explícita no título. O campo
+     * language sozinho não basta (o Dailymotion marca trailer original de canal
+     * gringo como "pt"), e a descrição costuma citar "Brasil" em texto de
+     * divulgação, então só o título vale aqui.
      */
     private fun isConfidentPortuguese(c: TrailerClip): Boolean {
         if (isDubbed(c)) return true
         val t = SearchRank.norm(clipRaw(c))
-        val d = clipDesc(c)
         val marks = listOf("portugues", "brasil", "nacional", "pt br", "ptbr", "dublado", "dublada", "dublagem")
-        return marks.any { t.contains(it) || d.contains(it) }
+        return marks.any { t.contains(it) }
     }
 
     private fun isPortugueseSubbed(c: TrailerClip): Boolean {
