@@ -831,11 +831,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val lang = c.language?.lowercase().orEmpty()
         var s = 0
         if (isDubbed(c)) {
-            s += 180
+            // Dublado é o que o usuário procura: fica bem acima de qualquer
+            // legendado/oficial, mesmo de canal verificado com muitas views.
+            // Reupload de canal desconhecido ainda ganha, mas menos: pode vir com
+            // marca d'água ou cortado.
+            val owner = SearchRank.norm(c.owner.orEmpty())
+            val known = c.verified || (owner.isNotEmpty() && clipGoodChannels.any { owner.contains(it) })
+            s += if (known) 320 else 180
         } else {
-            if (isPortugueseClip(c)) s += 48
-            if (t.contains("legendado") || t.contains("legendada") || t.contains("sub ")) s += 22
-            if (t.contains("original")) s -= 12
+            // Legendado/original em inglês perde para o áudio em português; antes
+            // o legendado ainda ganhava pontos e vencia o dublado em alguns casos.
+            if (isPortugueseSubbed(c) || t.contains("original")) s -= 60
+            else if (isPortugueseClip(c)) s += 48
         }
         if (lang == "pt" || lang == "por" || lang == "pt-br") s += 12
         if (isSpanishClip(c)) s -= 160
@@ -897,16 +904,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (isSpanishClip(c)) return false
         val lang = c.language.orEmpty().lowercase()
         val t = SearchRank.norm(clipRaw(c))
-        if (t.contains("legendado") || t.contains("legendada") || t.contains("original") || t.contains("subtitled")) return true
-        if (lang == "pt" || lang == "por" || lang == "pt-br") {
-            return !t.contains("nacional") && !t.contains("portugues") && !t.contains("brasil")
-        }
-        return lang !in setOf("pt", "por", "pt-br")
+        // Marca explícita de legendado/original vence o campo language, que o
+        // Dailymotion preenche errado com frequência (dublado como "en",
+        // original como "pt").
+        if (isPortugueseSubbed(c) || t.contains("original") || t.contains("subtitled")) return true
+        // Sem marca de legendado/original, um vídeo declarado em português é
+        // áudio em português. Antes ele era tratado como inglês só por não ter a
+        // palavra "português/brasil" no título, e trailers dublados/em pt-BR
+        // perdiam para os "legendados" da AdoroCinema/Filmow.
+        if (lang == "pt" || lang == "por" || lang == "pt-br") return false
+        return true
+    }
+
+    /**
+     * Português com certeza: dublado ou com marca explícita no título/descrição.
+     * O campo language sozinho não basta (o Dailymotion marca trailer original
+     * de canal gringo como "pt"), então ele não entra aqui.
+     */
+    private fun isConfidentPortuguese(c: TrailerClip): Boolean {
+        if (isDubbed(c)) return true
+        val t = SearchRank.norm(clipRaw(c))
+        val d = clipDesc(c)
+        val marks = listOf("portugues", "brasil", "nacional", "pt br", "ptbr", "dublado", "dublada", "dublagem")
+        return marks.any { t.contains(it) || d.contains(it) }
     }
 
     private fun isPortugueseSubbed(c: TrailerClip): Boolean {
         val t = SearchRank.norm(clipRaw(c))
-        return t.contains("legendado") || t.contains("legendada") || t.contains("subtitulado") || t.contains("vose")
+        if (t.contains("legendado") || t.contains("legendada") || t.contains("subtitulado") || t.contains("vose")) return true
+        val d = clipDesc(c)
+        return d.contains("legendado") || d.contains("legendada") || d.contains("subtitulado") || d.contains("vose")
     }
 
     /**
@@ -1015,7 +1042,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val known = Titles.titleSearchNames(m.name)
         if (known.size > 1) return@coroutineScope known
         val looked = runCatching {
-            withTimeoutOrNull(2_400) { TrailerSources.titles(m.name, Artwork.imdbId(m.id), year) }
+            withTimeoutOrNull(2_000) { TrailerSources.titles(m.name, Artwork.imdbId(m.id), year) }
         }.getOrNull().orEmpty()
         val out = LinkedHashSet<String>()
         out += m.name.trim()
@@ -1061,7 +1088,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val sem = Semaphore(6)
         suspend fun search(q: String, limit: Int = 8): List<TrailerClip> =
             sem.withPermit {
-                runCatching { withTimeoutOrNull(3_500) { TrailerSources.searchDailymotion(q, limit) } }
+                runCatching { withTimeoutOrNull(3_000) { TrailerSources.searchDailymotion(q, limit) } }
                     .getOrNull().orEmpty()
             }
         // Dispara já as buscas pelo nome informado enquanto os nomes localizados
@@ -1073,6 +1100,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "${m.name} trailer final dublado",
             "${m.name} trailer oficial dublado",
             "${m.name} dublado",
+            "${m.name} trailer dublado oficial",
+            "${m.name} trailer dublado hd",
         )
         val baseJob = async {
             coroutineScope { baseQueries.map { q -> async { search(q, 8) } }.awaitAll().flatten() }
@@ -1081,11 +1110,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val aliasJob = async { aliasesFor(m, year) }
         val baseRaw = baseJob.await()
         // Se as buscas pelo próprio nome já trouxeram um trailer dublado relevante,
-        // começa já: não espera a localização do título (até 2,4 s de rede) nem as
+        // começa já: não espera a localização do título (até 2 s de rede) nem as
         // buscas extras por aliases.
         val baseRanked = rankedRelevant(baseRaw, known.ifEmpty { listOf(m.name) }, year, isSeries, ::ok)
         if (baseRanked.any { isDubbed(it) }) {
             return@coroutineScope labelClips(bestLanguageClips(baseRanked).take(3))
+        }
+        // Se a busca pelo próprio nome já achou trailer em português (não
+        // legendado), começa com ele na hora: não espera a localização do título
+        // nem as buscas extras, que eram o motivo da demora para iniciar.
+        val basePt = bestLanguageClips(baseRanked)
+        if (basePt.any { isConfidentPortuguese(it) }) {
+            return@coroutineScope labelClips(basePt.take(3))
         }
         val aliases = aliasJob.await()
         val aliasNames = aliases.drop(1)
@@ -1117,7 +1153,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         val chosen = bestLanguageClips(list)
         if (chosen.isNotEmpty()) return@coroutineScope labelClips(chosen.take(3))
-        val ia = runCatching { withTimeoutOrNull(4_000) { TrailerSources.searchArchive(m.name, 3) } }
+        val ia = runCatching { withTimeoutOrNull(3_000) { TrailerSources.searchArchive(m.name, 3) } }
             .getOrNull().orEmpty()
         val iaRanked = rankedRelevant(ia, aliases, year, isSeries, ::ok)
         labelClips(bestLanguageClips(iaRanked).take(2))
@@ -1198,7 +1234,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             queries.take(20).map { (q, season) ->
                 async {
                     val clips = sem.withPermit {
-                        runCatching { withTimeoutOrNull(4_500) { TrailerSources.searchDailymotion(q, 8) } }
+                        runCatching { withTimeoutOrNull(3_500) { TrailerSources.searchDailymotion(q, 8) } }
                             .getOrNull().orEmpty()
                     }
                     season to clips
@@ -1272,7 +1308,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         if (final.isEmpty()) {
-            val ia = runCatching { withTimeoutOrNull(4_500) { TrailerSources.searchArchive(m.name, 3) } }
+            val ia = runCatching { withTimeoutOrNull(3_500) { TrailerSources.searchArchive(m.name, 3) } }
                 .getOrNull().orEmpty()
             val iaRanked = bestLanguageClips(rankedRelevant(ia, aliases, year, isSeries, ::ok))
             iaRanked.take(3).forEachIndexed { i, c ->

@@ -3,6 +3,9 @@
 package com.lumen.app.ui
 
 import android.view.LayoutInflater
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -12,8 +15,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -129,7 +135,20 @@ fun TrailerPlayer(
     }
 
     val s = stream
-    if (s == null || failed) return
+    if (s == null) {
+        // Enquanto o endereço do vídeo é resolvido, mostra um indicador discreto
+        // sobre a capa. Antes a tela ficava parada sem nenhum sinal de progresso.
+        if (!failed) {
+            Box(modifier, contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(
+                    color = Color.White.copy(alpha = 0.85f),
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+        }
+        return
+    }
 
     // Enquanto o trailer/clipe está tocando, a tela não pode apagar (só nas
     // telas paradas o sistema pode desligar). O player principal usa o mesmo
@@ -208,7 +227,7 @@ fun TrailerPlayer(
             delay(1_000)
             if (active && exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING) {
                 stalled += 1_000L
-                if (stalled >= 15_000L) {
+                if (stalled >= 7_000L) {
                     TrailerSources.forget(clip.id)
                     if (!failed) {
                         failed = true

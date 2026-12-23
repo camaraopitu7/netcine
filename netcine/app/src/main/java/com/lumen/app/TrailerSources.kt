@@ -305,9 +305,9 @@ object TrailerSources {
     // abrir os detalhes sem esperar a busca (o stream ainda é resolvido na hora).
     private const val LIST_TTL = 7 * 24 * 3600_000L
 
-    // v3: escolhas antigas (trailers sem dublagem ou clipes de fã) são descartadas
+    // v4: escolhas antigas (trailers sem dublagem ou clipes de fã) são descartadas
     // sozinhas depois da atualização, sem precisar limpar dados do aparelho.
-    private const val LIST_PREFIX = "l3:"
+    private const val LIST_PREFIX = "l4:"
     private fun listKey(key: String) = "list:$LIST_PREFIX$key"
     private fun listAtKey(key: String) = "listAt:$LIST_PREFIX$key"
 
@@ -603,18 +603,20 @@ object TrailerSources {
             }
             var result: TrailerStream? = null
             try {
-                val found = withContext(Dispatchers.IO) {
-                    when {
-                        clip.id.startsWith("dm:") -> resolveDailymotion(clip.id.removePrefix("dm:"))
-                        clip.id.startsWith("ia:") -> clip.directUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                            TrailerStream(
-                                url = url,
-                                hls = false,
-                                headers = mapOf("User-Agent" to Http.PLAYER_UA),
-                                expiresAt = Long.MAX_VALUE,
-                            )
+                val found = withTimeoutOrNull(7_000) {
+                    withContext(Dispatchers.IO) {
+                        when {
+                            clip.id.startsWith("dm:") -> resolveDailymotion(clip.id.removePrefix("dm:"))
+                            clip.id.startsWith("ia:") -> clip.directUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                                TrailerStream(
+                                    url = url,
+                                    hls = false,
+                                    headers = mapOf("User-Agent" to Http.PLAYER_UA),
+                                    expiresAt = Long.MAX_VALUE,
+                                )
+                            }
+                            else -> null
                         }
-                        else -> null
                     }
                 }
                 result = found

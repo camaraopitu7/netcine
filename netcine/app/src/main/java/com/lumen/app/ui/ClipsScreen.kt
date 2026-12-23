@@ -208,6 +208,15 @@ fun ClipsScreen(vm: AppViewModel) {
                 Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (clip == null) 1f else cover }) {
                     MovingCover(m.poster ?: m.background, vm.title(m.name), m.id, Modifier.fillMaxSize())
                 }
+                // Enquanto o trailer é procurado/resolvido, mostra que algo está
+                // acontecendo em vez de deixar a capa parada sem nenhum sinal.
+                if (clip == null && current && vm.trailerPending(m)) {
+                    CircularProgressIndicator(
+                        color = Color.White.copy(alpha = 0.8f),
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.align(Alignment.Center).size(28.dp),
+                    )
+                }
                 if (clip != null && near) {
                     TrailerPlayer(
                         clip = clip, sound = sound, playing = active,
