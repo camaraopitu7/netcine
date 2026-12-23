@@ -29,6 +29,42 @@ object Titles {
         "avengers endgame" to "Vingadores: Ultimato",
         "avengers infinity war" to "Vingadores: Guerra Infinita",
         "the avengers" to "Os Vingadores",
+        "doctor strange" to "Doutor Estranho",
+        "doutor estranho" to "Doutor Estranho",
+        "doctor strange in the multiverse of madness" to "Doutor Estranho no Multiverso da Loucura",
+        "doutor estranho no multiverso da loucura" to "Doutor Estranho no Multiverso da Loucura",
+        "captain america the first avenger" to "Capitão América: O Primeiro Vingador",
+        "captain america the winter soldier" to "Capitão América 2: O Soldado Invernal",
+        "captain america civil war" to "Capitão América: Guerra Civil",
+        "iron man" to "Homem de Ferro",
+        "iron man 2" to "Homem de Ferro 2",
+        "iron man 3" to "Homem de Ferro 3",
+        "thor" to "Thor",
+        "thor ragnarok" to "Thor: Ragnarok",
+        "thor love and thunder" to "Thor: Amor e Trovão",
+        "black panther" to "Pantera Negra",
+        "black panther wakanda forever" to "Pantera Negra: Wakanda Para Sempre",
+        "guardians of the galaxy" to "Guardiões da Galáxia",
+        "guardians of the galaxy vol 2" to "Guardiões da Galáxia Vol. 2",
+        "guardians of the galaxy vol 3" to "Guardiões da Galáxia Vol. 3",
+        "venom" to "Venom",
+        "venom let there be carnage" to "Venom: Tempo de Carnificina",
+        "ant man" to "Homem-Formiga",
+        "ant man and the wasp" to "Homem-Formiga e a Vespa",
+        "ant man and the wasp quantumania" to "Homem-Formiga e a Vespa: Quantumania",
+        "captain marvel" to "Capitã Marvel",
+        "the marvels" to "As Marvels",
+        "eternals" to "Eternos",
+        "shang chi and the legend of the ten rings" to "Shang-Chi e a Lenda dos Dez Anéis",
+        "capitao america o primeiro vingador" to "Capitão América: O Primeiro Vingador",
+        "capitao america o soldado invernal" to "Capitão América 2: O Soldado Invernal",
+        "capitao america guerra civil" to "Capitão América: Guerra Civil",
+        "capitao america admirivel mundo novo" to "Capitão América: Admirável Mundo Novo",
+        "o cavaleiro das trevas" to "O Cavaleiro das Trevas",
+        "a roda do tempo" to "A Roda do Tempo",
+        "o problema dos 3 corpos" to "O Problema dos 3 Corpos",
+        "a queda da casa usher" to "A Queda da Casa Usher",
+        "residencia oficial" to "Residência Oficial",
         "captain america brave new world" to "Capitão América: Admirável Mundo Novo",
         "fantastic four first steps" to "Quarteto Fantástico: Primeiros Passos",
         "the fantastic four first steps" to "Quarteto Fantástico: Primeiros Passos",
@@ -277,6 +313,27 @@ object Titles {
         "duna parte 3" to listOf("Dune: Part Three"),
         "vingadores era de ultron" to listOf("Avengers: Age of Ultron"),
         "vingadores doutor destino" to listOf("Avengers: Doomsday"),
+        "doutor estranho" to listOf("Doctor Strange"),
+        "doutor estranho no multiverso da loucura" to listOf("Doctor Strange in the Multiverse of Madness"),
+        "capitao america o primeiro vingador" to listOf("Captain America: The First Avenger"),
+        "capitao america o soldado invernal" to listOf("Captain America: The Winter Soldier"),
+        "capitao america guerra civil" to listOf("Captain America: Civil War"),
+        "homem de ferro" to listOf("Iron Man"),
+        "homem de ferro 2" to listOf("Iron Man 2"),
+        "homem de ferro 3" to listOf("Iron Man 3"),
+        "thor ragnarok" to listOf("Thor: Ragnarok"),
+        "thor amor e trovao" to listOf("Thor: Love and Thunder"),
+        "pantera negra" to listOf("Black Panther"),
+        "pantera negra wakanda para sempre" to listOf("Black Panther: Wakanda Forever"),
+        "guardioes da galaxia" to listOf("Guardians of the Galaxy"),
+        "venom tempo de carnificina" to listOf("Venom: Let There Be Carnage"),
+        "homem formiga" to listOf("Ant-Man"),
+        "homem formiga e a vespa" to listOf("Ant-Man and the Wasp"),
+        "homem formiga e a vespa quantumania" to listOf("Ant-Man and the Wasp: Quantumania"),
+        "capita marvel" to listOf("Captain Marvel"),
+        "as marvels" to listOf("The Marvels"),
+        "eternos" to listOf("Eternals"),
+        "shang chi e a lenda dos dez aneis" to listOf("Shang-Chi and the Legend of the Ten Rings"),
         "vingadores ultimato" to listOf("Avengers: Endgame"),
         "vingadores guerra infinita" to listOf("Avengers: Infinity War"),
         "capitao america admirável mundo novo" to listOf("Captain America: Brave New World"),
@@ -325,6 +382,23 @@ object Titles {
     )
 
     private fun norm(s: String): String = SearchRank.norm(s)
+
+    /**
+     * Nomes alternativos/originais (inglês) -> nome canônico em pt-BR. Usado ao
+     * localizar títulos: add-ons em inglês e em português passam a cair no mesmo
+     * nome e são reconhecidos como a mesma obra na busca e nas fileiras.
+     */
+    private val ALIAS_PT: Map<String, String> = run {
+        val out = HashMap<String, String>()
+        // O próprio nome em pt-BR já é canônico (valor curado).
+        for ((_, pt) in CURATED) out.putIfAbsent(norm(pt), pt)
+        for ((ptKey, list) in ENGLISH_ALIASES) {
+            val nk = norm(ptKey)
+            val pt = CURATED[ptKey] ?: CURATED.values.firstOrNull { norm(it) == nk } ?: ptKey
+            for (en in list) out.putIfAbsent(norm(en), pt)
+        }
+        out
+    }
 
     /**
      * Índice reverso para a busca de trailers: para cada nome normalizado,
@@ -415,7 +489,7 @@ object Titles {
             if (year != null && year >= 2020) return "Avatar: O Último Mestre do Ar"
             return "Avatar: A Lenda de Aang"
         }
-        return CURATED[k] ?: clean
+        return CURATED[k] ?: ALIAS_PT[k] ?: clean
     }
 
     /** Cópia do título com o nome já em pt-BR (catálogos, busca, detalhes e cache). */

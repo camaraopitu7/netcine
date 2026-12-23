@@ -150,21 +150,18 @@ private fun hasMetaEvidence(m: Meta): Boolean {
 private fun sameTitle(a: MetaFacts, b: MetaFacts): Boolean {
     val ia = a.imdb
     val ib = b.imdb
-    if (ia != null && ib != null && ia != ib) {
-        // Mesmo nome localizado + mesmo tipo, mas um dos lados é só um "esqueleto"
-        // com IMDb divergente e sem ano/capa/sinopse (ex.: catálogo que inventa um
-        // tt para "Vingadores - Era de Ultron" enquanto outro add-on tem o registro
-        // completo de "Vingadores: Era de Ultron"). Junta no registro completo;
-        // obras diferentes com o mesmo nome (remakes, séries homônimas) têm dados
-        // próprios e continuam separadas.
-        if (a.type != b.type || a.baseKey != b.baseKey) return false
-        val aBare = isBareMeta(a.meta)
-        val bBare = isBareMeta(b.meta)
-        if (aBare == bBare) return false
-        val rich = if (aBare) b.meta else a.meta
-        return hasMetaEvidence(rich)
+    if (ia != null && ib != null) {
+        if (ia == ib) return true
+        // IMDb divergente: add-ons às vezes inventam/erram o tt de um título
+        // (principalmente lançamentos), então dois registros com o mesmo nome
+        // localizado, mesmo tipo e anos próximos são a mesma obra. Remakes e
+        // obras homônimas de anos diferentes continuam separados.
+        if (a.type != b.type) return false
+        val sameName = a.baseKey == b.baseKey || namesCompatible(a.variants, b.variants)
+        if (!sameName || !yearsClose(a.year, b.year)) return false
+        // Se os dois têm ano e ele difere, já foi barrado por yearsClose acima.
+        return true
     }
-    if (ia != null && ib != null) return true
     if (a.baseKey == b.baseKey) return yearsClose(a.year, b.year)
     if (!namesCompatible(a.variants, b.variants)) return false
     // Tipos diferentes (filme x série) só são a mesma obra quando compartilham IMDb.

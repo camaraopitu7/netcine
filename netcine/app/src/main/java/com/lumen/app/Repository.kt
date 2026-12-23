@@ -406,7 +406,28 @@ class Repository(private val context: Context) {
         val keptTv = tv.groupBy { it.addon.transportUrl }.flatMap { (_, list) ->
             listOfNotNull(list.firstOrNull { it.catalog.id == "kingcine-tv" } ?: list.firstOrNull())
         }
-        return main + keptTv
+        // Vários catálogos de busca do mesmo add-on (ex.: Iracemaflix com o
+        // catálogo principal + quatro rankings de filmes e quatro de séries)
+        // devolvem os mesmos títulos e só triplicavam resultados e tempo de busca.
+        // Fica um catálogo por add-on e tipo, preferindo o principal aos rankings.
+        fun isRanking(c: CatalogDef): Boolean {
+            val raw = (c.id + " " + c.name).lowercase()
+            return listOf("ranking", "rank", "trending", "em alta", "popular", "featured", "top ").any { raw.contains(it) }
+        }
+        fun preferType(c: CatalogDef): Boolean {
+            val raw = (c.id + " " + c.name).lowercase()
+            val word = if (c.type == "series") listOf("series", "serie", "show", "tv") else listOf("movie", "filme", "film")
+            return word.any { raw.contains(it) }
+        }
+        val keptMain = main.groupBy { it.addon.transportUrl to it.catalog.type }.map { (_, list) ->
+            list.sortedWith(
+                compareBy<CatalogRef>(
+                    { if (isRanking(it.catalog)) 1 else 0 },
+                    { if (preferType(it.catalog)) 0 else 1 },
+                ),
+            ).first()
+        }
+        return keptMain + keptTv
     }
 
     private suspend fun searchCatalog(ref: CatalogRef, text: String): List<Meta> =

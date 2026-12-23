@@ -104,6 +104,12 @@ internal fun remainingLabel(posMs: Long, durMs: Long): String {
 
 /** Cinza neutro dos textos de apoio, como na referência (#B3B3B3). */
 private val RefGray = Color(0xFFB3B3B3)
+/** Cinza mais escuro de "3 temporadas" e do trilho da barra (#999999). */
+private val RefSubtle = Color(0xFF999999)
+/** Branco levemente suavizado dos títulos de seção e abas (#E5E5E5). */
+private val RefNearWhite = Color(0xFFE5E5E5)
+/** Fundo dos botões secundários (#242424). */
+private val RefButton = Color(0xFF242424)
 
 /**
  * Linha do andamento ("T2:E6 ...") igual à referência: barra fina longa à esquerda
@@ -116,22 +122,30 @@ private fun RemainingRow(frac: Float, label: String, modifier: Modifier = Modifi
         ProgressLine(
             frac,
             Modifier.weight(1f),
-            height = if (BuildConfig.TV) 3.dp else 2.5.dp,
-            track = Color(0xFF989898),
+            height = if (BuildConfig.TV) 3.dp else 2.dp,
+            track = RefSubtle,
             color = Gold,
         )
         if (label.isNotBlank()) {
-            Text(
-                label,
-                color = RefGray,
-                fontSize = if (BuildConfig.TV) 14.sp else 15.sp,
-                lineHeight = if (BuildConfig.TV) 18.sp else 19.sp,
-                fontWeight = FontWeight.Normal,
-                textAlign = TextAlign.End,
-                maxLines = 2,
-                softWrap = false,
-                modifier = Modifier.padding(start = if (BuildConfig.TV) 16.dp else 12.dp),
-            )
+            // Cada linha é centralizada em relação à mais larga ("Tempo" em cima
+            // de "restante: 51m"), como na referência.
+            Column(
+                Modifier.padding(start = if (BuildConfig.TV) 16.dp else 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                label.split('\n').forEach { line ->
+                    Text(
+                        line,
+                        color = RefGray,
+                        fontSize = if (BuildConfig.TV) 14.sp else 15.sp,
+                        lineHeight = if (BuildConfig.TV) 18.sp else 19.sp,
+                        fontWeight = FontWeight.Normal,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
     }
 }
@@ -148,7 +162,7 @@ private fun DetailButton(
     val fg = if (primary) Color.Black else Color.White
     Row(
         modifier.bounceClick(onClick = onClick).clip(RoundedCornerShape(3.dp))
-            .background(if (primary) Color.White else Color(0xFF262626))
+            .background(if (primary) Color.White else RefButton)
             .padding(vertical = if (BuildConfig.TV) 14.dp else 13.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -157,6 +171,7 @@ private fun DetailButton(
         Text(
             text, color = fg, fontWeight = FontWeight.Bold,
             fontSize = if (BuildConfig.TV) 17.sp else 16.5.sp,
+            letterSpacing = 0.sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = 9.dp),
         )
@@ -168,11 +183,11 @@ private fun DetailButton(
 private fun DetailTopBar(onBack: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().background(Color.Black).statusBarsPadding()
-            .height(42.dp).padding(horizontal = 8.dp),
+            .height(34.dp).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onBack),
+            Modifier.size(34.dp).clip(CircleShape).clickable(onClick = onBack),
             contentAlignment = Alignment.Center,
         ) { LIcon("arrowBack", Color.White, 24.dp, stroke = 2.1f) }
         Spacer(Modifier.weight(1f))
@@ -395,25 +410,33 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                 }
             item {
                 Column(
-                    Modifier.padding(horizontal = if (BuildConfig.TV) 48.dp else 12.dp),
+                    Modifier.padding(
+                        start = if (BuildConfig.TV) 48.dp else 10.dp,
+                        end = if (BuildConfig.TV) 48.dp else 10.dp,
+                        top = 4.dp,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Marca do Netcine em vermelho acima do título, como o logo da referência.
-                    Text(
-                        "NETCINE",
-                        color = Gold,
-                        fontSize = if (BuildConfig.TV) 24.sp else 20.sp,
-                        lineHeight = if (BuildConfig.TV) 28.sp else 22.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 0.6.sp,
-                    )
-                    Text(
-                        vm.title(m.name),
-                        fontSize = if (BuildConfig.TV) 36.sp else 32.sp,
-                        lineHeight = if (BuildConfig.TV) 40.sp else 35.sp,
-                        fontWeight = FontWeight.Black,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        // Marca do Netcine em vermelho, compacta como o logo da
+                        // referência, encostada no canto inferior do trailer.
+                        Text(
+                            "NETCINE",
+                            color = Gold,
+                            fontSize = if (BuildConfig.TV) 19.sp else 14.sp,
+                            lineHeight = if (BuildConfig.TV) 22.sp else 16.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.2.sp,
+                        )
+                        Text(
+                            vm.title(m.name),
+                            color = Color.White,
+                            fontSize = if (BuildConfig.TV) 34.sp else 28.sp,
+                            lineHeight = if (BuildConfig.TV) 38.sp else 31.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.3).sp,
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         seasonYear?.let { Text(it, color = RefGray, fontSize = 15.sp) }
                         m.ageRating?.let {
@@ -427,9 +450,9 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                             // Conta temporadas de verdade: se o add-on mandou só algumas, usa a maior.
                             val numbered = seasons.filter { it > 0 }
                             val seasonCount = numbered.maxOrNull()?.coerceAtLeast(numbered.size) ?: seasons.size
-                            Text(if (seasonCount == 1) "1 temporada" else "$seasonCount temporadas", color = RefGray, fontSize = 15.sp)
+                            Text(if (seasonCount == 1) "1 temporada" else "$seasonCount temporadas", color = RefSubtle, fontSize = 15.sp)
                         }
-                        if (!isSeries) m.runtime?.let { Text(it, color = RefGray, fontSize = 15.sp) }
+                        if (!isSeries) m.runtime?.let { Text(it, color = RefSubtle, fontSize = 15.sp) }
                     }
                     DetailButton(
                         if (t.resume) "Continuar" else "Assistir", "play", true,
@@ -461,7 +484,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                         Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             Text(
                                 "T${t.video.season}:E${t.video.episode} \"${vm.title(t.video.title)}\"",
-                                color = Color.White,
+                                color = RefNearWhite,
                                 fontWeight = FontWeight.Bold, fontSize = 17.sp, lineHeight = 22.sp,
                             )
                             RemainingRow(
@@ -492,11 +515,11 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                     val synopsis = vm.pt(shortDesc) ?: if (shortDesc.isNullOrBlank()) Synopsis.fallbackTitle(m) else ""
                     if (synopsis.isNotBlank()) Text(
                         synopsis, color = Color.White,
-                        fontSize = if (BuildConfig.TV) 16.sp else 16.5.sp,
-                        lineHeight = if (BuildConfig.TV) 23.sp else 22.sp,
+                        fontSize = if (BuildConfig.TV) 16.sp else 16.sp,
+                        lineHeight = if (BuildConfig.TV) 22.sp else 20.sp,
                         modifier = Modifier.padding(top = 6.dp),
                     )
-                    // Elenco, criação/direção e gêneros ficam juntos, em linhas seguidas.
+                    // Elenco e criação/direção ficam juntos, em linhas seguidas.
                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         if (m.cast.isNotEmpty()) {
                             // Como no print: até 3 nomes e "... mais" (toque expande/recolhe).
@@ -507,7 +530,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                                     append("Estrelando: ")
                                     append(shownCast.joinToString(", "))
                                     if (expandable) {
-                                        withStyle(SpanStyle(color = Color(0xFFD0D0D0))) {
+                                        withStyle(SpanStyle(color = RefNearWhite)) {
                                             append(if (castExpanded) "... menos" else "... mais")
                                         }
                                     }
@@ -543,10 +566,6 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                                 )
                             }
                         }
-                        if (m.genres.isNotEmpty()) Text(
-                            "Gêneros: " + m.genres.joinToString(", ") { genrePt(it) },
-                            color = RefGray, fontSize = 14.sp, lineHeight = 19.sp,
-                        )
                     }
 
                     Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 14.dp).onGloballyPositioned { rowTop[0] = it.positionInRoot().y }, verticalAlignment = Alignment.Top) {
@@ -766,7 +785,7 @@ private fun RateOverlay(current: Int, rowTop: Float, onPick: (Int) -> Unit, onCl
             },
         ) {
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(48.dp)).background(Color(0xFF262626))
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(48.dp)).background(RefButton)
                     .padding(start = 24.dp, end = 12.dp, top = 14.dp, bottom = 12.dp),
             ) {
                 RateOption(-1, "Não é para mim", current, Modifier.weight(1f), onPick)
@@ -826,7 +845,7 @@ private fun TabLabel(text: String, on: Boolean, onClick: () -> Unit) {
         Modifier.width(IntrinsicSize.Max)
             .onFocusChanged { focused = it.isFocused }
             .clickable(onClick = onClick)
-            .padding(horizontal = if (BuildConfig.TV) 18.dp else 12.dp),
+            .padding(horizontal = if (BuildConfig.TV) 18.dp else 10.dp),
     ) {
         Box(Modifier.fillMaxWidth().height(3.dp).background(if (on || focused) Gold else Color.Transparent))
         Text(
@@ -842,11 +861,11 @@ private fun TabLabel(text: String, on: Boolean, onClick: () -> Unit) {
 @Composable
 private fun SeasonButton(label: String, enabled: Boolean, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = if (BuildConfig.TV) 48.dp else 12.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().padding(horizontal = if (BuildConfig.TV) 48.dp else 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            Modifier.clip(RoundedCornerShape(3.dp)).background(Color(0xFF262626))
+            Modifier.clip(RoundedCornerShape(3.dp)).background(RefButton)
                 .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -978,7 +997,7 @@ private fun EpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
         e.dur > 0 -> e.pos.toFloat() / e.dur
         else -> 0f
     }
-    val side = if (BuildConfig.TV) 48.dp else 12.dp
+    val side = if (BuildConfig.TV) 48.dp else 10.dp
     Column(Modifier.fillMaxWidth().pressRipple { vm.playVideo(m, v) }) {
         Row(
             Modifier.fillMaxWidth().padding(start = side, end = 14.dp, top = 14.dp),
@@ -1027,7 +1046,7 @@ private fun EpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
         val shortOv = Synopsis.short(v.overview)
         val overview = vm.pt(shortOv) ?: if (shortOv.isNullOrBlank()) Synopsis.fallbackEpisode(m, v.season, v.episode) else ""
         if (overview.isNotBlank()) Text(
-            overview, color = Color(0xFFC4C4C4), fontSize = 15.sp, lineHeight = 20.sp,
+            overview, color = RefGray, fontSize = 15.sp, lineHeight = 20.sp,
             modifier = Modifier.padding(start = side, end = if (BuildConfig.TV) 48.dp else 44.dp, top = 8.dp, bottom = 16.dp),
         )
     }

@@ -1033,7 +1033,6 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                                 TvLabeled("Direção", directors.ifBlank { rawDirector })
                             }
                         }
-                        if (m.genres.isNotEmpty()) TvLabeled("Gêneros", m.genres.joinToString(", ") { genrePt(it) })
                     }
                 }
             }
@@ -1071,12 +1070,20 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
 @Composable
 private fun TvRemainingRow(frac: Float, label: String, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        ProgressLine(frac, Modifier.weight(1f))
-        if (label.isNotBlank()) Text(
-            label, color = Color.White.copy(alpha = 0.78f), fontSize = 13.sp, lineHeight = 17.sp,
-            textAlign = TextAlign.End, maxLines = 2, softWrap = false,
-            modifier = Modifier.padding(start = 16.dp),
-        )
+        ProgressLine(frac, Modifier.weight(1f), height = 3.dp, track = Color(0xFF989898), color = Gold)
+        if (label.isNotBlank()) {
+            Column(
+                Modifier.padding(start = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                label.split('\n').forEach { line ->
+                    Text(
+                        line, color = Color(0xFFB3B3B3), fontSize = 14.sp, lineHeight = 18.sp,
+                        textAlign = TextAlign.Center, maxLines = 1, softWrap = false,
+                    )
+                }
+            }
+        }
     }
 }
 

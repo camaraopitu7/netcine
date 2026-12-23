@@ -34,6 +34,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -42,22 +44,48 @@ import androidx.compose.ui.text.style.TextOverflow
 import coil.compose.AsyncImage
 import com.lumen.app.Artwork
 import com.lumen.app.Meta
+import com.lumen.app.R
 
+// Paleta medida na imagem de referência: fundo preto puro, branco puro nos
+// textos principais, vermelho Netflix (#E50914) e cinzas neutros em dois tons
+// (#B3B3B3 para apoio e #999999 para metadados/trilhos), sem o antigo tom azulado.
 val Gold = Color(0xFFE50914) // vermelho de destaque (nome antigo mantido)
 val Ink = Color(0xFF000000)
-val Panel = Color(0xFF111114)
-val Panel2 = Color(0xFF1B1B20)
-val Muted = Color(0xFF9A9AA5)
-val Snow = Color(0xFFF2F2F5)
+val Panel = Color(0xFF141414)
+val Panel2 = Color(0xFF242424)
+val Muted = Color(0xFFB3B3B3)
+val Subtle = Color(0xFF999999)
+val Snow = Color(0xFFFFFFFF)
+
+// Fonte arredondada/geométrica (DM Sans, licença OFL) como aproximação da
+// Netflix Sans da referência, com todos os pesos usados no app.
+val NetcineFont = FontFamily(
+    Font(R.font.dm_sans_regular, FontWeight.Normal),
+    Font(R.font.dm_sans_medium, FontWeight.Medium),
+    Font(R.font.dm_sans_semibold, FontWeight.SemiBold),
+    Font(R.font.dm_sans_bold, FontWeight.Bold),
+    Font(R.font.dm_sans_extrabold, FontWeight.ExtraBold),
+    Font(R.font.dm_sans_black, FontWeight.Black),
+)
+
+private val BaseTypography = Typography()
 
 private val NetcineTypography = Typography(
-    headlineLarge = TextStyle(fontSize = 32.sp, lineHeight = 36.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.5).sp),
-    headlineMedium = TextStyle(fontSize = 26.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
-    titleMedium = TextStyle(fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold),
-    titleSmall = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
-    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 21.sp),
-    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
-    labelLarge = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+    displayLarge = BaseTypography.displayLarge.copy(fontFamily = NetcineFont),
+    displayMedium = BaseTypography.displayMedium.copy(fontFamily = NetcineFont),
+    displaySmall = BaseTypography.displaySmall.copy(fontFamily = NetcineFont),
+    headlineLarge = TextStyle(fontFamily = NetcineFont, fontSize = 32.sp, lineHeight = 36.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.5).sp),
+    headlineMedium = TextStyle(fontFamily = NetcineFont, fontSize = 26.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
+    headlineSmall = BaseTypography.headlineSmall.copy(fontFamily = NetcineFont),
+    titleLarge = BaseTypography.titleLarge.copy(fontFamily = NetcineFont),
+    titleMedium = TextStyle(fontFamily = NetcineFont, fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold),
+    titleSmall = TextStyle(fontFamily = NetcineFont, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
+    bodyLarge = BaseTypography.bodyLarge.copy(fontFamily = NetcineFont),
+    bodyMedium = TextStyle(fontFamily = NetcineFont, fontSize = 14.sp, lineHeight = 21.sp),
+    bodySmall = TextStyle(fontFamily = NetcineFont, fontSize = 12.sp, lineHeight = 17.sp),
+    labelLarge = TextStyle(fontFamily = NetcineFont, fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+    labelMedium = BaseTypography.labelMedium.copy(fontFamily = NetcineFont),
+    labelSmall = BaseTypography.labelSmall.copy(fontFamily = NetcineFont),
 )
 
 /** Efeito de vidro translúcido: brilho no topo, borda de luz e fundo semitransparente. */

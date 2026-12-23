@@ -632,6 +632,11 @@ fun PlayerOverlay(
     // Contadores das animações dos botões de ±10 s (cada toque ou duplo toque anima o botão).
     var fxBack by remember(req) { mutableIntStateOf(0) }
     var fxFwd by remember(req) { mutableIntStateOf(0) }
+    // Animação de ±10 s com os controles escondidos: aparece só o indicador
+    // (como o botão), sem abrir a barra nem os demais controles.
+    var burstSeq by remember(req) { mutableIntStateOf(0) }
+    var burstRight by remember(req) { mutableStateOf(false) }
+    var burstOn by remember(req) { mutableStateOf(false) }
     var tracks by remember(req) { mutableStateOf(Tracks.EMPTY) }
     var brightness by remember(req) { mutableFloatStateOf(0.7f) }
     var started by remember(req) { mutableStateOf(false) }
@@ -676,14 +681,17 @@ fun PlayerOverlay(
             .setBufferDurationsMs(
                 if (req.live) 600 else 8_000,
                 if (req.live) 10_000 else 50_000,
-                if (req.live) 200 else 300,
-                if (req.live) 450 else 800,
+                if (req.live) 200 else 250,
+                if (req.live) 450 else 500,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         ExoPlayer.Builder(context)
             .setRenderersFactory(renderersFor(context))
             .setLoadControl(load)
+            // Pula para o quadro-chave mais próximo ao avançar/voltar: retoma bem
+            // mais rápido que a busca quadro a quadro, inclusive em streams remotos.
+            .setSeekParameters(SeekParameters.CLOSEST_SYNC)
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(mediaFactory(context, req))
                     // Um único retry curto para tropeços de rede; se continuar ruim, troca de fonte.
@@ -835,12 +843,26 @@ fun PlayerOverlay(
 
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
+                val d = exo.duration
+                if (d > 0L) dur = d
                 if (state == Player.STATE_ENDED) {
                     val endDur = exo.duration.takeIf { it > 0L } ?: dur.takeIf { it > 0L } ?: req.durMs
                     if (endDur > 0L) onProgress(req.key, endDur, endDur, true)
                     if (advancing) visible = true
                     else if (onNext != null && autoNext) { advancing = true; onNext() }
                     else onClose()
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPositionInfo: Player.PositionInfo,
+                newPositionInfo: Player.PositionInfo,
+                reason: Int,
+            ) {
+                if (!seeking) {
+                    pos = newPositionInfo.positionMs.coerceAtLeast(0L)
+                    val d = exo.duration
+                    if (d > 0L) dur = d
                 }
             }
 
@@ -1030,17 +1052,22 @@ fun PlayerOverlay(
         }
     }
 
-    // Posição e progresso, duas vezes por segundo, só enquanto está tocando.
+    // Posição e progresso, duas vezes por segundo. Lê sempre que não está
+    // arrastando a barra (inclusive pausado ou em buffering): assim o tempo
+    // exibido nunca congela nem fica defasado depois de um salto no episódio.
     LaunchedEffect(exo) {
         var n = 0
         while (true) {
-            if (exo.playWhenReady && exo.isPlaying && !seeking) {
-                pos = exo.currentPosition
+            if (!seeking) {
+                val p = exo.currentPosition
+                if (p >= 0L) pos = p
                 val d = exo.duration
-                if (d > 0) dur = d
-                n++
-                // Enquanto a TV toca, quem manda no progresso é a transmissão.
-                if (n % 10 == 0 && dur > 0) reportProgress()
+                if (d > 0L) dur = d
+                if (exo.playWhenReady && exo.isPlaying) {
+                    n++
+                    // Enquanto a TV toca, quem manda no progresso é a transmissão.
+                    if (n % 10 == 0 && dur > 0) reportProgress()
+                }
             } else if (dur <= 0L) {
                 val d = exo.duration
                 if (d > 0) dur = d
@@ -1151,18 +1178,22 @@ fun PlayerOverlay(
 
     fun seekBy(delta: Long) {
         if (req.live) return
+        val now = android.os.SystemClock.elapsedRealtime()
         val d = when {
             dur > 0L -> dur
+            exo.duration > 0L -> exo.duration
             req.durMs > 0L -> req.durMs
             else -> Long.MAX_VALUE / 4
         }
-        val now = android.os.SystemClock.elapsedRealtime()
         val base = when {
             seeking -> seekPos.toLong()
             lastSeekTarget >= 0L && now - lastSeekAt < 900L -> lastSeekTarget
-            else -> exo.currentPosition
+            else -> exo.currentPosition.coerceAtLeast(0L)
         }
         val t = (base + delta).coerceIn(0L, d)
+        // Em fluxo remoto (ou episódio que acabou de abrir), o salto pode
+        // esperar a fonte reposicionar: marca o ponto desejado na hora para a
+        // barra e o relógio reagirem, e o player confirma ao retomar.
         exo.seekTo(t)
         pos = t
         lastSeekTarget = t
@@ -1172,15 +1203,21 @@ fun PlayerOverlay(
 
     fun commitScrub() {
         if (!seeking) return
-        val t = seekPos.toLong().coerceAtLeast(0L)
+        val max = exo.duration.takeIf { it > 0L } ?: dur.takeIf { it > 0L } ?: req.durMs
+        val raw = seekPos.toLong().coerceAtLeast(0L)
+        val t = if (max > 0L) raw.coerceAtMost((max - 500L).coerceAtLeast(0L)) else raw
         exo.seekTo(t)
         pos = t
+        lastSeekTarget = -1L
         seeking = false
         remote = false
         // A reprodução ficou pausada enquanto a prévia era mostrada; volta se estava tocando.
         if (resumeAfterScrub) {
             resumeAfterScrub = false
             exo.play()
+        } else if (!exo.playWhenReady) {
+            // Continua pausado se já estava pausado, mas a posição nova já vale.
+            pos = t
         }
         reportProgress(t, force = true)
     }
@@ -1274,11 +1311,25 @@ fun PlayerOverlay(
         if (!locked && panel == null && !req.live) {
             val right = off.x > width / 2
             seekBy(if (right) 10_000L else -10_000L)
-            if (right) fxFwd++ else fxBack++
+            if (visible) {
+                // Controles abertos: anima o próprio botão de ±10 s.
+                if (right) fxFwd++ else fxBack++
+            } else {
+                // Controles escondidos: aparece só a animação de ±10 s e o vídeo
+                // continua tocando; não abre a barra nem os botões.
+                burstRight = right
+                burstSeq++
+                burstOn = true
+            }
             touch++
-            visible = true
         }
     })
+    // O indicador de ±10 s some sozinho depois da animação (ou a cada novo toque).
+    LaunchedEffect(burstSeq) {
+        if (burstSeq == 0) return@LaunchedEffect
+        delay(1_250)
+        burstOn = false
+    }
     val dragBrightness = rememberUpdatedState<(Float) -> Unit>({ v ->
         applyBrightness(v)
         touch++
@@ -1647,6 +1698,19 @@ fun PlayerOverlay(
             }
         }
 
+        // Duplo toque com os controles escondidos: só o indicador de ±10 s.
+        if (burstOn && !visible && !locked && panel == null && error == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                SeekBurst(
+                    icon = if (burstRight) "forward" else "replay",
+                    seq = burstSeq,
+                    modifier = Modifier
+                        .align(if (burstRight) Alignment.CenterEnd else Alignment.CenterStart)
+                        .padding(horizontal = if (BuildConfig.TV) 64.dp else 24.dp),
+                )
+            }
+        }
+
         // painéis
         panel?.let { p ->
             when (p) {
@@ -1830,6 +1894,55 @@ private fun SeekIcon(icon: String, fx: Int, onFocus: () -> Unit = {}, onClick: (
                 }
                 .then(if (focused) Modifier.border(2.dp, Color.White, CircleShape) else Modifier)
                 .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            LIcon(icon, Color.White, 46.dp, stroke = 1.8f, rotate = spin.value)
+            Text(
+                "10", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                modifier = Modifier.graphicsLayer { alpha = digits.value },
+            )
+        }
+        Text(
+            if (forward) "+10" else "-10",
+            fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+            modifier = Modifier.offset(x = if (forward) 46.dp else (-46).dp).graphicsLayer { alpha = label.value },
+        )
+    }
+}
+
+@Composable
+private fun SeekBurst(icon: String, seq: Int, modifier: Modifier = Modifier) {
+    val forward = icon == "forward"
+    val circle = remember { Animatable(0f) }
+    val spin = remember { Animatable(0f) }
+    val digits = remember { Animatable(1f) }
+    val label = remember { Animatable(0f) }
+    LaunchedEffect(seq) {
+        if (seq == 0) return@LaunchedEffect
+        kotlinx.coroutines.coroutineScope {
+            launch { circle.snapTo(0.55f); circle.animateTo(0f, tween(900)) }
+            launch {
+                spin.snapTo(0f)
+                spin.animateTo(if (forward) 360f else -360f, tween(760, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+            }
+            launch {
+                digits.snapTo(1f)
+                digits.animateTo(0f, tween(70))
+                delay(850)
+                digits.animateTo(1f, tween(220))
+            }
+            launch {
+                label.snapTo(0f)
+                label.animateTo(1f, tween(130))
+                delay(650)
+                label.animateTo(0f, tween(260))
+            }
+        }
+    }
+    Box(modifier.size(56.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.size(56.dp).clip(CircleShape)
+                .drawBehind { if (circle.value > 0.001f) drawCircle(Color(0xFFB8B8B8).copy(alpha = circle.value)) },
             contentAlignment = Alignment.Center,
         ) {
             LIcon(icon, Color.White, 46.dp, stroke = 1.8f, rotate = spin.value)

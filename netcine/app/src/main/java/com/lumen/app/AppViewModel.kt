@@ -841,21 +841,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (isSpanishClip(c)) s -= 160
         else if (lang in setOf("es", "fr", "it", "de", "ja", "ko", "ru", "ar")) s -= 90
         if (t.contains("oficial") || t.contains("official")) s += 12
-        // Prioriza trailer oficial de canal verificado/ conhecido, com boa audiência.
+        // Prioriza trailer oficial de canal verificado/conhecido, com boa audiência.
+        // Canal desconhecido (sem selo e fora da lista de estúdios/distribuidoras)
+        // costuma ser reupload ou trailer de fã.
         if (c.verified) s += 90
         val owner = SearchRank.norm(c.owner.orEmpty())
-        if (owner.isNotEmpty() && clipGoodChannels.any { owner.contains(it) }) s += 60
+        val trusted = owner.isNotEmpty() && clipGoodChannels.any { owner.contains(it) }
+        if (trusted) s += 85
+        else if (!c.verified) s -= 20
         if (c.views >= 100_000L) s += 30
         else if (c.views >= 10_000L) s += 18
         else if (c.views >= 1_000L) s += 8
         else if (c.views in 1..99L) s -= 25
-        if (t.contains("trailer oficial") || t.contains("teaser oficial") ||
-            t.contains("official trailer") || t.contains("official teaser")
-        ) s += 22
-        if (t.contains("trailer")) s += 10
-        if (Regex("\\bteaser\\b").containsMatchIn(t)) s -= 20
+        if (Regex("\\bofficial trailer\\b|\\btrailer oficial\\b").containsMatchIn(t)) s += 22
+        // O trailer principal vale mais que teaser, "special look" ou chamada curta;
+        // "Trailer Final" costuma ser o trailer principal completo do lançamento.
+        val isTrailerWord = Regex("\\btrailers?\\b").containsMatchIn(t)
+        if (isTrailerWord) s += 25
+        if (Regex("\\btrailer\\s+(?:final|oficial|official)\\b").containsMatchIn(t)) s += 15
+        if (Regex("\\bteasers?\\b").containsMatchIn(t)) s -= 90
+        if (t.contains("special look") || t.contains("first look") || t.contains("primeiro olhar")) s -= 45
         if (Regex("\\btrailer\\s*(?:#|n[ºo°]?\\.?\\s*)?[2-9]\\b").containsMatchIn(t)) s -= 10
-        if (Regex("\\b(?:trailer|teaser)\\s+(?:final|oficial|oficial dublado|dublado)\\b").containsMatchIn(t)) s += 10
+        if (Regex("\\b(?:trailer|teaser)\\s+(?:oficial dublado|dublado)\\b").containsMatchIn(t)) s += 10
         if (year != null && t.contains(year)) s += 16
         val match = clipMatch(aliases, c, isSeries, year)
         if (match == 100) {
@@ -869,9 +876,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .containsMatchIn(t)
         if (hd) s += 18
         val d = c.durationSeconds
-        if (d in 45..210) s += 24
-        else if (d in 30..240) s += 20
-        else if (d in 241..330) s += 4
+        // Trailer principal costuma ter 1:30 a 2:30; os de ~1 min são chamadas curtas.
+        if (d in 85..210) s += 28
+        else if (d in 45..84) s += 18
+        else if (d in 211..260) s += 20
+        else if (d in 30..44) s += 10
+        else if (d in 261..330) s += 4
         else if (d > 360) s -= 60
         else if (d in 1..29) s += 2
         return s
@@ -1060,6 +1070,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val known = Titles.titleSearchNames(m.name)
         val baseQueries = listOf(
             "${m.name} trailer dublado",
+            "${m.name} trailer final dublado",
             "${m.name} trailer oficial dublado",
             "${m.name} dublado",
         )
@@ -1174,8 +1185,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         add("${m.name} trailer dublado", null)
         aliases.drop(1).take(3).forEach { add("$it trailer dublado", null) }
+        add("${m.name} trailer final dublado", null)
         add("${m.name} trailer oficial dublado", null)
         aliases.drop(1).take(2).forEach { add("$it dublado", null) }
+        aliases.drop(1).take(1).forEach { add("$it trailer final dublado", null) }
         add("${m.name} trailer legendado", null)
         ptName?.let { add("$it trailer legendado", null) }
         add("${m.name} trailer oficial", null)
@@ -3098,7 +3111,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 id = d.key, title = d.epTitle.ifBlank { "Episódio" }, season = d.season,
                 episode = d.episode, released = null, thumbnail = null,
             ) else null
-            val list = runCatching { cachedStreams(d.type, d.key) }.getOrDefault(emptyList())
+            val list = runCatching { firstStreams(d.toMeta(), d.key) }.getOrDefault(emptyList())
             val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
             if (downloads.start(d.key, d.toMeta(), v, ordered, force = force, smart = d.smart)) keepAlive()
             else downloads.fail(d.key, "Sem fonte de download agora. Baixe de novo pelo título.")
@@ -3124,7 +3137,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (downloads.localUri(key) != null) { toast("Já está baixado. Veja em Downloads."); return@run }
             if (downloads.isStarted(key)) { toast("O download já foi iniciado. Acompanhe em Downloads."); return@run }
             toast("Preparando o download…")
-            val list = cachedStreams(m.type, key)
+            val list = runCatching { firstStreams(m, key) }.getOrDefault(emptyList())
             // Com "Economizar espaço" ligado, começa pela versão mais leve da fonte.
             val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
             val ok = downloads.start(key, m, video, ordered, force = force)
@@ -3155,11 +3168,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (pending.isEmpty()) { toast("Esta temporada já foi baixada."); return@launch }
             pending.forEach { dlPending[it.id] = true }
             try {
-            // Busca as fontes de todos os episódios em paralelo: a espera de um
-            // add-on lento não soma episódio por episódio antes de começar.
+            // Busca as fontes de todos os episódios com um teto de consultas
+            // simultâneas; cada um começa no primeiro lote de fontes, sem esperar
+            // add-ons lentos, e sem sobrecarregar os servidores com dezenas de
+            // pedidos ao mesmo tempo (o que fazia alguns recusarem a conexão).
             val ready = coroutineScope {
+                val gate = Semaphore(4)
                 pending.map { v ->
-                    async { v to runCatching { cachedStreams(m.type, v.id) }.getOrDefault(emptyList()) }
+                    async {
+                        v to runCatching { gate.withPermit { firstStreams(m, v.id) } }.getOrDefault(emptyList())
+                    }
                 }.awaitAll()
             }
             var started = 0
@@ -3342,7 +3360,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun smartFetch(m: Meta, v: Video?, smart: Boolean): Boolean {
         val key = v?.id ?: m.id
         if (downloads.isStarted(key) || downloads.stateItem(key)?.status == "waiting") return false
-        val list = runCatching { cachedStreams(m.type, key) }.getOrDefault(emptyList())
+        val list = runCatching { firstStreams(m, key) }.getOrDefault(emptyList())
         if (list.isEmpty()) return false
         val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
         return downloads.start(key, m, v, ordered, smart = smart).also { if (it) keepAlive() }

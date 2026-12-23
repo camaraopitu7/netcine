@@ -109,32 +109,42 @@ private fun buildRows(results: List<Meta>, pool: List<Meta>): List<SearchRow> {
     val top = all.take(topCount)
     val rows = ArrayList<SearchRow>()
     rows += SearchRow("Principais sugestões", top)
-    val shown = top.mapTo(HashSet()) { metaStateKey(it) }
+    // Exclusão por identidade canônica (sameTitle), não só pela chave de estado:
+    // o mesmo filme com ids/grafias diferentes não reaparece nas listas seguintes.
+    val shownMetas = ArrayList<Meta>(top)
+    fun fresh(list: List<Meta>, limit: Int): List<Meta> =
+        list.filter { c -> shownMetas.none { com.lumen.app.sameTitle(c, it) } }.take(limit)
+    fun mark(list: List<Meta>) { shownMetas.addAll(list) }
     val best = top.first()
 
     // Mesmos gêneros do melhor resultado, separados em séries e filmes.
     best.genres.take(3).forEach { g ->
         listOf("series" to "Séries de", "movie" to "Filmes de").forEach { (type, label) ->
-            val list = all.filter { it.type == type && g in it.genres && metaStateKey(it) !in shown }.take(15)
+            val list = fresh(all.filter { it.type == type && g in it.genres }, 15)
             if (list.size >= 4) {
                 rows += SearchRow("$label ${genrePt(g).lowercase()}", list)
-                list.forEach { shown += metaStateKey(it) }
+                mark(list)
             }
         }
     }
-    val like = Recs.similar(best, all.filter { metaStateKey(it) !in shown }, 15, alreadyUnique = true)
+    val like = Recs.similar(
+        best,
+        all.filter { c -> shownMetas.none { com.lumen.app.sameTitle(c, it) } },
+        15,
+        alreadyUnique = true,
+    )
     if (like.size >= 4) {
         rows += SearchRow("Parecidos com ${com.lumen.app.Titles.localizeName(best.name)}", like)
-        like.forEach { shown += metaStateKey(it) }
+        mark(like)
     }
 
-    val rest = all.drop(topCount)
-    val moreSeries = rest.filter { it.type == "series" && metaStateKey(it) !in shown }.take(20)
+    val rest = all.drop(topCount).filter { c -> shownMetas.none { com.lumen.app.sameTitle(c, it) } }
+    val moreSeries = fresh(rest.filter { it.type == "series" }, 20)
     if (moreSeries.size >= 3) {
         rows += SearchRow("Mais séries", moreSeries)
-        moreSeries.forEach { shown += metaStateKey(it) }
+        mark(moreSeries)
     }
-    val moreMovies = rest.filter { it.type == "movie" && metaStateKey(it) !in shown }.take(20)
+    val moreMovies = fresh(rest.filter { it.type == "movie" }, 20)
     if (moreMovies.size >= 3) rows += SearchRow("Mais filmes", moreMovies)
     return rows
 }
