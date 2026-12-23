@@ -121,7 +121,7 @@ object TitleLocalizer {
         val q = StringBuilder("query { ")
         ids.forEachIndexed { i, id ->
             q.append("t").append(i)
-                .append(": title(id=\"").append(id.replace("\"", ""))
+                .append(": title(id:\"").append(id.replace("\"", ""))
                 .append("\") { titleText { text } originalTitleText { text } } ")
         }
         q.append("}")

@@ -87,6 +87,9 @@ fun SplashScreen(onHandoff: () -> Unit = {}, onDone: () -> Unit) {
             delay(380)
             // segura o logo até a primeira capa estar pronta, para não aparecer tela preta
             withTimeoutOrNull(2400) { snapshotFlow { StartupGate.bannerReady }.first { it } }
+            // A escolha de perfil já começa a entrar enquanto o preto some
+            // (cruzamento suave, sem piscar a tela de perfis depois).
+            onHandoff()
             fade.animateTo(0f, tween(420, easing = FastOutSlowInEasing))
             s.await()
         }

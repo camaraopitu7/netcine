@@ -308,19 +308,30 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
     LaunchedEffect(trailerNear, trailerAtTop, m.id, autoPreviewOn) {
         if (!trailerNear) {
             trailerVisible = false
-            // Com a prévia automática desligada, sair e voltar não retoma sozinho:
-            // continua pausado na capa até a pessoa tocar no play.
-            if (!autoPreviewOn && trailerStarted) trailerPaused = true
-        } else if (trailerAtTop) trailerVisible = true
+            // Com a prévia automática desligada, sair do foco volta para a capa:
+            // a pessoa toca no play para continuar, em vez de ver o quadro parado.
+            if (!autoPreviewOn && trailerStarted) {
+                trailerPaused = true
+                trailerStarted = false
+            }
+        } else if (trailerAtTop) {
+            trailerVisible = true
+            // Com a prévia automática ligada, voltar ao topo retoma o trailer
+            // sozinho — inclusive depois de uma pausa manual que mostrou a capa.
+            if (autoPreviewOn && trailerOn && !trailerStarted) {
+                trailerStarted = true
+                trailerPaused = false
+            }
+        }
     }
     val trailerPlaying = trailerOn && trailerVisible
     // Marca "trailer visto" só quando o player foi iniciado pela pessoa e está tocando.
     LaunchedEffect(trailerOn, trailerStarted, trailerPaused, trailerPlaying, m.id) {
         if (trailerOn && trailerStarted && !trailerPaused && trailerPlaying) vm.trailerSeen(m)
     }
-    // Os controles do trailer somem sozinhos depois de alguns segundos, tocando ou
-    // pausado na mão em foco (aí fica só o frame parado do trailer). Na capa, quem
-    // fica na tela é o botão com anel, fora deste bloco.
+    // Os controles do trailer somem sozinhos depois de alguns segundos enquanto toca.
+    // Na capa (fora de foco, prévia desligada ou pausa manual), quem fica na tela é
+    // o botão com anel, fora deste bloco.
     LaunchedEffect(trailerControls, trailerPaused, trailerPlaying, trailerTouch, trailerVisible, trailerStarted) {
         if (trailerStarted && trailerControls && trailerPlaying) {
             delay(4000)
@@ -382,9 +393,8 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                                         onFailed = { vm.trailerFailed(m, activeClip) },
                                     )
                                     if (!trailerVisible) {
-                                        // Só fora de foco (ao rolar) o fundo volta a ser a arte padrão
-                                        // do título. Pausado na mão em foco, o próprio frame do trailer
-                                        // fica parado no segundo em que pausou.
+                                        // Fora de foco (ao rolar), o fundo volta a ser a arte padrão
+                                        // do título; pausado na mão o player já saiu e a capa fica no lugar.
                                         Cover(
                                             m.background ?: m.poster, vm.title(m), Modifier.fillMaxSize(),
                                             fallbackUrl = if (Artwork.isChannel(m)) Artwork.background(m.background) else Artwork.poster(m.poster),
@@ -416,13 +426,17 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                                             trailerStarted = true
                                             trailerPaused = false
                                             trailerVisible = true
+                                            touchTrailer()
                                         } else if (actuallyPlaying) {
+                                            // Pausa manual: sai do trailer e mostra a capa padrão do título.
                                             trailerPaused = true
+                                            trailerStarted = false
+                                            trailerControls = false
                                         } else {
                                             trailerPaused = false
                                             trailerVisible = true
+                                            touchTrailer()
                                         }
-                                        touchTrailer()
                                     },
                                     onToggleSound = {
                                         TrailerSound.toggle()

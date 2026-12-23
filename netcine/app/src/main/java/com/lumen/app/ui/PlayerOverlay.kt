@@ -11,6 +11,10 @@ import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -648,6 +652,8 @@ fun PlayerOverlay(
     // Editor de recorte e tela de compartilhar momento (por cima do player).
     var clipOpen by remember(req) { mutableStateOf(false) }
     var shareMoment by remember(req) { mutableStateOf<ShareMoment?>(null) }
+    var shownShare by remember(req) { mutableStateOf<ShareMoment?>(null) }
+    LaunchedEffect(shareMoment) { if (shareMoment != null) shownShare = shareMoment }
     var clipDuration by remember(req) { mutableLongStateOf(0L) }
     var clipInitialPos by remember(req) { mutableLongStateOf(0L) }
     var resumeAfterClip by remember(req) { mutableStateOf(false) }
@@ -1918,26 +1924,42 @@ fun PlayerOverlay(
         }
 
         // Editor de recorte por cima do player reduzido (e da tela de bloqueio, se houver).
-        if (clipOpen && shareMoment == null) {
+        // Entra/sai deslizando de baixo com fade, acompanhando a abertura a partir do player.
+        AnimatedVisibility(
+            visible = clipOpen && shareMoment == null,
+            enter = slideInVertically(tween(Motion.EnterMs, easing = Motion.Push)) { it / 5 } +
+                fadeIn(tween(Motion.FadeInMs, easing = Motion.Decel)),
+            exit = slideOutVertically(tween(Motion.ExitMs, easing = Motion.Pop)) { it / 6 } +
+                fadeOut(tween(180)),
+        ) {
             ClipEditor(
                 req = req,
                 exo = exo,
                 durationMs = clipDuration,
                 initialPosMs = clipInitialPos,
+                visible = clipOpen && shareMoment == null,
                 onBack = { closeClipEditor() },
                 onSaved = { s, e, uri -> finishClipSave(s, e, uri) },
             )
         }
 
         // Tela de compartilhar momento, por cima de tudo.
-        shareMoment?.let { sm ->
-            ClipShare(
-                req = req,
-                startMs = sm.startMs,
-                endMs = sm.endMs,
-                clipUri = sm.clipUri,
-                onDismiss = { dismissShare() },
-            )
+        AnimatedVisibility(
+            visible = shareMoment != null,
+            enter = slideInVertically(tween(Motion.EnterMs, easing = Motion.Push)) { it / 7 } +
+                fadeIn(tween(Motion.FadeInMs, easing = Motion.Decel)),
+            exit = slideOutVertically(tween(Motion.ExitMs, easing = Motion.Pop)) { it / 9 } +
+                fadeOut(tween(180)),
+        ) {
+            shownShare?.let { sm ->
+                ClipShare(
+                    req = req,
+                    startMs = sm.startMs,
+                    endMs = sm.endMs,
+                    clipUri = sm.clipUri,
+                    onDismiss = { dismissShare() },
+                )
+            }
         }
     }
 }

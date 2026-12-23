@@ -97,6 +97,7 @@ fun ClipEditor(
     exo: ExoPlayer,
     durationMs: Long,
     initialPosMs: Long,
+    visible: Boolean = true,
     onBack: () -> Unit,
     onSaved: (startMs: Long, endMs: Long, clipUri: Uri?) -> Unit,
 ) {
@@ -170,7 +171,9 @@ fun ClipEditor(
     }
 
     // Enquanto o editor está aberto o vídeo toca em loop dentro do trecho escolhido.
-    LaunchedEffect(exo) {
+    // Na animação de saída (visible=false) o loop para e devolve o player ao vídeo.
+    LaunchedEffect(exo, visible) {
+        if (!visible) return@LaunchedEffect
         while (isActive) {
             val p = exo.currentPosition
             val ended = exo.playbackState == Player.STATE_ENDED

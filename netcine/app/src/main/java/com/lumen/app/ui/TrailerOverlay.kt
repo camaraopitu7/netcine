@@ -159,10 +159,9 @@ fun TrailerOverlay(
             }
         }
 
-        // Capa à mostra (fora de foco ao rolar ou com a prévia automática desligada
-        // antes de iniciar): o botão central com anel fica sempre presente sobre a
-        // capa, sem sumir com os controles. Pausado na mão em foco o anel NÃO entra:
-        // fica o frame parado do trailer e, com os controles abertos, o botão normal.
+        // Capa à mostra (fora de foco, com a prévia automática desligada ou
+        // depois de uma pausa manual): o botão central com anel fica sempre
+        // presente sobre a capa, sem sumir com os controles.
         if (cover) {
             Box(
                 Modifier.align(Alignment.Center)

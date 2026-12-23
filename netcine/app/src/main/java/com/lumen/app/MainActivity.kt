@@ -30,6 +30,7 @@ import androidx.compose.animation.togetherWith
 import com.lumen.app.ui.Motion
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -244,8 +245,10 @@ fun NetcineRoot(vm: AppViewModel) {
 
             AnimatedVisibility(
                 visible = picker,
-                enter = fadeIn(tween(240)),
-                exit = fadeOut(tween(320)),
+                enter = fadeIn(tween(Motion.FadeInMs, easing = Motion.Decel)) +
+                    scaleIn(tween(Motion.EnterMs, easing = Motion.Push), initialScale = 1.035f),
+                exit = fadeOut(tween(Motion.ExitMs)) +
+                    scaleOut(tween(Motion.ExitMs, easing = Motion.Pop), targetScale = 0.985f),
             ) {
                 ProfilePicker(vm, start = !splash || handoff) { picker = false }
             }
@@ -442,8 +445,10 @@ private fun MainContent(vm: AppViewModel) {
         LaunchedEffect(playing) { if (playing != null) shownPlaying = playing }
         AnimatedVisibility(
             visible = playing != null,
-            enter = fadeIn(tween(Motion.EnterMs, easing = Motion.Decel)),
-            exit = fadeOut(tween(Motion.ExitMs)),
+            enter = fadeIn(tween(Motion.EnterMs, easing = Motion.Decel)) +
+                scaleIn(tween(Motion.EnterMs, easing = Motion.Push), initialScale = 0.96f),
+            exit = fadeOut(tween(Motion.ExitMs)) +
+                scaleOut(tween(Motion.ExitMs, easing = Motion.Pop), targetScale = 0.985f),
         ) {
             activePlaying?.let { req ->
                 // Sem key(req): trocar de fonte recria o ExoPlayer por dentro (remember(req)),
@@ -533,7 +538,8 @@ private fun NetcineNavBar(vm: AppViewModel, haze: HazeState, modifier: Modifier)
     // deixa passar um pouco da cor do conteúdo sem perder a legibilidade.
     val tint = remember {
         // Mais translúcido que antes: o desfoque do Haze aparece de leve atrás do vidro.
-        Brush.verticalGradient(listOf(Color(0x9C313131), Color(0x96262626)))
+        // A opacidade fica alta o bastante para o texto que rola atrás não continuar legível.
+        Brush.verticalGradient(listOf(Color(0xC42E2E2E), Color(0xBE252525)))
     }
     Box(
         modifier

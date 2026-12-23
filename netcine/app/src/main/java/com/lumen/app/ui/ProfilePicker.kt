@@ -699,11 +699,13 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     LaunchedEffect(chosen) {
         val name = chosen ?: return@LaunchedEffect
         coroutineScope {
-            val f = async { uiAlpha.animateTo(0f, tween(420, easing = FastOutSlowInEasing)) }
-            val s = async { sel.animateTo(1f, tween(720, easing = CubicBezierEasing(0.32f, 0f, 0.2f, 1f))) }
+            val f = async { uiAlpha.animateTo(0f, tween(300, easing = FastOutSlowInEasing)) }
+            val s = async { sel.animateTo(1f, tween(560, easing = CubicBezierEasing(0.32f, 0f, 0.2f, 1f))) }
             f.await(); s.await()
         }
-        delay(950)
+        // Entra no perfil e começa a revelar a tela de trás enquanto o avatar
+        // ainda voa até a barra; a sequência inteira fica ágil, sem travar.
+        delay(380)
         if (!vm.user?.name.equals(name, true)) {
             if (!vm.enterProfile(name, chosenPin)) {
                 chosen = null
@@ -714,8 +716,8 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
             vm.goHome()
         }
         coroutineScope {
-            val f = async { fly.animateTo(1f, tween(950, easing = EaseMove)) }
-            val b = async { delay(160); bgAlpha.animateTo(0f, tween(820, easing = FastOutSlowInEasing)) }
+            val f = async { fly.animateTo(1f, tween(720, easing = EaseMove)) }
+            val b = async { delay(140); bgAlpha.animateTo(0f, tween(620, easing = FastOutSlowInEasing)) }
             f.await(); b.await()
         }
         onFinished()
