@@ -269,13 +269,21 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
         if (tab != 2) delay(1200)
         vm.requestTrailers(m)
     }
-    val trailerOn = activeClip != null && vm.playing == null && ProfilePrefs.autoPreview(vm.user?.name)
-    LaunchedEffect(activeClip?.id, trailerOn) {
+    val autoPreviewOn = ProfilePrefs.autoPreview(vm.user?.name)
+    val trailerOn = activeClip != null && vm.playing == null
+    LaunchedEffect(activeClip?.id, trailerOn, autoPreviewOn) {
         trailerCtl.reset()
         trailerControls = false
         if (trailerOn && activeClip != null) {
-            trailerStarted = true
-            trailerPaused = false
+            if (autoPreviewOn) {
+                trailerStarted = true
+                trailerPaused = false
+            } else {
+                // Prévia automática desligada: a capa padrão fica à mostra com o
+                // botão de play; o player só é montado quando a pessoa mandar tocar.
+                trailerStarted = false
+                trailerPaused = true
+            }
         } else {
             trailerStarted = false
             trailerPaused = true
@@ -297,9 +305,13 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
         }
     }
     var trailerVisible by remember(m.id) { mutableStateOf(true) }
-    LaunchedEffect(trailerNear, trailerAtTop, m.id) {
-        if (!trailerNear) trailerVisible = false
-        else if (trailerAtTop) trailerVisible = true
+    LaunchedEffect(trailerNear, trailerAtTop, m.id, autoPreviewOn) {
+        if (!trailerNear) {
+            trailerVisible = false
+            // Com a prévia automática desligada, sair e voltar não retoma sozinho:
+            // continua pausado na capa até a pessoa tocar no play.
+            if (!autoPreviewOn && trailerStarted) trailerPaused = true
+        } else if (trailerAtTop) trailerVisible = true
     }
     val trailerPlaying = trailerOn && trailerVisible
     // Marca "trailer visto" só quando o player foi iniciado pela pessoa e está tocando.
@@ -368,6 +380,18 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                                         controller = trailerCtl,
                                         onFailed = { vm.trailerFailed(m, activeClip) },
                                     )
+                                    if (trailerPaused || !trailerVisible) {
+                                        // Pausado (na mão ou por sair da tela): o fundo volta a ser
+                                        // a capa padrão do título, e o player preparado fica coberto
+                                        // para retomar quase na hora ao tocar no play.
+                                        Cover(
+                                            m.background ?: m.poster, vm.title(m.name), Modifier.fillMaxSize(),
+                                            fallbackUrl = if (Artwork.isChannel(m)) Artwork.background(m.background) else Artwork.poster(m.poster),
+                                            id = m.id, kind = "background",
+                                            fit = Artwork.isChannel(m) || m.background.isNullOrBlank(),
+                                            plainDark = Artwork.isChannel(m),
+                                        )
+                                    }
                                     Box(
                                         Modifier.fillMaxSize().background(
                                             Brush.verticalGradient(0.72f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.55f)),

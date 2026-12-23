@@ -59,10 +59,11 @@ import com.lumen.app.BuildConfig
 import com.lumen.app.ProfilePrefs
 import kotlinx.coroutines.delay
 
-private val SheetBg = Color(0xFF242424)
-private val CardBg = Color(0xFF2B2B2B)
-private val RowBg = Color(0xFF2B2B2B)
-private val Handle = Color(0xFF6A6A6A)
+private val SheetBg = Color(0xFF232323)
+private val CardBg = Color(0xFF2D2D2D)
+private val RowBg = Color(0xFF2D2D2D)
+private val Handle = Color(0xFF7A7A7A)
+private val GameIdGray = Color(0xFFBDBDBD)
 
 private sealed interface ProfileDialog {
     data object New : ProfileDialog
@@ -169,11 +170,11 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
         ) {
-            Box(Modifier.fillMaxWidth().padding(top = 10.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().padding(top = 28.dp), contentAlignment = Alignment.Center) {
                 Box(Modifier.width(34.dp).height(4.dp).clip(RoundedCornerShape(50)).background(Handle))
             }
-            Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Spacer(Modifier.width(36.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.width(46.dp))
                 Text(
                     "Perfil",
                     modifier = Modifier.weight(1f),
@@ -183,11 +184,11 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                     textAlign = TextAlign.Center,
                 )
                 Box(
-                    Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF444444))
+                    Modifier.size(46.dp).clip(CircleShape).background(Color(0xFF484848))
                         .focusRequester(firstFocus)
                         .clickable { if (manage) manage = false else onDismiss() },
                     contentAlignment = Alignment.Center,
-                ) { LIcon("close", Color.White, 20.dp) }
+                ) { LIcon("close", Color.White, 23.dp, stroke = 2.2f) }
             }
 
             ProfileContent(
@@ -399,7 +400,7 @@ private fun ProfileContent(
     if (itemCount > 0) {
         val centered = itemCount <= 2
         Row(
-            Modifier.fillMaxWidth().padding(top = 28.dp),
+            Modifier.fillMaxWidth().padding(top = 28.dp, start = 12.dp, end = 12.dp),
             horizontalArrangement = if (centered) Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally) else Arrangement.spacedBy(10.dp),
         ) {
             @Composable
@@ -413,11 +414,11 @@ private fun ProfileContent(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        ProfileAvatar(name, 70.dp)
+                        ProfileAvatar(name, 68.dp, corner = 0.22f)
                         if (manage) {
-                            val shape = RoundedCornerShape(70.dp * 0.24f)
+                            val shape = RoundedCornerShape(68.dp * 0.22f)
                             Box(
-                                Modifier.size(70.dp).clip(shape).background(Color.Black.copy(alpha = 0.66f))
+                                Modifier.size(68.dp).clip(shape).background(Color.Black.copy(alpha = 0.66f))
                                     .border(1.5.dp, Color.White.copy(alpha = 0.38f), shape),
                                 contentAlignment = Alignment.Center,
                             ) { LIcon("edit", Color.White, 26.dp, stroke = 2.2f) }
@@ -431,7 +432,7 @@ private fun ProfileContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 4.dp),
+                        modifier = Modifier.padding(top = 6.dp),
                     )
                 }
             }
@@ -439,7 +440,7 @@ private fun ProfileContent(
                 val itemMod = if (centered) Modifier.width(96.dp) else Modifier.weight(1f)
                 Column(itemMod.clickable(onClick = onAdd), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
-                        Modifier.size(70.dp).clip(RoundedCornerShape(70.dp * 0.24f)).background(Color.White.copy(alpha = 0.16f)),
+                        Modifier.size(68.dp).clip(RoundedCornerShape(68.dp * 0.22f)).background(Color.White.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center,
                     ) { LIcon("plus", Color.White, 30.dp) }
                     Text(
@@ -449,7 +450,7 @@ private fun ProfileContent(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 4.dp),
+                        modifier = Modifier.padding(top = 6.dp),
                     )
                 }
             }
@@ -464,13 +465,13 @@ private fun ProfileContent(
         Text(
             if (manage) "Pronto" else "Gerenciar perfis",
             color = if (manage) Color.Black else Color.White,
-            fontSize = 18.sp,
+            fontSize = 19.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
                 .clip(RoundedCornerShape(50))
                 .background(if (manage) Color.White else RowBg)
                 .clickable(onClick = if (manage) onDone else onManage)
-                .padding(horizontal = 34.dp, vertical = 13.dp),
+                .padding(horizontal = 22.dp, vertical = 12.dp),
         )
     }
 
@@ -552,7 +553,7 @@ private fun ProfileDialogs(
 @Composable
 private fun CurrentProfileCard(name: String, onEdit: () -> Unit) {
     Box(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(CardBg).padding(top = 18.dp, bottom = 24.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(CardBg).padding(top = 16.dp, bottom = 16.dp),
     ) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             ProfileAvatar(name, 110.dp)
@@ -561,14 +562,28 @@ private fun CurrentProfileCard(name: String, onEdit: () -> Unit) {
                 color = Color.White,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 12.dp),
+                modifier = Modifier.padding(top = 8.dp),
             )
+            Row(
+                Modifier.padding(top = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LIcon("gamepad", GameIdGray, 18.dp, stroke = 1.7f)
+                Text(
+                    ProfilePrefs.gameId(name),
+                    color = GameIdGray,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+            }
         }
         Box(
-            Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 26.dp)
+            Modifier.align(Alignment.TopEnd).padding(top = 26.dp, end = 20.dp)
                 .size(42.dp).clip(CircleShape).clickable(onClick = onEdit),
             contentAlignment = Alignment.Center,
-        ) { LIcon("edit", Color.White, 26.dp) }
+        ) { LIcon("edit", Color.White, 24.dp, stroke = 1.7f) }
     }
 }
 
@@ -656,11 +671,11 @@ private fun ManageProfiles(
 @Composable
 private fun SheetMenuRow(icon: String, label: String, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(10.dp)).background(RowBg)
+        Modifier.fillMaxWidth().height(50.dp).clip(RoundedCornerShape(10.dp)).background(RowBg)
             .clickable(onClick = onClick).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LIcon(icon, Color.White, 24.dp)
+        LIcon(icon, Color.White, 23.dp, stroke = 1.7f)
         Text(
             label,
             color = Color.White,

@@ -87,15 +87,20 @@ fun TrailerOverlay(
             val duration = controller.durationMs
             // Escurecida leve só sobre o trailer para os controles se destacarem.
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.34f))) {
-                Box(
-                    Modifier.align(Alignment.Center)
-                        .size(if (BuildConfig.TV) 96.dp else 76.dp)
-                        .clip(CircleShape)
-                        .tvFocusRing(CircleShape)
-                        .playAction(onTogglePause, onPlayFocusChanged),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    LIcon(if (paused) "play" else "pause", Color.White, if (BuildConfig.TV) 60.dp else 42.dp)
+                // Tocando: o botão central de pausar aparece só com os controles.
+                // Pausado: o botão com anel fica sempre visível (fora deste bloco),
+                // então aqui só entra o de pausar enquanto o vídeo está rodando.
+                if (!paused) {
+                    Box(
+                        Modifier.align(Alignment.Center)
+                            .size(if (BuildConfig.TV) 96.dp else 76.dp)
+                            .clip(CircleShape)
+                            .tvFocusRing(CircleShape)
+                            .playAction(onTogglePause, onPlayFocusChanged),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        LIcon("pause", Color.White, if (BuildConfig.TV) 60.dp else 42.dp)
+                    }
                 }
 
                 Column(
@@ -145,6 +150,30 @@ fun TrailerOverlay(
                         )
                     }
                 }
+            }
+        }
+
+        // Pausado (na mão ou com a prévia automática desligada): o botão central
+        // com anel ao redor fica sempre presente sobre a capa, sem sumir com os
+        // controles. O anel é um pouco mais suave que o da referência.
+        if (paused) {
+            Box(
+                Modifier.align(Alignment.Center)
+                    .size(if (BuildConfig.TV) 84.dp else 62.dp)
+                    .clip(CircleShape)
+                    .tvFocusRing(CircleShape)
+                    .playAction(onTogglePause, onPlayFocusChanged),
+                contentAlignment = Alignment.Center,
+            ) {
+                PlayCircle(
+                    size = if (BuildConfig.TV) 76.dp else 58.dp,
+                    ring = Color.White.copy(alpha = 0.84f),
+                    ringWidth = if (BuildConfig.TV) 2.2.dp else 1.8.dp,
+                    fill = 0.16f,
+                    fillColor = Color.Black,
+                    icon = "play",
+                    iconScale = 0.48f,
+                )
             }
         }
     }

@@ -141,6 +141,36 @@ object ProfilePrefs {
     fun subStyle(name: String?): String = name?.let { str(it, "substyle") } ?: "default"
     fun setSubStyle(name: String, v: String) = put(name, "substyle", v)
 
+    // ---------------------------------------------------------------- perfil
+
+    /** Game ID do perfil: apelido público gerado uma vez e editável. */
+    fun normalizeGameId(v: String): String =
+        v.trim().filter { it.isLetterOrDigit() || it == '_' }.take(20)
+
+    fun defaultGameId(name: String): String {
+        val clean = normalizeName(name).filter { it.isLetterOrDigit() }
+        val base = (clean.ifBlank { "Player" }).replaceFirstChar { it.uppercase() }.take(12)
+        val n = ((normalizeName(name).lowercase().hashCode() and 0x7fffffff) % 900) + 100
+        return base + n
+    }
+
+    fun gameId(name: String?): String {
+        if (name == null) return "Player100"
+        return str(name, "gameid")?.takeIf { it.isNotBlank() } ?: defaultGameId(name)
+    }
+    fun setGameId(name: String, v: String) {
+        val n = normalizeGameId(v)
+        put(name, "gameid", if (n.isBlank()) null else n)
+    }
+
+    /** "free" (sem restrições), "10", "12", "14", "16" ou "18". */
+    fun parental(name: String?): String = name?.let { str(it, "parental") } ?: "free"
+    fun setParental(name: String, v: String) = put(name, "parental", v)
+
+    /** Idioma do texto do aplicativo (por enquanto o app fala português). */
+    fun displayLang(name: String?): String = name?.let { str(it, "displang") } ?: "pt"
+    fun setDisplayLang(name: String, v: String) = put(name, "displang", v)
+
     // ---------------------------------------------------------------- manutenção
 
     /** Acompanha a troca de nome do perfil. */

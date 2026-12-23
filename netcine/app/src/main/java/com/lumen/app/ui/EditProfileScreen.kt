@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -67,8 +68,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val CardDark = Color(0xFF1C1C1C)
+private val CardDark = Color(0xFF1A1A1A)
 private val SubText = Color(0xFFB3B3B3)
+private val SwitchBlue = Color(0xFF0072EB)
 
 private class Opt(val key: String, val label: String)
 
@@ -80,8 +82,15 @@ private val STYLE_OPTS = listOf(
     Opt("box", "Texto branco com fundo preto"),
     Opt("yellow", "Amarelo com contorno"),
 )
-
-private fun label(opts: List<Opt>, key: String) = opts.firstOrNull { it.key == key }?.label ?: ""
+private val PARENTAL_OPTS = listOf(
+    Opt("free", "Sem restrições"),
+    Opt("10", "10 anos"),
+    Opt("12", "12 anos"),
+    Opt("14", "14 anos"),
+    Opt("16", "16 anos"),
+    Opt("18", "18 anos"),
+)
+private val DISPLAY_OPTS = listOf(Opt("pt", "Português"), Opt("en", "English"), Opt("es", "Español"))
 
 /**
  * Tela "Editar perfil": avatar (ícones prontos ou foto da galeria), nome, bloqueio com PIN e
@@ -125,12 +134,19 @@ private fun EditProfileScreenContent(
     var sub by remember { mutableStateOf(if (create) "pt" else ProfilePrefs.subLang(name)) }
     var subSize by remember { mutableStateOf(if (create) "medium" else ProfilePrefs.subSize(name)) }
     var subStyle by remember { mutableStateOf(if (create) "default" else ProfilePrefs.subStyle(name)) }
+    var gameIdInput by remember { mutableStateOf(if (create) "" else ProfilePrefs.gameId(name)) }
+    var parental by remember { mutableStateOf(if (create) "free" else ProfilePrefs.parental(name)) }
+    var displayLang by remember { mutableStateOf(if (create) "pt" else ProfilePrefs.displayLang(name)) }
+    val shownGameId = gameIdInput.ifBlank {
+        if (create) ProfilePrefs.defaultGameId(ProfilePrefs.normalizeName(nameInput).ifBlank { "Perfil" })
+        else ProfilePrefs.defaultGameId(name)
+    }
     var hasPin by remember { mutableStateOf(if (create) false else ProfilePrefs.hasPin(name)) }
     // Modo criar: avatar escolhido localmente até salvar.
     var pendingAvatar by remember { mutableStateOf("p" + kotlin.random.Random.nextInt(AVATAR_PRESETS.size)) }
     var pendingPhotoUri by remember { mutableStateOf<android.net.Uri?>(null) }
 
-    var dlg by remember { mutableStateOf<String?>(null) } // "lang", "subs", "delete"
+    var dlg by remember { mutableStateOf<String?>(null) } // "gameid", "parental", "display", "lang", "subs", "delete"
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf(false) }
     var pinStep by remember { mutableStateOf("intro") } // intro, manage, new, confirm, verify_change, verify_remove
@@ -148,6 +164,9 @@ private fun EditProfileScreenContent(
             ProfilePrefs.setSubLang(n, sub)
             ProfilePrefs.setSubSize(n, subSize)
             ProfilePrefs.setSubStyle(n, subStyle)
+            ProfilePrefs.setGameId(n, gameIdInput.ifBlank { ProfilePrefs.defaultGameId(n) })
+            ProfilePrefs.setParental(n, parental)
+            ProfilePrefs.setDisplayLang(n, displayLang)
             val uri = pendingPhotoUri
             if (uri != null) {
                 scope.launch {
@@ -170,8 +189,18 @@ private fun EditProfileScreenContent(
         }
     }
 
-    // Voltar/cancelar sempre retorna à tela anterior, sem validar o nome nem salvar.
+    // Voltar/cancelar no criar descarta; no editar, o nome digitado é salvo
+    // automaticamente ao sair (os demais ajustes já são salvos na hora).
     fun cancel() = onBack()
+
+    fun finishEdit() {
+        val n = ProfilePrefs.normalizeName(nameInput)
+        if (n.isNotEmpty() && n != name) {
+            if (vm.renameProfile(name, n, authPin)) onBack()
+        } else {
+            onBack()
+        }
+    }
 
     fun pinHome() = if (hasPin) "manage" else "intro"
     fun onPinDigits(d: String) {
@@ -198,7 +227,7 @@ private fun EditProfileScreenContent(
         when {
             page == "pin" && pinStep != "intro" && pinStep != "manage" -> { pinInput = ""; pinError = false; pinStep = pinHome() }
             page == "pin" || page == "avatar" -> page = "main"
-            else -> cancel()
+            else -> if (create) cancel() else finishEdit()
         }
     }
 
@@ -327,7 +356,11 @@ private fun EditProfileScreenContent(
             )
         } else {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 28.dp)) {
-                TopBar(if (create) "Adicionar perfil" else "Editar perfil", onSave = { save() }, onBack = { cancel() })
+                TopBar(
+                    if (create) "Adicionar perfil" else "Editar perfil",
+                    onSave = if (create) { { save() } } else null,
+                    onBack = { if (create) cancel() else finishEdit() },
+                )
                 Spacer(Modifier.height(10.dp))
                 Box(Modifier.align(Alignment.CenterHorizontally).size(118.dp).clickable { page = "avatar" }) {
                     if (create) {
@@ -356,7 +389,7 @@ private fun EditProfileScreenContent(
                 Spacer(Modifier.height(24.dp))
                 Box(
                     Modifier.align(Alignment.CenterHorizontally).fillMaxWidth(0.68f).height(58.dp)
-                        .clip(RoundedCornerShape(4.dp)).background(Color(0xFF2A2A2A)),
+                        .clip(RoundedCornerShape(4.dp)).background(Color(0xFF1A1A1A)),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     BasicTextField(
@@ -370,24 +403,45 @@ private fun EditProfileScreenContent(
                 }
                 Spacer(Modifier.height(22.dp))
 
+                SettingRow("gamepad", "Game ID", shownGameId) { dlg = "gameid" }
+                SettingRow(
+                    "shield", "Controle parental",
+                    PARENTAL_OPTS.firstOrNull { it.key == parental }?.label ?: "Sem restrições",
+                ) { dlg = "parental" }
                 if (!create) {
-                    SettingRow("lock", "Bloqueio de perfil", if (hasPin) "Este perfil pede um PIN de 4 dígitos para entrar" else "Adicione um PIN de 4 dígitos a este perfil") {
+                    SettingRow(
+                        "lock", "Bloqueio de perfil",
+                        if (hasPin) "Este perfil pede um PIN de 4 dígitos para entrar"
+                        else "Adicione um PIN de 4 dígitos a este perfil",
+                    ) {
                         pinInput = ""; pinError = false; pinStep = if (hasPin) "manage" else "intro"; page = "pin"
                     }
                 }
-                SettingRow("lang", "Idiomas de áudio e legendas", "Áudio: ${label(AUDIO_OPTS, audio)} · Legendas: ${label(SUB_OPTS, sub)}") { dlg = "lang" }
-                SettingRow("subs", "Exibição das legendas", "${label(SIZE_OPTS, subSize)} · ${label(STYLE_OPTS, subStyle)}") { dlg = "subs" }
-                SwitchRow("next", "Reprodução automática do próximo episódio", autoNext) {
-                    autoNext = it; ProfilePrefs.setAutoNext(name, it)
+                SettingRow(
+                    "translate", "Idioma de exibição",
+                    "Altere o idioma do texto que você vê na Netcine em todos os aparelhos.",
+                ) { dlg = "display" }
+                SettingRow(
+                    "audioSubs", "Idiomas de áudio e legendas",
+                    "Escolha seus idiomas preferidos para assistir a séries e filmes.",
+                ) { dlg = "lang" }
+                SettingRow(
+                    "subsDisplay", "Exibição das legendas",
+                    "Altere a forma como as legendas aparecem em celulares e tablets.",
+                ) { dlg = "subs" }
+                SwitchRow("autoNext", "Reprodução automática do próximo episódio", autoNext) {
+                    autoNext = it
+                    if (!create) ProfilePrefs.setAutoNext(name, it)
                 }
-                SwitchRow("clips", "Reprodução automática das prévias", autoPreview) {
-                    autoPreview = it; ProfilePrefs.setAutoPreview(name, it)
+                SwitchRow("autoPreview", "Reprodução automática das prévias", autoPreview) {
+                    autoPreview = it
+                    if (!create) ProfilePrefs.setAutoPreview(name, it)
                 }
                 if (!create && vm.profiles.size > 1) {
                     Text(
                         "Excluir perfil",
                         color = Color(0xFFFF6B6B),
-                        fontSize = 17.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth().padding(top = 14.dp).clickable { dlg = "delete" }.padding(vertical = 14.dp),
@@ -399,11 +453,44 @@ private fun EditProfileScreenContent(
 
     // ---- diálogos
     when (dlg) {
+        "gameid" -> GameIdDialog(
+            value = shownGameId,
+            onCancel = { dlg = null },
+            onConfirm = { v ->
+                gameIdInput = ProfilePrefs.normalizeGameId(v)
+                if (!create) ProfilePrefs.setGameId(name, gameIdInput)
+                dlg = null
+            },
+        )
+        "parental" -> PickDialog(
+            "Controle parental",
+            listOf(Triple("Classificação indicativa", PARENTAL_OPTS, parental)),
+            onPick = { _, k ->
+                parental = k
+                if (!create) ProfilePrefs.setParental(name, k)
+            },
+            onClose = { dlg = null },
+        )
+        "display" -> PickDialog(
+            "Idioma de exibição",
+            listOf(Triple("Idioma", DISPLAY_OPTS, displayLang)),
+            onPick = { _, k ->
+                displayLang = k
+                if (!create) ProfilePrefs.setDisplayLang(name, k)
+            },
+            onClose = { dlg = null },
+        )
         "lang" -> PickDialog(
             "Idiomas de áudio e legendas",
             listOf(Triple("Áudio", AUDIO_OPTS, audio), Triple("Legendas", SUB_OPTS, sub)),
             onPick = { g, k ->
-                if (g == 0) { audio = k; ProfilePrefs.setAudioLang(name, k) } else { sub = k; ProfilePrefs.setSubLang(name, k) }
+                if (g == 0) {
+                    audio = k
+                    if (!create) ProfilePrefs.setAudioLang(name, k)
+                } else {
+                    sub = k
+                    if (!create) ProfilePrefs.setSubLang(name, k)
+                }
             },
             onClose = { dlg = null },
         )
@@ -411,7 +498,13 @@ private fun EditProfileScreenContent(
             "Exibição das legendas",
             listOf(Triple("Tamanho", SIZE_OPTS, subSize), Triple("Estilo", STYLE_OPTS, subStyle)),
             onPick = { g, k ->
-                if (g == 0) { subSize = k; ProfilePrefs.setSubSize(name, k) } else { subStyle = k; ProfilePrefs.setSubStyle(name, k) }
+                if (g == 0) {
+                    subSize = k
+                    if (!create) ProfilePrefs.setSubSize(name, k)
+                } else {
+                    subStyle = k
+                    if (!create) ProfilePrefs.setSubStyle(name, k)
+                }
             },
             onClose = { dlg = null },
         )
@@ -478,15 +571,15 @@ private fun TopBar(title: String, onSave: (() -> Unit)? = null, onBack: () -> Un
 @Composable
 private fun SettingRow(icon: String, title: String, subtitle: String, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 9.dp)
+        Modifier.fillMaxWidth().padding(horizontal = 17.dp).padding(bottom = 9.dp)
             .clip(RoundedCornerShape(12.dp)).background(CardDark).clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) { LIcon(icon, Color.White, 27.dp, stroke = 1.7f) }
+        Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) { LIcon(icon, Color.White, 26.dp, stroke = 1.6f) }
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-            Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Text(subtitle, color = SubText, fontSize = 15.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 3.dp))
+            Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp)
+            Text(subtitle, color = SubText, fontSize = 15.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 3.dp))
         }
         LIcon("chev", Color.White, 22.dp, rotate = -90f)
     }
@@ -495,28 +588,82 @@ private fun SettingRow(icon: String, title: String, subtitle: String, onClick: (
 @Composable
 private fun SwitchRow(icon: String, title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 9.dp)
+        Modifier.fillMaxWidth().padding(horizontal = 17.dp).padding(bottom = 9.dp)
             .clip(RoundedCornerShape(12.dp)).background(CardDark).clickable { onChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) { LIcon(icon, Color.White, 27.dp, stroke = 1.7f) }
+        Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) { LIcon(icon, Color.White, 26.dp, stroke = 1.6f) }
         Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
             Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp)
-            Text("Neste perfil", color = SubText, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp))
+            Text("Em todos os aparelhos", color = SubText, fontSize = 15.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 2.dp))
         }
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            modifier = Modifier.then(if (com.lumen.app.BuildConfig.TV) Modifier.focusProperties { canFocus = false } else Modifier),
-            colors = SwitchDefaults.colors(
-                checkedTrackColor = Color(0xFF0A6EE5), checkedThumbColor = Color(0xFFE6E6E6),
-                checkedBorderColor = Color.Transparent,
-                uncheckedTrackColor = Color(0xFF3A3A3A), uncheckedThumbColor = Color(0xFF9A9AA5),
-                uncheckedBorderColor = Color.Transparent,
-            ),
-        )
+        Box(Modifier.width(if (com.lumen.app.BuildConfig.TV) 52.dp else 46.dp), contentAlignment = Alignment.Center) {
+            Switch(
+                checked = checked,
+                onCheckedChange = onChange,
+                modifier = Modifier
+                    .then(if (com.lumen.app.BuildConfig.TV) Modifier.focusProperties { canFocus = false } else Modifier.scale(0.82f)),
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = SwitchBlue, checkedThumbColor = Color(0xFFE1E1E1),
+                    checkedBorderColor = Color.Transparent,
+                    uncheckedTrackColor = Color(0xFF3A3A3A), uncheckedThumbColor = Color(0xFF9A9AA5),
+                    uncheckedBorderColor = Color.Transparent,
+                ),
+            )
+        }
     }
+}
+
+@Composable
+private fun GameIdDialog(value: String, onCancel: () -> Unit, onConfirm: (String) -> Unit) {
+    var text by remember(value) { mutableStateOf(value) }
+    val fieldFocus = remember { FocusRequester() }
+    if (com.lumen.app.BuildConfig.TV) {
+        LaunchedEffect(Unit) {
+            delay(150)
+            runCatching { fieldFocus.requestFocus() }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = Color(0xFF2B2B2B),
+        titleContentColor = Color.White,
+        textContentColor = SubText,
+        title = { Text("Game ID", fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                Text(
+                    "Seu Game ID aparece para outras pessoas. Use letras, números e _ (até 20).",
+                    color = SubText, fontSize = 14.sp, lineHeight = 19.sp,
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = ProfilePrefs.normalizeGameId(it) },
+                    singleLine = true,
+                    label = { Text("Game ID") },
+                    modifier = Modifier.padding(top = 10.dp).focusRequester(fieldFocus),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = if (com.lumen.app.BuildConfig.TV) Color.White else Gold,
+                        unfocusedBorderColor = SubText,
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        cursorColor = Gold,
+                    ),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = { onConfirm(text) }) {
+                Text("Salvar", color = Gold, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = onCancel) {
+                Text("Cancelar", color = Color.White)
+            }
+        },
+    )
 }
 
 @Composable

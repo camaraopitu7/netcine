@@ -61,7 +61,7 @@ private val GLYPHS: Map<String, List<Glyph>> = mapOf(
     ),
     "edit" to listOf(Glyph("M4 20h4L20 8l-4-4L4 16z"), Glyph("M14.5 5.5l4 4")),
     "help" to listOf(Glyph(circle(12f, 12f, 9f)), Glyph("M9.4 9.2a2.7 2.7 0 1 1 4.3 2.2c-.9.7-1.7 1.3-1.7 2.7"), Glyph("M12 17.4h.01")),
-    "logout" to listOf(Glyph("M10 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h5"), Glyph("M16.5 8.5 20 12l-3.5 3.5"), Glyph("M20 12H9")),
+    "logout" to listOf(Glyph("M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"), Glyph("M15 3h6v6"), Glyph("M21 3l-10 10")),
     "trash" to listOf(Glyph("M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14")),
     "back" to listOf(Glyph("M15 5l-7 7 7 7")),
     // Seta de voltar com haste (barra do topo dos detalhes, como na referência).
@@ -98,7 +98,53 @@ private val GLYPHS: Map<String, List<Glyph>> = mapOf(
     "clock" to listOf(Glyph(circle(12f, 12f, 9f)), Glyph("M12 7v5l3 2")),
     "list" to listOf(Glyph("M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01")),
     "puzzle" to listOf(Glyph("M10 4a2 2 0 1 1 4 0v2h4v4h-2a2 2 0 1 0 0 4h2v6h-6v-2a2 2 0 1 0-4 0v2H4v-6h2a2 2 0 1 0 0-4H4V6h6z")),
-    "cog" to listOf(Glyph(circle(12f, 12f, 3f)), Glyph("M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1")),
+    "cog" to listOf(
+        Glyph("M19.4 13a7.5 7.5 0 0 0 0-2l2-1.5-2-3.4-2.3 1a7.5 7.5 0 0 0-1.7-1l-.4-2.5h-4l-.4 2.5a7.5 7.5 0 0 0-1.7 1l-2.3-1-2 3.4 2 1.5a7.5 7.5 0 0 0 0 2l-2 1.5 2 3.4 2.3-1a7.5 7.5 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.5 7.5 0 0 0 1.7-1l2.3 1 2-3.4z"),
+        Glyph(circle(12f, 12f, 3f)),
+    ),
+    // Controle de videogame (Game ID do perfil).
+    "gamepad" to listOf(
+        Glyph("M7 8h10a5 5 0 0 1 4.8 6.4l-.8 2.6a2.6 2.6 0 0 1-4.5 1L14.8 16H9.2l-1.7 2a2.6 2.6 0 0 1-4.5-1l-.8-2.6A5 5 0 0 1 7 8z"),
+        Glyph("M8 11v4M6 13h4"),
+        Glyph(circle(15.6f, 12.6f, 0.9f), true),
+        Glyph(circle(17.6f, 14.4f, 0.9f), true),
+    ),
+    // Escudo do controle parental.
+    "shield" to listOf(
+        Glyph("M12 3l7 3.8v5.4c0 4.2-2.8 7.6-7 9.3-4.2-1.7-7-5.1-7-9.3V6.8z"),
+        Glyph("M12 8.5v4.2M12 15.7h.01"),
+    ),
+    // Idioma de exibição: ideograma + letra A.
+    "translate" to listOf(
+        Glyph("M3 5.5h9M7.5 3v2.5M4.2 9.8c2.6 0 5.8-2.4 5.8-4.3M4.5 5.8c1.4 2.8 4 5 6.3 5.6"),
+        Glyph("M13.5 20l3.7-10 3.7 10"),
+        Glyph("M14.8 16.4h4.8"),
+    ),
+    // Idiomas de áudio e legendas: balão de fala com quatro linhas.
+    "audioSubs" to listOf(
+        Glyph("M4 5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-5l-2 2.5V16H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"),
+        Glyph("M7 9h4M13 9h4M7 12h4M13 12h4"),
+    ),
+    // Exibição das legendas: balão de fala com "A A".
+    "subsDisplay" to listOf(
+        Glyph("M4 5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-5l-2 2.5V16H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"),
+        Glyph("M6.4 13.2l1.8-4 1.8 4M7 12.2h2.4"),
+        Glyph("M12.8 13.2l2.2-5 2.2 5M13.6 11.6h2.8"),
+    ),
+    // Próximo episódio automático: tela com play e seta entrando no canto.
+    "autoNext" to listOf(
+        Glyph("M20 9v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h8"),
+        Glyph("M20 3l-4 4M16 3h4v4"),
+        Glyph("M10 9l5 3-5 3z", true),
+    ),
+    // Prévias automáticas: setas em ciclo em volta do play.
+    "autoPreview" to listOf(
+        Glyph("M4.5 12a7.5 7.5 0 0 1 12.9-5.2"),
+        Glyph("M19.5 12a7.5 7.5 0 0 1-12.9 5.2"),
+        Glyph("M17.8 3.2v4.2h-4.2"),
+        Glyph("M6.2 20.8v-4.2h4.2"),
+        Glyph("M10.2 8.6l5.2 3.4-5.2 3.4z", true),
+    ),
     "swap" to listOf(Glyph("M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7")),
     "cloud" to listOf(Glyph("M7 18a4 4 0 0 1-.5-8A6 6 0 0 1 18 11a3.5 3.5 0 0 1-.5 7z")),
     "lock" to listOf(Glyph("M7 11h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2z"), Glyph("M8 11V8a4 4 0 0 1 8 0v3")),

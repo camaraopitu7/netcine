@@ -822,13 +822,19 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
         }
     }
     val activeClip = vm.trailerClip(m)
-    val trailerOn = activeClip != null && vm.playing == null && ProfilePrefs.autoPreview(vm.user?.name)
-    LaunchedEffect(activeClip?.id, trailerOn) {
+    val autoPreviewOn = ProfilePrefs.autoPreview(vm.user?.name)
+    val trailerOn = activeClip != null && vm.playing == null
+    LaunchedEffect(activeClip?.id, trailerOn, autoPreviewOn) {
         trailerCtl.reset()
         trailerControls = false
         if (trailerOn && activeClip != null) {
-            trailerStarted = true
-            trailerPaused = false
+            if (autoPreviewOn) {
+                trailerStarted = true
+                trailerPaused = false
+            } else {
+                trailerStarted = false
+                trailerPaused = true
+            }
         } else {
             trailerStarted = false
             trailerPaused = true
@@ -849,9 +855,11 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
         }
     }
     var trailerVisible by remember(m.id) { mutableStateOf(true) }
-    LaunchedEffect(trailerNear, trailerAtTop, m.id) {
-        if (!trailerNear) trailerVisible = false
-        else if (trailerAtTop) trailerVisible = true
+    LaunchedEffect(trailerNear, trailerAtTop, m.id, autoPreviewOn) {
+        if (!trailerNear) {
+            trailerVisible = false
+            if (!autoPreviewOn && trailerStarted) trailerPaused = true
+        } else if (trailerAtTop) trailerVisible = true
     }
     val trailerPlaying = trailerOn && trailerVisible && !trailerPaused
     // Marca "trailer visto" quando o player está realmente tocando no topo.
@@ -908,6 +916,15 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                                     controller = trailerCtl,
                                     onFailed = { vm.trailerFailed(m, activeClip) },
                                 )
+                                if (trailerPaused || !trailerVisible) {
+                                    // Pausado: fundo volta à capa padrão do título.
+                                    Cover(
+                                        m.background ?: m.poster, vm.title(m.name), Modifier.fillMaxSize(),
+                                        fallbackUrl = Artwork.poster(m.poster), id = m.id, kind = "background",
+                                        fit = Artwork.isChannel(m) || m.background.isNullOrBlank(),
+                                        plainDark = Artwork.isChannel(m),
+                                    )
+                                }
                             }
                             TrailerOverlay(
                                 controller = trailerCtl,
