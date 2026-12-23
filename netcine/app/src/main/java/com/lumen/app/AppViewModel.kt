@@ -3605,9 +3605,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     whenMs = e.t, thumb = e.background ?: e.poster, id = e.id, meta = e.toMeta(), stacked = true,
                 )
             }
-        val smart = smartItems()
-        if (smartForYou && smartUpdatedAt > 0L && smart.isNotEmpty()) {
-            val s = smart.first()
+        if (smartForYou && smartUpdatedAt > 0L && smartItems().isNotEmpty()) {
+            val s = smartItems().first()
             out += NotifItem(
                 title = "Downloads para você", text = "Baixamos títulos para você assistir sem internet.",
                 whenMs = smartUpdatedAt, thumb = s.background ?: s.poster, id = s.id, meta = s.toMeta(), stacked = true,

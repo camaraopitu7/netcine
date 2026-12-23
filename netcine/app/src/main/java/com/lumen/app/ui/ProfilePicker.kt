@@ -384,9 +384,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         delay(2800)
         while (true) {
             delay(4700)
-            val n = banners.size
-            if (n < 2) break
-            idx = (idx + 1) % n
+            idx = (idx + 1) % banners.size
         }
     }
 
@@ -431,9 +429,9 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                             0f to Color.Black.copy(alpha = 0.5f),
                             panelFrac * 0.32f to Color.Transparent,
                             panelFrac * 0.58f to Color.Transparent,
-                            panelFrac * 0.84f to Color.Black.copy(alpha = 0.72f),
-                            panelFrac to Color.Black.copy(alpha = 0.96f),
-                            1f to Color.Black,
+                            panelFrac * 0.84f to Color(0xFF0A0702).copy(alpha = 0.72f),
+                            panelFrac to Color(0xFF0A0702).copy(alpha = 0.96f),
+                            1f to Color(0xFF0A0702),
                         ),
                     ),
                 )
