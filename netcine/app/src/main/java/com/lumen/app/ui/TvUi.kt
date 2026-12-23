@@ -67,7 +67,6 @@ import com.lumen.app.AppViewModel
 import com.lumen.app.Artwork
 import com.lumen.app.BuildConfig
 import com.lumen.app.DetailState
-import com.lumen.app.DlState
 import com.lumen.app.HomeRow
 import com.lumen.app.Meta
 import com.lumen.app.ProfilePrefs
