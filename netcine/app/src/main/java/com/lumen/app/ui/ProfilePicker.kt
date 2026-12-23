@@ -429,7 +429,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                     Box(Modifier.fillMaxWidth().fillMaxHeight(0.8f).clipToBounds()) {
                         Box(Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.value; scaleY = zoom.value }) {
                             Cover(
-                                m.background ?: m.poster, m.name, Modifier.fillMaxSize(),
+                                m.background ?: m.poster, vm.title(m), Modifier.fillMaxSize(),
                                 fallbackUrl = m.poster, id = m.id, kind = "background",
                                 onLoaded = { StartupGate.bannerReady = true },
                             )
@@ -515,11 +515,11 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                 ) { m ->
                     Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Cover(
-                            m.logo, m.name, Modifier.fillMaxWidth(0.55f).height(64.dp),
+                            m.logo, vm.title(m), Modifier.fillMaxWidth(0.55f).height(64.dp),
                             id = m.id, kind = "logo", fit = true,
                             placeholder = {
                                 Text(
-                                    vm.title(m.name), color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
+                                    vm.title(m), color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
                                     textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 )
                             },

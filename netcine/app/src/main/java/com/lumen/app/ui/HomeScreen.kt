@@ -200,11 +200,11 @@ fun HomeScreen(vm: AppViewModel) {
                     item { SectionTitle(if (Recs.hasTaste(u)) "Escolhas para você" else "Em alta no Netcine") }
                     item { PosterRow(rankedRow, vm) }
                     if (loved != null && likeLoved.size >= 4) {
-                        item { SectionTitle("Porque você gostou de ${vm.title(loved.name)}") }
+                        item { SectionTitle("Porque você gostou de ${vm.title(loved)}") }
                         item { PosterRow(likeLoved, vm) }
                     }
                     if (lw != null && sim.isNotEmpty()) {
-                        item { SectionTitle("Porque você assistiu ${vm.title(lw.name)}") }
+                        item { SectionTitle("Porque você assistiu ${vm.title(lw.name, lw.id)}") }
                         item { PosterRow(sim, vm) }
                     }
                 }
@@ -270,7 +270,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.gridRows(list: List<M
                 .padding(horizontal = if (BuildConfig.TV) 48.dp else 16.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 16.dp else 10.dp),
         ) {
-            chunks[i].forEach { m -> PosterCard(m, Modifier.weight(1f), fixedLandscape = land, title = vm.title(m.name)) { vm.openDetail(m) } }
+            chunks[i].forEach { m -> PosterCard(m, Modifier.weight(1f), fixedLandscape = land, title = vm.title(m)) { vm.openDetail(m) } }
             repeat(cols - chunks[i].size) { Box(Modifier.weight(1f)) }
         }
     }
@@ -317,7 +317,7 @@ private fun HeroCard(m: Meta, vm: AppViewModel) {
     ) {
         // Usa o fundo de tela do catálogo quando existe: a capa vertical costuma ter
         // o título grande desenhado embaixo e ele ficava atrás dos gêneros e botões.
-        Cover(m.background ?: m.poster, m.name, Modifier.fillMaxSize(), fallbackUrl = m.poster, id = m.id, kind = "background")
+        Cover(m.background ?: m.poster, vm.title(m), Modifier.fillMaxSize(), fallbackUrl = m.poster, id = m.id, kind = "background")
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
@@ -336,7 +336,7 @@ private fun HeroCard(m: Meta, vm: AppViewModel) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                vm.title(m.name),
+                vm.title(m),
                 color = Color.White,
                 fontSize = 25.sp,
                 lineHeight = 28.sp,
@@ -377,7 +377,7 @@ private fun HeroCardTv(m: Meta, vm: AppViewModel, resume: Boolean, inList: Boole
             .aspectRatio(16f / 6.5f).clip(RoundedCornerShape(18.dp))
             .clickable { vm.openDetail(m) },
     ) {
-        Cover(m.background ?: m.poster, m.name, Modifier.fillMaxSize(), fallbackUrl = m.poster, id = m.id, kind = "background")
+        Cover(m.background ?: m.poster, vm.title(m), Modifier.fillMaxSize(), fallbackUrl = m.poster, id = m.id, kind = "background")
         Box(
             Modifier.fillMaxSize().background(
                 Brush.horizontalGradient(
@@ -393,11 +393,11 @@ private fun HeroCardTv(m: Meta, vm: AppViewModel, resume: Boolean, inList: Boole
         ) {
             // Como na TV dos grandes streamings: o logotipo do título em vez do texto.
             Cover(
-                m.logo, m.name, Modifier.width(440.dp).height(92.dp),
+                m.logo, vm.title(m), Modifier.width(440.dp).height(92.dp),
                 id = m.id, kind = "logo", fit = true,
                 placeholder = {
                     Text(
-                        vm.title(m.name),
+                        vm.title(m),
                         color = Color.White,
                         fontSize = 40.sp,
                         lineHeight = 44.sp,
@@ -455,7 +455,7 @@ private fun PosterRow(list: List<Meta>, vm: AppViewModel) {
         horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 20.dp else 10.dp),
     ) {
         items(distinct, key = { metaKey(it) }, contentType = { "poster" }) { m ->
-            PosterCard(m, Modifier.width(cardWidth), fixedLandscape = channels, title = vm.title(m.name)) { vm.openDetail(m) }
+            PosterCard(m, Modifier.width(cardWidth), fixedLandscape = channels, title = vm.title(m)) { vm.openDetail(m) }
         }
     }
 }
@@ -468,14 +468,14 @@ private fun ContinueCard(e: WatchEntry, vm: AppViewModel) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))) {
             Cover(
                 Artwork.background(e.background) ?: Artwork.poster(e.poster),
-                vm.title(e.name), Modifier.fillMaxSize(),
+                vm.title(e.name, e.id), Modifier.fillMaxSize(),
                 fallbackUrl = Artwork.poster(e.poster), id = e.id, kind = "background",
             )
             if (hasArt) Box(Modifier.align(Alignment.Center)) { PlayCircle(40.dp) }
             ProgressLine(frac, Modifier.align(Alignment.BottomCenter))
         }
         Text(
-            if (e.type == "series" && e.season > 0) "${vm.title(e.name)} · T${e.season}:E${e.episode}" else vm.title(e.name),
+            if (e.type == "series" && e.season > 0) "${vm.title(e.name, e.id)} · T${e.season}:E${e.episode}" else vm.title(e.name, e.id),
             color = Muted, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 6.dp),
         )

@@ -89,7 +89,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-private class SearchRow(val title: String, val items: List<Meta>)
+private class SearchRow(val title: String, val items: List<Meta>, val titleMeta: Meta? = null)
 
 /**
  * Monta as categorias dos resultados, como na Netflix: primeiro o que combina com o que foi digitado,
@@ -145,7 +145,7 @@ private fun buildRows(results: List<Meta>, pool: List<Meta>): List<SearchRow> {
         alreadyUnique = true,
     )
     if (like.size >= 4) {
-        rows += SearchRow("Parecidos com ${com.lumen.app.Titles.localizeName(best.name)}", like)
+        rows += SearchRow("Parecidos com", like, titleMeta = best)
         mark(like)
     }
 
@@ -199,7 +199,7 @@ fun SearchScreen(vm: AppViewModel) {
     }
     // A lista já sai sem títulos repetidos; guardar evita refazer o distinct a
     // cada recomposição enquanto a pessoa digita ou rola.
-    val uniqueRows = remember(rows) { rows.distinctBy { it.title } }
+    val uniqueRows = remember(rows) { rows.distinctBy { it.titleMeta?.id ?: it.title } }
 
     // Título "Buscar" e botão de transmitir ficam recolhidos enquanto o teclado está
     // aberto ou enquanto a pessoa rola o conteúdo para baixo. Reaparecem com uma
@@ -384,7 +384,7 @@ fun SearchScreen(vm: AppViewModel) {
                     }
                     if (suggestions.isEmpty()) item { Text("Carregando sugestões…", color = Muted, modifier = Modifier.padding(13.dp)) }
                     items(suggestions, key = { "g_" + metaKey(it) }, contentType = { "suggestion" }) { m ->
-                        Box(Modifier.padding(horizontal = 13.dp)) { TitleRow(m, { vm.openDetail(m) }, { vm.quickPlay(m) }, title = vm.title(m.name)) }
+                        Box(Modifier.padding(horizontal = 13.dp)) { TitleRow(m, { vm.openDetail(m) }, { vm.quickPlay(m) }, title = vm.title(m)) }
                     }
                 }
             } else {
@@ -413,8 +413,9 @@ fun SearchScreen(vm: AppViewModel) {
 private fun CategoryRow(row: SearchRow, vm: AppViewModel) {
     val landscape = row.items.count { Artwork.isChannel(it) } > row.items.size / 2
     Column(Modifier.fillMaxWidth().padding(top = 22.dp)) {
+        val heading = row.titleMeta?.let { "Parecidos com ${vm.title(it)}" } ?: row.title
         Text(
-            row.title, fontWeight = FontWeight.Bold,
+            heading, fontWeight = FontWeight.Bold,
             fontSize = if (BuildConfig.TV) 24.sp else 19.sp,
             modifier = Modifier.padding(start = if (BuildConfig.TV) 48.dp else 13.dp, bottom = 8.dp),
         )
@@ -436,7 +437,7 @@ private fun CategoryRow(row: SearchRow, vm: AppViewModel) {
                                 .clip(RoundedCornerShape(4.dp)).bounceClick { vm.openDetail(m) },
                         ) {
                             Cover(
-                                m.poster ?: m.background, vm.title(m.name), Modifier.fillMaxSize(),
+                                m.poster ?: m.background, vm.title(m), Modifier.fillMaxSize(),
                                 fallbackUrl = m.background, id = m.id,
                                 kind = if (ch || landscape) "background" else "poster",
                                 fit = ch, plainDark = ch,

@@ -370,7 +370,7 @@ private fun TvPosterRow(list: List<Meta>, vm: AppViewModel, memory: TvFocusMemor
         items(distinct, key = { metaKey(it) }, contentType = { "poster" }) { m ->
             PosterCard(
                 m, Modifier.width(if (channels) 230.dp else 150.dp), fixedLandscape = channels,
-                focusMemory = memory, focusKey = "$rowKey:${metaKey(m)}", title = vm.title(m.name),
+                focusMemory = memory, focusKey = "$rowKey:${metaKey(m)}", title = vm.title(m),
             ) { vm.openDetail(m) }
         }
     }
@@ -394,14 +394,14 @@ private fun TvContinueCard(e: com.lumen.app.WatchEntry, vm: AppViewModel, memory
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))) {
             Cover(
-                Artwork.background(e.background) ?: Artwork.poster(e.poster), vm.title(e.name), Modifier.fillMaxSize(),
+                Artwork.background(e.background) ?: Artwork.poster(e.poster), vm.title(e.name, e.id), Modifier.fillMaxSize(),
                 fallbackUrl = Artwork.poster(e.poster), id = e.id, kind = "background",
             )
             Box(Modifier.align(Alignment.Center)) { PlayCircle(38.dp) }
             ProgressLine(frac, Modifier.align(Alignment.BottomCenter))
         }
         Text(
-            if (e.type == "series" && e.season > 0) "${vm.title(e.name)} · T${e.season}:E${e.episode}" else vm.title(e.name),
+            if (e.type == "series" && e.season > 0) "${vm.title(e.name, e.id)} · T${e.season}:E${e.episode}" else vm.title(e.name, e.id),
             color = TvSoft, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 6.dp),
         )
@@ -417,7 +417,7 @@ private fun TvHero(m: Meta, vm: AppViewModel, focus: FocusRequester) {
         Modifier.fillMaxWidth().padding(horizontal = TV_SIDE.dp).height(330.dp)
             .clip(RoundedCornerShape(20.dp)),
     ) {
-        Cover(m.background ?: m.poster, vm.title(m.name), Modifier.fillMaxSize(), fallbackUrl = m.poster, id = m.id, kind = "background")
+        Cover(m.background ?: m.poster, vm.title(m), Modifier.fillMaxSize(), fallbackUrl = m.poster, id = m.id, kind = "background")
         Box(
             Modifier.fillMaxSize().background(
                 Brush.horizontalGradient(
@@ -437,10 +437,10 @@ private fun TvHero(m: Meta, vm: AppViewModel, focus: FocusRequester) {
                 color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, fontWeight = FontWeight.Bold,
             )
             Cover(
-                m.logo, vm.title(m.name), Modifier.width(300.dp).height(70.dp),
+                m.logo, vm.title(m), Modifier.width(300.dp).height(70.dp),
                 id = m.id, kind = "logo", fit = true,
                 placeholder = {
-                    Text(vm.title(m.name), color = Color.White, fontSize = 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(vm.title(m), color = Color.White, fontSize = 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 },
             )
             Text(metaLine(m), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -540,7 +540,7 @@ fun TvSearchScreen(vm: AppViewModel) {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     gridItems(shown, key = { metaKey(it) }, contentType = { "poster" }) { m ->
-                        PosterCard(m, Modifier.fillMaxWidth(), focusMemory = memory, focusKey = "s:${metaKey(m)}", title = vm.title(m.name)) { vm.openDetail(m) }
+                        PosterCard(m, Modifier.fillMaxWidth(), focusMemory = memory, focusKey = "s:${metaKey(m)}", title = vm.title(m)) { vm.openDetail(m) }
                     }
                 }
             }
@@ -625,8 +625,8 @@ fun TvMyNetcine(vm: AppViewModel) {
                     TvRowTitle("Minha lista")
                     LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         items(list, key = { metaKey(it) }) { m ->
-                            if (m == list.first()) PosterCard(m, Modifier.width(400.dp), fixedLandscape = true, focusMemory = memory, focusKey = "l:${metaKey(m)}", title = vm.title(m.name)) { vm.openDetail(m) }
-                            else PosterCard(m, Modifier.width(150.dp), focusMemory = memory, focusKey = "l:${metaKey(m)}", title = vm.title(m.name)) { vm.openDetail(m) }
+                            if (m == list.first()) PosterCard(m, Modifier.width(400.dp), fixedLandscape = true, focusMemory = memory, focusKey = "l:${metaKey(m)}", title = vm.title(m)) { vm.openDetail(m) }
+                            else PosterCard(m, Modifier.width(150.dp), focusMemory = memory, focusKey = "l:${metaKey(m)}", title = vm.title(m)) { vm.openDetail(m) }
                         }
                     }
                     val f = list.first()
@@ -668,7 +668,7 @@ fun TvMyNetcine(vm: AppViewModel) {
                 LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(histUnique, key = { it.key }, contentType = { "recent" }) { e ->
                         val m = e.toMeta()
-                        PosterCard(m, Modifier.width(230.dp), fixedLandscape = true, focusMemory = memory, focusKey = "h:${e.key}", title = vm.title(m.name)) { vm.openDetail(m) }
+                        PosterCard(m, Modifier.width(230.dp), fixedLandscape = true, focusMemory = memory, focusKey = "h:${e.key}", title = vm.title(m)) { vm.openDetail(m) }
                     }
                 }
             }
@@ -902,7 +902,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
             item {
                 Box(Modifier.fillMaxWidth().height(400.dp).background(Color.Black).clipToBounds()) {
                     Cover(
-                        m.background ?: m.poster, vm.title(m.name), Modifier.fillMaxSize(),
+                        m.background ?: m.poster, vm.title(m), Modifier.fillMaxSize(),
                         fallbackUrl = Artwork.poster(m.poster), id = m.id, kind = "background",
                         fit = Artwork.isChannel(m) || m.background.isNullOrBlank(),
                         plainDark = Artwork.isChannel(m),
@@ -923,7 +923,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                                     // Capa só fora de foco; pausado na mão em foco fica o frame
                                     // parado do trailer no segundo em que pausou.
                                     Cover(
-                                        m.background ?: m.poster, vm.title(m.name), Modifier.fillMaxSize(),
+                                        m.background ?: m.poster, vm.title(m), Modifier.fillMaxSize(),
                                         fallbackUrl = Artwork.poster(m.poster), id = m.id, kind = "background",
                                         fit = Artwork.isChannel(m) || m.background.isNullOrBlank(),
                                         plainDark = Artwork.isChannel(m),
@@ -972,10 +972,10 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         Cover(
-                            m.logo, vm.title(m.name), Modifier.width(320.dp).height(84.dp),
+                            m.logo, vm.title(m), Modifier.width(320.dp).height(84.dp),
                             id = m.id, kind = "logo", fit = true,
                             placeholder = {
-                                Text(vm.title(m.name), color = Color.White, fontSize = 36.sp, lineHeight = 40.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(vm.title(m), color = Color.White, fontSize = 36.sp, lineHeight = 40.sp, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             },
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {

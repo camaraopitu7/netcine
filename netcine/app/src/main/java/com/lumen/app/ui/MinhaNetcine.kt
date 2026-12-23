@@ -127,7 +127,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
                 LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     items(liked, key = { metaKey(it) }, contentType = { "liked" }) { m ->
                         Column(Modifier.width(w)) {
-                            PosterTile(m, w) { vm.openDetail(m) }
+                            PosterTile(m, w, vm.title(m)) { vm.openDetail(m) }
                             Row(
                                 Modifier.fillMaxWidth().clickable { vm.share(m) }.padding(top = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -154,7 +154,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
                 val w = tvWidth(maxWidth, 0.40f, 280.dp)
                 LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(saved, key = { metaKey(it) }, contentType = { "list" }) { m ->
-                        PosterTile(m, w) { vm.openDetail(m) }
+                        PosterTile(m, w, vm.title(m)) { vm.openDetail(m) }
                     }
                 }
             }
@@ -167,7 +167,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
                 val w = tvWidth(maxWidth, 0.30f, 240.dp)
                 LazyRow(contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     items(trailers, key = { metaKey(it) }, contentType = { "trailer" }) { m ->
-                        PosterTile(m, w) { vm.openDetail(m) }
+                        PosterTile(m, w, vm.title(m)) { vm.openDetail(m) }
                     }
                 }
             }
@@ -197,7 +197,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
                     items(behind, key = { metaKey(it) }, contentType = { "behind" }) { m ->
                         Column(Modifier.width(w).bounceClick { vm.openDetail(m) }.clip(RoundedCornerShape(4.dp)).background(Card)) {
                             Cover(
-                                m.poster ?: m.background, m.name, Modifier.fillMaxWidth().aspectRatio(1f / 1.1f),
+                                m.poster ?: m.background, vm.title(m), Modifier.fillMaxWidth().aspectRatio(1f / 1.1f),
                                 id = m.id, kind = "poster",
                             )
                             Text("Saiba mais", fontSize = 15.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp))
@@ -218,9 +218,9 @@ fun MinhaNetcineHome(vm: AppViewModel) {
         if (fan.size == 3) {
             Box(Modifier.fillMaxWidth().height(240.dp), contentAlignment = Alignment.BottomCenter) {
                 Box(Modifier.align(Alignment.BottomCenter).size(240.dp).clip(CircleShape).background(Color(0xFF1C1C1F)))
-                FanCard(fan[0], -9f, (-72).dp, 104.dp)
-                FanCard(fan[2], 9f, 72.dp, 104.dp)
-                FanCard(fan[1], 0f, 0.dp, 126.dp)
+                FanCard(fan[0], vm.title(fan[0]), -9f, (-72).dp, 104.dp)
+                FanCard(fan[2], vm.title(fan[2]), 9f, 72.dp, 104.dp)
+                FanCard(fan[1], vm.title(fan[1]), 0f, 0.dp, 126.dp)
             }
         }
         Box(
@@ -306,11 +306,11 @@ private fun HeadingRow(text: String, onAll: () -> Unit) {
 }
 
 @Composable
-private fun PosterTile(m: Meta, w: Dp, onClick: () -> Unit) {
+private fun PosterTile(m: Meta, w: Dp, title: String, onClick: () -> Unit) {
     // Mesma proporção para tudo na fileira; canal aparece inteiro (fit), com o
     // fundo desfocado preenchendo o retângulo — mesma altura dos vizinhos.
     Cover(
-        m.poster ?: m.background, m.name,
+        m.poster ?: m.background, title,
         Modifier.width(w).aspectRatio(1f / POSTER_RATIO).clip(RoundedCornerShape(4.dp)).bounceClick(onClick = onClick),
         fallbackUrl = m.background, id = m.id, kind = if (Artwork.isChannel(m)) "background" else "poster",
         fit = Artwork.isChannel(m), plainDark = Artwork.isChannel(m),
@@ -327,7 +327,7 @@ private fun ContinueTile(vm: AppViewModel, e: WatchEntry, w: Dp) {
     Column(Modifier.width(w).clip(RoundedCornerShape(6.dp)).background(Color(0xFF1B1B1E))) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f / CONTINUE_RATIO).bounceClick { vm.quickPlay(e.toMeta()) }) {
             Cover(
-                e.poster, vm.title(e.name), Modifier.fillMaxSize(),
+                e.poster, vm.title(e.name, e.id), Modifier.fillMaxSize(),
                 fallbackUrl = e.background, id = e.id, kind = "poster",
             )
             // Sem capa de verdade, a bolinha de play solta no vazio parecia um erro.
@@ -357,11 +357,11 @@ private fun ContinueTile(vm: AppViewModel, e: WatchEntry, w: Dp) {
 @Composable
 private fun RecentTile(vm: AppViewModel, e: WatchEntry, w: Dp) {
     var menu by remember { mutableStateOf(false) }
-    val caption = if (e.type == "series" && e.season > 0) "T${e.season}:E${e.episode} ${vm.title(e.epTitle)}".trim() else vm.title(e.name)
+    val caption = if (e.type == "series" && e.season > 0) "T${e.season}:E${e.episode} ${vm.title(e.epTitle)}".trim() else vm.title(e.name, e.id)
     Column(Modifier.width(w)) {
         Box(Modifier.fillMaxWidth().aspectRatio(RECENT_RATIO).clip(RoundedCornerShape(4.dp)).bounceClick { vm.openDetail(e.toMeta()) }) {
             Cover(
-                e.background, vm.title(e.name), Modifier.fillMaxSize(),
+                e.background, vm.title(e.name, e.id), Modifier.fillMaxSize(),
                 fallbackUrl = e.poster, id = e.id, kind = "background",
             )
             Row(Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -382,11 +382,11 @@ private fun RecentTile(vm: AppViewModel, e: WatchEntry, w: Dp) {
 }
 
 @Composable
-private fun FanCard(m: Meta, angle: Float, dx: Dp, w: Dp) {
+private fun FanCard(m: Meta, title: String, angle: Float, dx: Dp, w: Dp) {
     Box(
         Modifier.graphicsLayer { translationX = dx.toPx(); rotationZ = angle }
             .width(w).aspectRatio(1f / POSTER_RATIO).clip(RoundedCornerShape(6.dp)),
     ) {
-        Cover(m.poster ?: m.background, m.name, Modifier.fillMaxSize(), id = m.id, kind = "poster")
+        Cover(m.poster ?: m.background, title, Modifier.fillMaxSize(), id = m.id, kind = "poster")
     }
 }

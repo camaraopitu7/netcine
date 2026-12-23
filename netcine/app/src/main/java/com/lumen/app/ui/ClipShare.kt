@@ -55,9 +55,9 @@ import com.lumen.app.PlayRequest
 data class ShareMoment(val startMs: Long, val endMs: Long, val clipUri: Uri?)
 
 /**
- * Tela "Compartilhar momento": prévia vertical do momento, título, horário de
- * início e a fileira de ações. O compartilhamento é sempre por LINK; o arquivo
- * MP4 exportado só entra como alternativa quando o alvo de texto não resolve.
+ * Tela "Compartilhar momento": prévia vertical do momento, título e a fileira
+ * de ações. O compartilhamento é sempre por LINK; o arquivo MP4 exportado só
+ * entra como alternativa quando o alvo de texto não resolve.
  */
 @Composable
 fun ClipShare(
@@ -70,8 +70,8 @@ fun ClipShare(
     val context = LocalContext.current
     val link = remember(req, startMs, endMs) { ClipLink.build(req, startMs, endMs) }
     val title = remember(req) { ClipLink.momentTitle(req) }
-    val shareText = remember(title, startMs, link) {
-        "$title — começa em ${ClipLink.time(startMs)}\n$link"
+    val shareText = remember(title, link) {
+        "$title\n$link"
     }
     BackHandler(enabled = true) { onDismiss() }
 
@@ -162,16 +162,6 @@ fun ClipShare(
         val previewTop = h * 0.127f
         val actionsTop = h * 0.7621f - 24.dp
 
-        // Título do topo, centralizado.
-        Text(
-            "Compartilhar momento",
-            color = Color.White,
-            fontSize = 21.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            modifier = Modifier.align(Alignment.TopCenter).offset(y = h * (19f / 375f)),
-        )
-
         // Pular: pílula escura no canto superior direito, volta ao player.
         Box(
             Modifier.align(Alignment.TopEnd)
@@ -230,16 +220,6 @@ fun ClipShare(
             maxLines = 1,
             textAlign = TextAlign.Center,
             modifier = Modifier.align(Alignment.TopCenter).offset(y = h * 0.6184f - 12.dp),
-        )
-
-        // Horário real em que o trecho começa.
-        Text(
-            "Começa em ${ClipLink.time(startMs)}",
-            color = Color(0xFFB0B0B0),
-            fontSize = 18.sp,
-            maxLines = 1,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.align(Alignment.TopCenter).offset(y = h * 0.6923f - 11.dp),
         )
 
         // Fileira de ações: 5 colunas de 96dp com 2dp entre elas → centros a cada 98dp.

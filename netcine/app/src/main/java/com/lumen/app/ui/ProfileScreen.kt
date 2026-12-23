@@ -307,7 +307,7 @@ private fun ListPage(vm: AppViewModel) {
                             meta = m,
                             onOpen = { if (!edit) vm.openDetail(m) },
                             onPlay = { if (edit) vm.toggleList(m) else vm.quickPlay(m) },
-                            title = vm.title(m.name),
+                            title = vm.title(m),
                             icon = if (edit) "close" else "play",
                         )
                     }
@@ -333,13 +333,13 @@ private fun HistoryPage(vm: AppViewModel) {
             ) {
                 Box(Modifier.width(120.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp))) {
                     Cover(
-                        e.background, vm.title(e.name), Modifier.fillMaxSize(),
+                        e.background, vm.title(e.name, e.id), Modifier.fillMaxSize(),
                         fallbackUrl = Artwork.poster(e.poster), id = e.id, kind = "background",
                     )
                     ProgressLine(if (e.done) 1f else frac, Modifier.align(Alignment.BottomCenter))
                 }
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text(vm.title(e.name), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(vm.title(e.name, e.id), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val sub = (if (e.type == "series" && e.season > 0) "T${e.season}:E${e.episode} · " else "") +
                         (if (e.done) "Assistido" else "${(frac * 100).toInt()}% assistido")
                     Text(sub, color = Muted, fontSize = 12.5.sp)

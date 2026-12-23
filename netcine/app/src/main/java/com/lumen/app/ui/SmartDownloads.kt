@@ -292,9 +292,9 @@ private fun ProfileSpaceRow(vm: AppViewModel, name: String) {
 fun WifiPromptDialog(vm: AppViewModel) {
     val p = vm.wifiPrompt ?: return
     val what = when {
-        p.season > 0 -> "${vm.seasonLabel(p.m, p.season)} de ${vm.title(p.m.name)}"
-        p.video != null && p.video.season > 0 -> "${vm.title(p.m.name)} · T${p.video.season}:E${p.video.episode}"
-        else -> vm.title(p.m.name)
+        p.season > 0 -> "${vm.seasonLabel(p.m, p.season)} de ${vm.title(p.m)}"
+        p.video != null && p.video.season > 0 -> "${vm.title(p.m)} · T${p.video.season}:E${p.video.episode}"
+        else -> vm.title(p.m)
     }
     Dialog(
         onDismissRequest = { vm.wifiPromptWait() },

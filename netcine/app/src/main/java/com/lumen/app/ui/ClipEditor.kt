@@ -339,9 +339,40 @@ fun ClipEditor(
         val minOutlinePx = with(density) { 24.dp.toPx() }
         val outLeft = leftPx
         val outRight = rightPx.coerceAtLeast(leftPx + minOutlinePx)
+        val curStart by rememberUpdatedState(selStart)
+        val curEnd by rememberUpdatedState(selEnd)
         Box(
             Modifier.offset { IntOffset(outLeft.roundToInt(), with(density) { outlineTop.toPx() }.roundToInt()) }
                 .size(with(density) { (outRight - outLeft).toDp() }, outlineH)
+                .pointerInput(wPx, windowSpan, windowStart, windowEnd, minLen) {
+                    var anchorStart = 0L
+                    var anchorEnd = 0L
+                    var accPx = 0f
+                    fun release() {
+                        val s = curStart
+                        runCatching { exo.seekTo(s) }
+                        pos = s
+                    }
+                    detectDragGestures(
+                        onDragStart = {
+                            anchorStart = curStart
+                            anchorEnd = curEnd
+                            accPx = 0f
+                        },
+                        onDragEnd = { release() },
+                        onDragCancel = { release() },
+                    ) { change, dragAmount ->
+                        change.consume()
+                        accPx += dragAmount.x
+                        val len = (anchorEnd - anchorStart).coerceAtLeast(minLen)
+                        val deltaMs = (accPx / wPx.coerceAtLeast(1f) * windowSpan).toLong()
+                        val lo = windowStart
+                        val hi = (windowEnd - len).coerceAtLeast(lo)
+                        val ns = (anchorStart + deltaMs).coerceIn(lo, hi)
+                        selStart = ns
+                        selEnd = ns + len
+                    }
+                }
                 .border(2.dp, ClipOutline, RoundedCornerShape(12.dp)),
         )
 

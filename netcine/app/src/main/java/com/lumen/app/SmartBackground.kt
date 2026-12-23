@@ -140,7 +140,7 @@ class DownloadService : Service() {
                         idle = 0
                         val known = active.filter { it.progress >= 0 }
                         val pct = if (known.isEmpty()) -1 else known.sumOf { it.progress } / known.size
-                        val text = if (active.size == 1) "Baixando ${vm.title(active[0].name)}" else "Baixando ${active.size} títulos"
+                        val text = if (active.size == 1) "Baixando ${vm.title(active[0].name, active[0].id)}" else "Baixando ${active.size} títulos"
                         runCatching { nm.notify(NOTIF_ID, build(text, pct)) }
                     }
                     delay(1500)

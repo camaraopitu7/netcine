@@ -70,6 +70,8 @@ data class NotifItem(
 private const val LOCAL_PROFILE = "perfil"
 private const val GB = 1024f * 1024f * 1024f
 private val SEARCH_SPACES = Regex("\\s+")
+private const val TITLE_BATCH = 25
+private const val TITLE_RETRY_MS = 10 * 60 * 1000L
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = Repository(app)
@@ -408,6 +410,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         Translator.init(app)
+        TitleLocalizer.init(app)
         TrailerSources.init(app)
         ProfilePrefs.init(app)
         IconCast.init(app)
@@ -459,13 +462,119 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Título em português quando existe versão consagrada no Brasil (dicionário em
-     * [Titles]); qualquer outro nome fica no idioma original. Nomes nunca passam
-     * pela tradução automática, que estragava títulos como "It: Bem-vindos a Derry".
+     * Título oficial no Brasil quando conhecido. Os títulos resolvidos pelo
+     * IMDb ficam em [TitleLocalizer] (memória + aparelho) e a tabela curada em
+     * [Titles] serve de reserva imediata/offline. Nomes nunca passam pela
+     * tradução automática, que estragava títulos como "It: Bem-vindos a Derry".
+     *
+     * [titleTick] é lido aqui para a tela recompor assim que um lote do IMDb
+     * chega; o trabalho de rede roda em segundo plano, sem travar a abertura.
      */
+    var titleTick by mutableIntStateOf(0); private set
+    private val titleLock = Any()
+    private val titleQueue = LinkedHashMap<String, String>()
+    private val titleFailedAt = ConcurrentHashMap<String, Long>()
+    private var titleJob: Job? = null
+
+    private fun hasInternetNow(): Boolean {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun queueTitle(id: String?, name: String?): Boolean {
+        val imdb = Artwork.imdbId(id)?.lowercase() ?: return false
+        val raw = name?.trim().orEmpty()
+        if (raw.isEmpty() || TitleLocalizer.has(imdb)) return false
+        val now = System.currentTimeMillis()
+        synchronized(titleLock) {
+            if (titleQueue.containsKey(imdb)) return false
+            val failed = titleFailedAt[imdb]
+            if (failed != null && now - failed < TITLE_RETRY_MS) return false
+            titleQueue[imdb] = raw
+        }
+        return true
+    }
+
+    private fun ensureTitle(id: String?, name: String?) {
+        if (queueTitle(id, name)) startTitleWorker()
+    }
+
+    private fun ensureTitles(items: List<Meta>) {
+        var queued = false
+        for (m in items) if (queueTitle(m.id, m.name)) queued = true
+        if (queued) startTitleWorker()
+    }
+
+    /** Um lote por vez (até 25 ids), com espera curta para juntar vários pedidos da mesma tela. */
+    private fun startTitleWorker() {
+        synchronized(titleLock) {
+            if (titleJob?.isActive == true || titleQueue.isEmpty()) return
+            titleJob = viewModelScope.launch(safeHandler) {
+                try {
+                    delay(80)
+                    while (isActive) {
+                        val batch = synchronized(titleLock) {
+                            if (titleQueue.isEmpty()) return@launch
+                            val out = LinkedHashMap<String, String>()
+                            val it = titleQueue.entries.iterator()
+                            while (it.hasNext() && out.size < TITLE_BATCH) {
+                                val e = it.next()
+                                out[e.key] = e.value
+                                it.remove()
+                            }
+                            out
+                        }
+                        if (batch.isEmpty()) break
+                        val now = System.currentTimeMillis()
+                        if (!hasInternetNow()) {
+                            batch.keys.forEach { titleFailedAt[it] = now }
+                            continue
+                        }
+                        val got = runCatching { TitleLocalizer.fetch(batch) }.getOrDefault(emptyMap())
+                        if (got.isNotEmpty()) {
+                            TitleLocalizer.remember(batch, got)
+                            got.keys.forEach { titleFailedAt.remove(it) }
+                            titleTick++
+                        }
+                        // Ids sem resultado também entram em espera para não repetir
+                        // a consulta a cada recomposição enquanto o add-on estiver fora.
+                        val done = System.currentTimeMillis()
+                        batch.keys.forEach { if (it !in got) titleFailedAt[it] = done }
+                    }
+                } finally {
+                    synchronized(titleLock) { titleJob = null }
+                    startTitleWorker()
+                }
+            }
+        }
+    }
+
+    /** Quando a rede volta, tenta de novo os títulos que ficaram sem consulta. */
+    private fun retryTitles() {
+        titleFailedAt.clear()
+        titleTick++
+    }
+
     fun title(name: String?): String {
-        if (name.isNullOrBlank()) return ""
-        return Titles.localizeName(name)
+        titleTick
+        return TitleLocalizer.localizeName(name)
+    }
+
+    /** Título de um [Meta]: usa o id IMDb, enfileira a consulta se faltar e cai na reserva curada. */
+    fun title(m: Meta): String {
+        titleTick
+        ensureTitle(m.id, m.name)
+        return TitleLocalizer.localizeName(m.name, m.id, m.releaseInfo, m.genres)
+    }
+
+    /** Para entradas salvas (histórico, lista, downloads) que guardam nome + id do título. */
+    fun title(name: String?, id: String?): String {
+        titleTick
+        ensureTitle(id, name)
+        return TitleLocalizer.localizeName(name, id)
     }
 
     private suspend fun ensurePt(text: String?) {
@@ -486,6 +595,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Traduz em segundo plano a sinopse e as sinopses dos primeiros episódios do título aberto. */
     private fun warmTranslations(m: Meta) {
+        ensureTitles(listOf(m))
         val texts = ArrayList<String>()
         // Nomes de títulos e de episódios não passam pela tradução automática:
         // só entram aqui os textos de sinopse.
@@ -535,6 +645,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Aquece os títulos (e algumas sinopses) de uma lista que acabou de chegar do catálogo. */
     private fun warmCatalogTranslations(items: List<Meta>) {
+        if (items.isNotEmpty()) ensureTitles(items.take(80))
         val texts = ArrayList<String>()
         items.take(36).forEach { m ->
             val d = Synopsis.short(m.description) ?: return@forEach
@@ -3228,6 +3339,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun onWifiBack() {
+        retryTitles()
         resumeWaiting()
         smartTick()
     }
@@ -4113,9 +4225,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
             val allEps = if (video != null) sortedVideos(m) else emptyList()
             val entry = historyFor(m, video) ?: entryFor(key)
+            ensureTitle(m.id, m.name)
             val title = if (video != null) {
                 "T${video.season}:E${video.episode} \"${Titles.localizeName(video.title)}\""
-            } else Titles.localizeName(m.name)
+            } else TitleLocalizer.localizeName(m.name, m.id, m.releaseInfo, m.genres)
             currentCoroutineContext().ensureActive()
             if (playInfos.size >= 24 && key !in playInfos) playInfos.clear()
             playInfos[key] = PlayInfo(
@@ -4124,7 +4237,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 epTitle = video?.title ?: "", live = live, source = s, releaseInfo = m.releaseInfo,
             )
             val clip = activeClip?.takeIf { !live && it.second > it.first }
-            val localName = Titles.localizeName(m.name)
+            val localName = TitleLocalizer.localizeName(m.name, m.id, m.releaseInfo, m.genres)
             playing = PlayRequest(
                 url = s.url,
                 title = title,

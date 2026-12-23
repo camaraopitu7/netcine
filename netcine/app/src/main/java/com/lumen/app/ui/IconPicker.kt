@@ -263,6 +263,7 @@ fun IconPickerScreen(
                 items(state.rows, key = { "row_${metaStateKey(it)}" }) { meta ->
                     PickerTitleRow(
                         meta = meta,
+                        title = vm.title(meta),
                         currentSpec = currentSpec,
                         onPick = onPicked,
                         onEmpty = { key -> state.removeRow(key, scope, vm) },
@@ -418,6 +419,7 @@ private fun HistoryTile(
 @Composable
 private fun PickerTitleRow(
     meta: Meta,
+    title: String,
     currentSpec: String?,
     onPick: (AvatarHistoryItem) -> Unit,
     onEmpty: (String) -> Unit,
@@ -460,7 +462,7 @@ private fun PickerTitleRow(
     }
     Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
         PickerTitleLogo(
-            title = meta.name,
+            title = title,
             logoUrl = logoUrl,
             modifier = Modifier.padding(horizontal = 18.dp),
         )
@@ -476,7 +478,7 @@ private fun PickerTitleRow(
                         val item = AvatarHistoryItem(
                             spec = "icon|${ch.url}",
                             label = ch.name,
-                            title = meta.name,
+                            title = title,
                         )
                         CharacterTile(
                             character = ch,

@@ -360,7 +360,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                             .onSizeChanged { headerPx = it.height },
                     ) {
                         Cover(
-                            m.background ?: m.poster, vm.title(m.name), Modifier.fillMaxSize(),
+                            m.background ?: m.poster, vm.title(m), Modifier.fillMaxSize(),
                             fallbackUrl = if (Artwork.isChannel(m)) Artwork.background(m.background) else Artwork.poster(m.poster),
                             id = m.id, kind = "background",
                             fit = Artwork.isChannel(m) || m.background.isNullOrBlank(),
@@ -386,7 +386,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                                         // do título. Pausado na mão em foco, o próprio frame do trailer
                                         // fica parado no segundo em que pausou.
                                         Cover(
-                                            m.background ?: m.poster, vm.title(m.name), Modifier.fillMaxSize(),
+                                            m.background ?: m.poster, vm.title(m), Modifier.fillMaxSize(),
                                             fallbackUrl = if (Artwork.isChannel(m)) Artwork.background(m.background) else Artwork.poster(m.poster),
                                             id = m.id, kind = "background",
                                             fit = Artwork.isChannel(m) || m.background.isNullOrBlank(),
@@ -457,7 +457,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                             letterSpacing = 0.2.sp,
                         )
                         Text(
-                            vm.title(m.name),
+                            vm.title(m),
                             color = Color.White,
                             fontSize = if (BuildConfig.TV) 34.sp else 28.sp,
                             lineHeight = if (BuildConfig.TV) 38.sp else 31.sp,
@@ -682,7 +682,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                             .padding(horizontal = if (BuildConfig.TV) 48.dp else 16.dp, vertical = 5.dp),
                         horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 16.dp else 10.dp),
                     ) {
-                        rows[i].forEach { s -> PosterCard(s, Modifier.weight(1f), fixedLandscape = land, title = vm.title(s.name)) { vm.openDetail(s) } }
+                        rows[i].forEach { s -> PosterCard(s, Modifier.weight(1f), fixedLandscape = land, title = vm.title(s)) { vm.openDetail(s) } }
                         repeat(cols - rows[i].size) { Box(Modifier.weight(1f)) }
                     }
                 }
@@ -702,7 +702,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                             .padding(horizontal = if (BuildConfig.TV) 48.dp else 16.dp, vertical = 5.dp),
                         horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 16.dp else 10.dp),
                     ) {
-                        rows[i].forEach { s -> PosterCard(s, Modifier.weight(1f), fixedLandscape = land, title = vm.title(s.name)) { vm.openDetail(s) } }
+                        rows[i].forEach { s -> PosterCard(s, Modifier.weight(1f), fixedLandscape = land, title = vm.title(s)) { vm.openDetail(s) } }
                         repeat(cols - rows[i].size) { Box(Modifier.weight(1f)) }
                     }
                 }

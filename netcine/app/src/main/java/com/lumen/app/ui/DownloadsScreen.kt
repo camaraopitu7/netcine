@@ -322,12 +322,12 @@ private fun GroupRow(vm: AppViewModel, g: DlGroup, editing: Boolean) {
     ) {
         Box(Modifier.width(150.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(3.dp)).background(Color(0xFF1C1C1C))) {
             Cover(
-                g.rep.background ?: g.rep.poster, vm.title(g.name), Modifier.fillMaxSize(),
+                g.rep.background ?: g.rep.poster, vm.title(g.rep.name, g.rep.id), Modifier.fillMaxSize(),
                 fallbackUrl = g.rep.poster, id = g.id, kind = "background",
             )
         }
         Column(Modifier.weight(1f).padding(start = 14.dp, end = 6.dp)) {
-            Text(vm.title(g.name), fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(vm.title(g.rep.name, g.rep.id), fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
                 countLabel(g.items) + (bytes?.let { " | ${fmtSize(it)}" } ?: ""),
                 color = Muted, fontSize = 17.sp, modifier = Modifier.padding(top = 2.dp),
@@ -360,7 +360,7 @@ private fun TitleDownloads(vm: AppViewModel, id: String, onBack: () -> Unit) {
         }
     }
     LaunchedEffect(items.isEmpty()) { if (items.isEmpty()) onBack() }
-    val title = items.firstOrNull()?.let { vm.title(it.name) } ?: ""
+    val title = items.firstOrNull()?.let { vm.title(it.name, it.id) } ?: ""
     val doneItems = items.filter { it.status == "done" }
     var sizes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     LaunchedEffect(doneItems) {
@@ -379,7 +379,7 @@ private fun TitleDownloads(vm: AppViewModel, id: String, onBack: () -> Unit) {
                 ) {
                     Box(Modifier.width(150.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(3.dp)).background(Color(0xFF1C1C1C))) {
                         Cover(
-                            d.background ?: d.poster, vm.title(d.name), Modifier.fillMaxSize(),
+                            d.background ?: d.poster, vm.title(d.name, d.id), Modifier.fillMaxSize(),
                             fallbackUrl = d.poster, id = d.id, kind = "background",
                         )
                         if (done) Box(Modifier.align(Alignment.Center)) { PlayCircle(30.dp) }
@@ -391,7 +391,7 @@ private fun TitleDownloads(vm: AppViewModel, id: String, onBack: () -> Unit) {
                         }
                     }
                     Column(Modifier.weight(1f).padding(start = 14.dp, end = 6.dp)) {
-                        val t = if (d.isEpisode) "${d.episode}. ${vm.title(d.epTitle).ifBlank { "Episódio ${d.episode}" }}" else vm.title(d.name)
+                        val t = if (d.isEpisode) "${d.episode}. ${vm.title(d.epTitle).ifBlank { "Episódio ${d.episode}" }}" else vm.title(d.name, d.id)
                         Text(t, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         val sub = when (d.status) {
                             "done" -> (if (d.isEpisode) "T${d.season} | " else "") + (sizes[d.key]?.let { fmtSize(it) } ?: "Baixado")
@@ -432,21 +432,21 @@ internal fun Fan(vm: AppViewModel, scale: Float = 1f) {
     Box(Modifier.fillMaxWidth().height((270 * scale).dp).padding(top = 10.dp), contentAlignment = Alignment.BottomCenter) {
         Box(Modifier.align(Alignment.BottomCenter).size((250 * scale).dp).clip(CircleShape).background(Color(0xFF2A2A2D)))
         if (picked.size >= 3) {
-            FanPoster(picked[0], -9f, (-72 * scale).dp, (110 * scale).dp)
-            FanPoster(picked[2], 9f, (72 * scale).dp, (110 * scale).dp)
-            FanPoster(picked[1], 0f, 0.dp, (132 * scale).dp)
+            FanPoster(vm, picked[0], -9f, (-72 * scale).dp, (110 * scale).dp)
+            FanPoster(vm, picked[2], 9f, (72 * scale).dp, (110 * scale).dp)
+            FanPoster(vm, picked[1], 0f, 0.dp, (132 * scale).dp)
         }
     }
 }
 
 @Composable
-private fun FanPoster(m: Meta, angle: Float, dx: Dp, w: Dp) {
+private fun FanPoster(vm: AppViewModel, m: Meta, angle: Float, dx: Dp, w: Dp) {
     Box(
         Modifier.graphicsLayer { translationX = dx.toPx(); rotationZ = angle }
             .width(w).aspectRatio(1f / 1.45f).clip(RoundedCornerShape(6.dp)),
     ) {
         Cover(
-            m.poster, m.name, Modifier.fillMaxSize(),
+            m.poster, vm.title(m), Modifier.fillMaxSize(),
             fallbackUrl = m.background, id = m.id, kind = "poster",
         )
     }

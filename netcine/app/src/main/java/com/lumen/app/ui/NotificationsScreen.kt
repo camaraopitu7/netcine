@@ -95,7 +95,7 @@ private fun NotifRow(vm: AppViewModel, n: NotifItem) {
                 .clip(RoundedCornerShape(4.dp)).background(Color(0xFF1C1C1C)),
         ) {
             Cover(
-                n.thumb, vm.title(n.meta.name).ifBlank { n.title }, Modifier.fillMaxSize(),
+                n.thumb, vm.title(n.meta).ifBlank { n.title }, Modifier.fillMaxSize(),
                 fallbackUrl = n.meta.poster, id = n.id, kind = "background",
             )
         }

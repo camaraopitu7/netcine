@@ -1,5 +1,6 @@
 package com.lumen.app.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -7,7 +8,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.lifecycle.Lifecycle
@@ -17,6 +20,7 @@ import kotlin.math.abs
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -206,7 +211,7 @@ fun ClipsScreen(vm: AppViewModel) {
                 },
             ) {
                 Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (clip == null) 1f else cover }) {
-                    MovingCover(m.poster ?: m.background, vm.title(m.name), m.id, Modifier.fillMaxSize())
+                    MovingCover(m.poster ?: m.background, vm.title(m), m.id, Modifier.fillMaxSize())
                 }
                 // Enquanto o trailer é procurado/resolvido, mostra que algo está
                 // acontecendo em vez de deixar a capa parada sem nenhum sinal.
@@ -248,13 +253,14 @@ fun ClipsScreen(vm: AppViewModel) {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        vm.title(m.name),
+                        vm.title(m),
                         fontSize = if (com.lumen.app.BuildConfig.TV) 38.sp else 28.sp,
                         lineHeight = if (com.lumen.app.BuildConfig.TV) 42.sp else 32.sp,
                         fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.quietClick { vm.openDetail(m) },
                     )
                     if (m.genres.isNotEmpty()) Text(m.genres.take(3).joinToString(" • ") { genrePt(it) }, color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
-                    vm.pt(Synopsis.short(m.description))?.let { Text(it, color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp) }
+                    vm.pt(Synopsis.short(m.description))?.let { ExpandableSynopsis(it, m.id) }
                     if (current && clip == null && !vm.trailerPending(m)) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Sem trailer disponível para este título.", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
@@ -303,6 +309,73 @@ fun ClipsScreen(vm: AppViewModel) {
                 .background(Color.Black.copy(alpha = 0.5f)).bounceClick { TrailerSound.toggle() },
             contentAlignment = Alignment.Center,
         ) { LIcon(if (sound) "volume" else "mute", Color.White, 22.dp) }
+    }
+}
+
+/** Clique sem ondulação, para textos sobre o vídeo não piscarem ao tocar. */
+@Composable
+private fun Modifier.quietClick(enabled: Boolean = true, onClick: () -> Unit): Modifier {
+    val source = remember { MutableInteractionSource() }
+    return clickable(interactionSource = source, indication = null, enabled = enabled, onClick = onClick)
+}
+
+/**
+ * Sinopse curta dos Clipes: recolhida em 2 linhas com "... mais" no fim da
+ * segunda linha; tocar no texto ou em "mais" expande tudo com animação suave,
+ * e tocar de novo recolhe.
+ */
+@Composable
+private fun ExpandableSynopsis(text: String, resetKey: Any?) {
+    var expanded by remember(resetKey, text) { mutableStateOf(false) }
+    var overflow by remember(resetKey, text) { mutableStateOf(false) }
+    val body = Color.White.copy(alpha = 0.8f)
+    Box(
+        Modifier.fillMaxWidth()
+            .clipToBounds()
+            .animateContentSize(tween(280))
+            .quietClick(enabled = expanded || overflow) { expanded = !expanded },
+    ) {
+        if (expanded) {
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    text,
+                    color = body,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                )
+                Text(
+                    "menos",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.End).padding(top = 2.dp),
+                )
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text,
+                    color = body,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { overflow = it.hasVisualOverflow },
+                    modifier = Modifier.weight(1f),
+                )
+                if (overflow) {
+                    Text(
+                        "mais",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+            }
+        }
     }
 }
 
