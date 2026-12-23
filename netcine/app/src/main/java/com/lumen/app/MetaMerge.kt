@@ -241,6 +241,7 @@ internal fun combineMeta(a: Meta, b: Meta): Meta {
         director = best.director ?: other.director,
         ageRating = best.ageRating ?: other.ageRating,
         posterShape = best.posterShape ?: other.posterShape,
+        originalLanguage = best.originalLanguage ?: other.originalLanguage,
     )
 }
 

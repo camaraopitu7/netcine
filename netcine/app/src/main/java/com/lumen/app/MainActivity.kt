@@ -302,19 +302,20 @@ private fun MainContent(vm: AppViewModel) {
     // Enquanto o player prepara, o primeiro voltar só cancela o carregamento e
     // permanece nos detalhes; o segundo é que sai da tela.
     ImeBackHandler(enabled = playing == null && vm.preparing) { vm.cancelPreparing() }
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail != null) { vm.closeDetail() }
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && vm.downloadsOpen) { vm.downloadsOpen = false }
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && vm.downloadsOpen && vm.dlSub != null) { vm.dlSub = null }
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && vm.notifOpen) { vm.notifOpen = false }
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && !vm.downloadsOpen && vm.tab == 3 && vm.page != null) { vm.backPage() }
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && !vm.downloadsOpen && vm.tab == 0 && vm.homeFilter != null) { vm.homeFilter = null }
+    val noOverlay = !vm.showProfileSheet && !vm.notifOpen && vm.dlSub == null
+    ImeBackHandler(enabled = playing == null && !vm.preparing && detail != null && noOverlay) { vm.closeDetail() }
+    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && vm.downloadsOpen && noOverlay) { vm.downloadsOpen = false }
+    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && vm.downloadsOpen && vm.dlSub != null && !vm.showProfileSheet && !vm.notifOpen) { vm.dlSub = null }
+    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && vm.notifOpen && !vm.showProfileSheet) { vm.notifOpen = false }
+    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && !vm.notifOpen && vm.dlSub == null && !vm.downloadsOpen && vm.tab == 3 && vm.page != null && !vm.showProfileSheet) { vm.backPage() }
+    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && !vm.notifOpen && vm.dlSub == null && !vm.downloadsOpen && vm.tab == 0 && vm.homeFilter != null && !vm.showProfileSheet) { vm.homeFilter = null }
     // Na aba Buscar, o primeiro voltar (botão ou gesto) limpa a pesquisa e volta
     // para a tela inicial de sugestões; só o próximo voltar sai da aba.
     val searchHasText = vm.tab == 2 && vm.query.isNotBlank()
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && !vm.downloadsOpen && searchHasText) {
+    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && !vm.notifOpen && vm.dlSub == null && !vm.downloadsOpen && searchHasText && !vm.showProfileSheet) {
         vm.onQuery("")
     }
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && !vm.downloadsOpen && vm.tab != 0 && vm.page == null && !searchHasText) { vm.goBackTab() }
+    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && !vm.notifOpen && vm.dlSub == null && !vm.downloadsOpen && vm.tab != 0 && vm.page == null && !searchHasText && !vm.showProfileSheet) { vm.goBackTab() }
 
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -331,7 +332,7 @@ private fun MainContent(vm: AppViewModel) {
         // Guarda rolagem, filtros e estado de cada aba: trocar de aba não recria tudo do zero.
         val tabState = rememberSaveableStateHolder()
         // Na TV, o que está por trás de uma tela aberta não pode receber o foco das setas.
-        val behind = detail != null || vm.downloadsOpen || playing != null || vm.showProfileSheet
+        val behind = detail != null || vm.downloadsOpen || vm.notifOpen || playing != null || vm.showProfileSheet
         Box(
             Modifier.fillMaxSize()
                 .then(if (BuildConfig.TV) Modifier.tvFocusGate(behind) else Modifier)
@@ -369,6 +370,7 @@ private fun MainContent(vm: AppViewModel) {
         // Downloads: abre por cima da aba atual deslizando pela lateral; a barra de baixo continua visível.
         AnimatedVisibility(
             visible = vm.downloadsOpen && detail == null && playing == null,
+            modifier = if (BuildConfig.TV) Modifier.tvFocusGate(!vm.downloadsOpen || detail != null || playing != null) else Modifier,
             enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it },
             exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
         ) {
@@ -380,6 +382,7 @@ private fun MainContent(vm: AppViewModel) {
         // Notificações: abre por cima, igual à tela de Downloads.
         AnimatedVisibility(
             visible = vm.notifOpen && detail == null && playing == null,
+            modifier = if (BuildConfig.TV) Modifier.tvFocusGate(!vm.notifOpen || detail != null || playing != null) else Modifier,
             enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it },
             exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
         ) {
@@ -407,6 +410,7 @@ private fun MainContent(vm: AppViewModel) {
         // internas ele já aparece pronto, para não piscar a Minha Netcine atrás.
         AnimatedVisibility(
             visible = vm.showProfileSheet,
+            modifier = if (BuildConfig.TV) Modifier.tvFocusGate(!vm.showProfileSheet) else Modifier,
             enter = if (vm.profileSheetInstant) EnterTransition.None
             else fadeIn(tween(180)) + slideInVertically(tween(Motion.EnterMs, easing = Motion.Push)) { it },
             exit = fadeOut(tween(180)) + slideOutVertically(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
@@ -423,6 +427,7 @@ private fun MainContent(vm: AppViewModel) {
         LaunchedEffect(detail) { if (detail != null) shownDetail = detail }
         AnimatedVisibility(
             visible = detail != null,
+            modifier = if (BuildConfig.TV) Modifier.tvFocusGate(detail == null || playing != null || vm.showProfileSheet) else Modifier,
             enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it },
             exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
         ) {
@@ -442,6 +447,7 @@ private fun MainContent(vm: AppViewModel) {
         LaunchedEffect(playing) { if (playing != null) shownPlaying = playing }
         AnimatedVisibility(
             visible = playing != null,
+            modifier = if (BuildConfig.TV) Modifier.tvFocusGate(playing == null) else Modifier,
             enter = fadeIn(tween(Motion.EnterMs, easing = Motion.Decel)) +
                 scaleIn(tween(Motion.EnterMs, easing = Motion.Push), initialScale = 0.96f),
             exit = fadeOut(tween(Motion.ExitMs)) +
@@ -458,7 +464,6 @@ private fun MainContent(vm: AppViewModel) {
                     onPrefetchNext = { vm.prefetchNext() },
                     onWarmEpisode = { id -> vm.warmEpisode(id) },
                     onAdChoice = { on -> vm.setAdForCurrentTitle(on) },
-                    onAdSource = { pos -> vm.switchToAdSource(pos) },
                     onEpisode = { id -> vm.playEpisode(id) },
                     onFail = { resumeAt -> vm.onPlayerFailed(resumeAt) },
                     profile = vm.user?.name,
@@ -504,9 +509,9 @@ private fun TabScreen(vm: AppViewModel, tab: Int) {
 private fun ToastHost(vm: AppViewModel) {
     val msg = vm.toastMsg
     var last by remember { mutableStateOf("") }
-    if (msg != null) last = msg
     LaunchedEffect(msg) {
         if (msg != null) {
+            last = msg
             // Mensagens longas ficam mais tempo na tela.
             kotlinx.coroutines.delay((1800L + msg.length * 55L).coerceAtMost(8000L))
             vm.clearToast()

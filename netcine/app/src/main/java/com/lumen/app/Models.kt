@@ -90,6 +90,8 @@ data class Meta(
     val ageRating: String? = null,
     /** Formato da arte informado pelo add-on ("poster", "landscape"...). */
     val posterShape: String? = null,
+    /** Idioma original da obra (código ISO de 2 letras, ex.: "pt", "en", "ko"). */
+    val originalLanguage: String? = null,
 )
 
 /** Item da aba "Trailers e mais": vídeo de uma fonte de terceiros com rótulo, duração e miniatura. */
@@ -137,6 +139,8 @@ data class StreamItem(
     val provider: String = "",
     /** A URL entrega playlist HLS (mesmo quando o caminho não termina em .m3u8). */
     val hls: Boolean = false,
+    /** A URL entrega manifesto DASH (.mpd): o player usa o leitor DASH. */
+    val dash: Boolean = false,
 )
 
 data class SubtitleItem(val lang: String, val url: String)
@@ -161,14 +165,16 @@ data class PlayRequest(
     val art: String? = null,
     val hasNext: Boolean = false,
     val adOn: Boolean = false,
-    /** A fonte escolhida já é, por si, uma versão com audiodescrição. */
-    val adSource: Boolean = false,
     /** Canal ao vivo: sem barra de tempo, indicador AO VIVO e buffer curto. */
     val live: Boolean = false,
     /** Classificação indicativa (para o selo do começo do episódio e da tela bloqueada). */
     val ageRating: String? = null,
     /** Fonte HLS: o player escolhe o leitor de playlist em vez do progressivo. */
     val hls: Boolean = false,
+    /** Fonte DASH (.mpd): o player escolhe o leitor DASH. */
+    val dash: Boolean = false,
+    /** Idioma original da obra, para marcar a faixa correspondente no menu de idiomas. */
+    val originalLanguage: String? = null,
     /** Identidade do título para o link compartilhado do momento. */
     val metaId: String = "",
     val metaType: String = "",
@@ -228,6 +234,10 @@ private val GENRES_PT = mapOf(
     "anime series" to "Série de anime", "anime movie" to "Filme de anime", "dorama" to "Dorama", "novela" to "Novela",
 )
 
+private val GENRE_SPLIT_RE = Regex("\\s*(?:&|,|/|\\band\\b|\\be\\b)\\s*", RegexOption.IGNORE_CASE)
+private val DIGITS_RE = Regex("(\\d+)")
+private val ISO_DATE_RE = Regex("^(\\d{4})-(\\d{2})-(\\d{2})")
+
 fun genrePt(g: String): String {
     val raw = g.trim()
     if (raw.isEmpty()) return raw
@@ -235,7 +245,7 @@ fun genrePt(g: String): String {
     GENRES_PT[low]?.let { return it }
     GENRES_PT[low.replace('-', ' ')]?.let { return it }
     GENRES_PT[low.replace(' ', '-')]?.let { return it }
-    val parts = raw.split(Regex("\\s*(?:&|,|/|\\band\\b|\\be\\b)\\s*", RegexOption.IGNORE_CASE))
+    val parts = raw.split(GENRE_SPLIT_RE)
         .map { it.trim() }.filter { it.isNotEmpty() }
     if (parts.size > 1) {
         var changed = false
@@ -327,14 +337,18 @@ private val CATALOG_WORDS_PT = listOf(
     "Featured" to "Destaques", "GLOBAL" to "GLOBAL", "LOCAL" to "LOCAL",
 )
 
+private val CATALOG_WORD_RES = CATALOG_WORDS_PT.map { (en, pt) ->
+    Regex("(?i)(?<![A-Za-zÀ-ÿ])" + Regex.escape(en) + "(?![A-Za-zÀ-ÿ])") to pt
+}
+
 /** Nome legível de um catálogo de add-on em pt-BR (ex.: "Popular Series" -> "Séries Populares"). */
 fun catalogNamePt(name: String): String {
     val raw = name.trim()
     if (raw.isEmpty()) return raw
     CATALOG_NAMES_PT[raw.lowercase(java.util.Locale.ROOT)]?.let { return it }
     var out = raw
-    for ((en, pt) in CATALOG_WORDS_PT) {
-        out = Regex("(?i)(?<![A-Za-zÀ-ÿ])" + Regex.escape(en) + "(?![A-Za-zÀ-ÿ])").replace(out, pt)
+    for ((re, pt) in CATALOG_WORD_RES) {
+        out = re.replace(out, pt)
     }
     return out
 }
@@ -342,7 +356,7 @@ fun catalogNamePt(name: String): String {
 /** "53 min" / "53" / "1h 5min" / "1 h 5 min" -> "53m" / "1h 5m". */
 fun runtimeShort(r: String?): String? {
     val raw = r?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val n = Regex("(\\d+)").findAll(raw).map { it.value.toInt() }.toList()
+    val n = DIGITS_RE.findAll(raw).map { it.value.toInt() }.toList()
     if (n.isEmpty()) return raw
     val low = raw.lowercase()
     return when {
@@ -355,6 +369,6 @@ fun runtimeShort(r: String?): String? {
 /** "2020-06-27" vira "27/06/2020". */
 fun dateBr(iso: String?): String? {
     if (iso == null) return null
-    val m = Regex("^(\\d{4})-(\\d{2})-(\\d{2})").find(iso) ?: return iso
+    val m = ISO_DATE_RE.find(iso) ?: return iso
     return "${m.groupValues[3]}/${m.groupValues[2]}/${m.groupValues[1]}"
 }

@@ -81,6 +81,22 @@ object TrailerSources {
 
     private class CachedQuery(val at: Long, val list: List<TrailerClip>)
 
+    /** Poda caches de memória para o uso prolongado do app não crescer sem limite. */
+    private fun pruneCaches() {
+        val now = System.currentTimeMillis()
+        if (cache.size > 120) cache.forEach { (k, v) -> if (v.expiresAt <= now) cache.remove(k, v) }
+        if (failedAt.size > 120) failedAt.forEach { (k, t) -> if (now - t > 10 * 60_000L) failedAt.remove(k, t) }
+        if (filmstripFailed.size > 80) filmstripFailed.forEach { (k, t) -> if (now - t > 10 * 60_000L) filmstripFailed.remove(k, t) }
+        if (titleCache.size > 300) titleCache.clear()
+        if (queryCache.size > 800) {
+            val cutoff = now - 30 * 60_000L
+            queryCache.keys.toList().forEach { k ->
+                queryCache[k]?.let { if (it.at < cutoff) queryCache.remove(k, it) }
+            }
+            if (queryCache.size > 800) queryCache.clear()
+        }
+    }
+
     private val queryCache = ConcurrentHashMap<String, CachedQuery>()
     private val searchGate = Semaphore(6)
     private val archiveGate = Semaphore(2)
@@ -174,7 +190,10 @@ object TrailerSources {
 
         val list = withKnown(out.toList())
         val found = list.size > 1
-        if (found) titleCache[key] = list
+        if (found) {
+            titleCache[key] = list
+            if (titleCache.size > 300) titleCache.clear()
+        }
         val ed = prefs?.edit() ?: return list
         if (found) ed.putString("tt_$key", list.joinToString("\n"))
         ed.putLong("ta_$key", now).apply()
@@ -411,7 +430,10 @@ object TrailerSources {
                 }
             }.getOrNull()
         }
-        if (got != null) filmstripCache.put(p.url, got) else filmstripFailed[p.url] = System.currentTimeMillis()
+        if (got != null) filmstripCache.put(p.url, got) else {
+            filmstripFailed[p.url] = System.currentTimeMillis()
+            pruneCaches()
+        }
         return got
     }
 
@@ -677,8 +699,10 @@ object TrailerSources {
                 if (found != null) {
                     cache[clip.id] = found
                     failedAt.remove(clip.id)
+                    pruneCaches()
                 } else {
                     failedAt[clip.id] = System.currentTimeMillis()
+                    pruneCaches()
                 }
                 return found
             } catch (e: CancellationException) {

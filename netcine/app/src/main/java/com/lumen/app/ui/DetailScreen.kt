@@ -51,6 +51,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.border
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -215,11 +216,28 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
         if (pool.isEmpty()) {
             if (similar == null) similar = emptyList()
         } else {
-            similar = withContext(Dispatchers.Default) { Recs.similar(m, pool, 9, alreadyUnique = true) }
+            similar = try {
+                withContext(Dispatchers.Default) { Recs.similar(m, pool, 9, alreadyUnique = true) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Uma falha ao montar sugestões não pode prender a tela em "carregando".
+                emptyList()
+            }
         }
     }
     var coll by remember(m.id) { mutableStateOf<List<Meta>?>(null) }
-    LaunchedEffect(m.id) { if (coll == null) coll = vm.collectionOf(m) }
+    LaunchedEffect(m.id) {
+        if (coll == null) {
+            coll = try {
+                vm.collectionOf(m)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+    }
     val hasCollection = coll?.isNotEmpty() == true
     val tab = when {
         !isSeries && d.tab == 0 -> 1

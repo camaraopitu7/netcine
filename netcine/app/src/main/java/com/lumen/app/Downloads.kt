@@ -187,9 +187,9 @@ class Downloads(private val context: Context) {
     private fun usableSource(s: StreamItem): Boolean {
         val url = s.url.trim()
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return false
-        if (s.hls) return false
+        if (s.hls || s.dash) return false
         val path = url.substringBefore('?').substringBefore('#').trimEnd('/')
-        return !(path.endsWith(".m3u8", true) || path.endsWith("/m", true))
+        return !(path.endsWith(".m3u8", true) || path.endsWith(".mpd", true) || path.endsWith("/m", true))
     }
 
     private fun fileNameFor(key: String): String =

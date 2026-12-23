@@ -165,6 +165,7 @@ import com.lumen.app.ImeBackHandler
 import com.lumen.app.PlayRequest
 import com.lumen.app.ProfilePrefs
 import com.lumen.app.cast.Cast
+import com.lumen.app.primaryLangCode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
@@ -217,7 +218,12 @@ private fun buildPreview(context: Context, req: PlayRequest): ExoPlayer {
             // então o tipo HLS precisa vir explícito para o Media3 escolher o leitor certo.
             val previewItem = MediaItem.Builder()
                 .setUri(req.url)
-                .apply { if (req.hls) setMimeType(MimeTypes.APPLICATION_M3U8) }
+                .apply {
+                    when {
+                        req.dash -> setMimeType(MimeTypes.APPLICATION_MPD)
+                        req.hls -> setMimeType(MimeTypes.APPLICATION_M3U8)
+                    }
+                }
                 .build()
             setMediaItem(previewItem)
             playWhenReady = false
@@ -344,9 +350,10 @@ private fun cleanTrackLabel(label: String?): String? {
     return t.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale("pt", "BR")) else it.toString() }
 }
 
-private fun trackOpts(tracks: Tracks, type: Int, kind: String): List<TrackOpt> {
+private fun trackOpts(tracks: Tracks, type: Int, kind: String, originalLang: String? = null): List<TrackOpt> {
     val out = ArrayList<TrackOpt>()
     val seen = HashMap<String, Int>()
+    val orig = if (type == C.TRACK_TYPE_AUDIO) primaryLangCode(originalLang) else null
     var n = 0
     for (g in tracks.groups) {
         if (g.type != type) continue
@@ -356,7 +363,9 @@ private fun trackOpts(tracks: Tracks, type: Int, kind: String): List<TrackOpt> {
             val f = g.getTrackFormat(i)
             val ad = type == C.TRACK_TYPE_AUDIO && isAdFormat(f, g.mediaTrackGroup.id)
             val base = langDisplay(f.language) ?: cleanTrackLabel(f.label) ?: "$kind $n"
+            val isOrig = orig != null && primaryLangCode(f.language) == orig
             var label = base
+            if (isOrig) label += " (original)"
             if (ad) label += " (Áudio Descrição)"
             // Várias faixas do mesmo idioma: numera para diferenciar sem nomes técnicos.
             val key = label.lowercase(Locale.ROOT)
@@ -623,7 +632,6 @@ fun PlayerOverlay(
     onPrefetchNext: () -> Unit = {},
     onWarmEpisode: (String) -> Unit = {},
     onAdChoice: (Boolean) -> Unit = {},
-    onAdSource: (Long) -> Unit = {},
     onEpisode: (String) -> Unit,
     onFail: (Long) -> Boolean,
     profile: String? = null,
@@ -717,6 +725,10 @@ fun PlayerOverlay(
         zoomAnimating = false
     }
 
+    // Falha ao montar o player (ex.: formato/leitor indisponível) vira aviso na tela
+    // em vez de derrubar o app: o espectador ainda pode escolher outra fonte.
+    class BootGate { var failed: String? = null }
+    val boot = remember(req) { BootGate() }
     val exo = remember(req) {
         // O UA precisa ir também na mídia, não só no add-on.
         // Começa rápido, mas sem buffer tão curto que faça travar à toa: depois de
@@ -748,38 +760,49 @@ fun PlayerOverlay(
             .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
-                val subs = req.subtitles.map { s ->
-                    val mime = if (s.url.substringBefore('?').endsWith(".vtt", true)) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP
-                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url)).setMimeType(mime).setLanguage(s.lang).build()
-                }
-                val item = MediaItem.Builder()
-                    .setUri(req.url)
-                    .apply { if (req.hls) setMimeType(MimeTypes.APPLICATION_M3U8) }
-                    .setSubtitleConfigurations(subs)
-                    .apply {
-                        if (req.live) {
-                            setLiveConfiguration(
-                                MediaItem.LiveConfiguration.Builder()
-                                    .setTargetOffsetMs(2_000L)
-                                    .setMinPlaybackSpeed(0.98f)
-                                    .setMaxPlaybackSpeed(1.02f)
-                                    .build(),
-                            )
-                        }
+                val setup = runCatching {
+                    val subs = req.subtitles.map { s ->
+                        val mime = if (s.url.substringBefore('?').endsWith(".vtt", true)) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP
+                        MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url)).setMimeType(mime).setLanguage(s.lang).build()
                     }
-                    .build()
-                setMediaItem(item)
-                trackSelectionParameters = trackSelectionParameters.buildUpon()
-                    .setPreferredAudioLanguage(audioLang)
-                    .setPreferredTextLanguage(if (subLang == "off") null else subLang)
-                    .setPreferredAudioRoleFlags(if (req.adOn) C.ROLE_FLAG_DESCRIBES_VIDEO else 0)
-                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true) // legendas começam desligadas
-                    .build()
-                if (req.startMs > 0) seekTo(req.startMs)
-                if (!req.live && speed != 1f) runCatching { setPlaybackSpeed(speed) }
-                playWhenReady = true
-                prepare()
+                    val item = MediaItem.Builder()
+                        .setUri(req.url)
+                        .apply {
+                            when {
+                                req.dash -> setMimeType(MimeTypes.APPLICATION_MPD)
+                                req.hls -> setMimeType(MimeTypes.APPLICATION_M3U8)
+                            }
+                        }
+                        .setSubtitleConfigurations(subs)
+                        .apply {
+                            if (req.live) {
+                                setLiveConfiguration(
+                                    MediaItem.LiveConfiguration.Builder()
+                                        .setTargetOffsetMs(2_000L)
+                                        .setMinPlaybackSpeed(0.98f)
+                                        .setMaxPlaybackSpeed(1.02f)
+                                        .build(),
+                                )
+                            }
+                        }
+                        .build()
+                    setMediaItem(item)
+                    trackSelectionParameters = trackSelectionParameters.buildUpon()
+                        .setPreferredAudioLanguage(audioLang)
+                        .setPreferredTextLanguage(if (subLang == "off") null else subLang)
+                        .setPreferredAudioRoleFlags(if (req.adOn) C.ROLE_FLAG_DESCRIBES_VIDEO else 0)
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true) // legendas começam desligadas
+                        .build()
+                    if (req.startMs > 0) seekTo(req.startMs)
+                    if (!req.live && speed != 1f) runCatching { setPlaybackSpeed(speed) }
+                    playWhenReady = true
+                    prepare()
+                }
+                if (setup.isFailure) boot.failed = "Não foi possível abrir este vídeo. Tente outra fonte."
             }
+    }
+    LaunchedEffect(boot) {
+        boot.failed?.let { msg -> if (error == null) error = msg }
     }
 
     var firstFrame by remember(req) { mutableStateOf(false) }
@@ -934,8 +957,10 @@ fun PlayerOverlay(
                 }
                 // Áudio preferido é o do perfil (pt por padrão), mas todas as faixas
                 // continuam listadas e escolhíveis no menu de idiomas.
-                // Audiodescrição só toca quando foi escolhida para este título/série.
-                val all = trackOpts(t, C.TRACK_TYPE_AUDIO, "Áudio")
+                // Audiodescrição só toca quando foi escolhida para este título/série e
+                // existe uma faixa AD real; nunca troca sozinha para uma faixa qualquer.
+                val origLang = req.originalLanguage
+                val all = trackOpts(t, C.TRACK_TYPE_AUDIO, "Áudio", origLang)
                 var sel = all.firstOrNull { it.selected }
                 if (all.isNotEmpty()) {
                     fun select(o: TrackOpt) {
@@ -953,23 +978,28 @@ fun PlayerOverlay(
                     val adTracks = all.filter { it.ad }
                     val normalTracks = all.filter { !it.ad }
                     val normalPref = normalTracks.firstOrNull { langIs(it.langCode(), audioLang) } ?: normalTracks.firstOrNull()
-                    val adPref = adTracks.firstOrNull { langIs(it.langCode(), audioLang) } ?: adTracks.firstOrNull()
+                    // AD preferida: mesmo idioma escolhido; depois o idioma original da obra.
+                    // Sem faixa AD nesses idiomas, fica no áudio normal (sem escolha arbitrária).
+                    val origCode = primaryLangCode(origLang)
+                    val adPref = adTracks.firstOrNull { langIs(it.langCode(), audioLang) }
+                        ?: adTracks.firstOrNull { origCode != null && primaryLangCode(it.langCode()) == origCode }
                     val cur = sel
                     if (!autoAudioDone) {
                         autoAudioDone = true
                         if (adWanted.value) {
-                            // Com AD ligada, procura a faixa de audiodescrição (de preferência
-                            // no idioma escolhido); sem nenhuma faixa AD, segue no áudio normal.
-                            if (cur == null || !cur.ad) applyTrack(adPref ?: normalPref)
-                            else adPref?.let { if (!sameTrack(it, cur)) applyTrack(it) }
+                            if (adPref != null) {
+                                if (cur == null || !cur.ad || !sameTrack(adPref, cur)) applyTrack(adPref)
+                            } else if (cur == null || cur.ad || !langIs(cur.langCode(), audioLang)) {
+                                applyTrack(normalPref)
+                            }
                         } else if (cur == null || cur.ad || !langIs(cur.langCode(), audioLang)) {
                             applyTrack(normalPref)
                         }
-                    } else if (adWanted.value) {
-                        // A lista de faixas pode chegar em etapas (HLS): assim que a de AD aparece, ela assume.
-                        // Se já está em uma faixa AD (inclusive escolhida à mão), não troca o idioma dela.
+                    } else if (adWanted.value && adPref != null) {
+                        // A lista de faixas pode chegar em etapas (HLS): assim que a AD
+                        // preferida aparece, ela assume; escolha manual de AD é respeitada.
                         if (cur == null || !cur.ad) applyTrack(adPref)
-                    } else if (cur != null && cur.ad) {
+                    } else if (!adWanted.value && cur != null && cur.ad) {
                         // AD desligada: volta para o áudio normal (mesmo idioma, se houver).
                         val sameLang = normalTracks.firstOrNull { langIs(it.langCode(), cur.langCode()) }
                         applyTrack(sameLang ?: normalPref)
@@ -1154,7 +1184,7 @@ fun PlayerOverlay(
     // O painel de velocidade não é modal: some sozinho depois de alguns segundos.
     LaunchedEffect(panel, speed) {
         if (panel == "speed") {
-            delay(4_000)
+            delay(8_000)
             if (panel == "speed") panel = null
         }
     }
@@ -1219,17 +1249,17 @@ fun PlayerOverlay(
 
     // Esconde os controles depois de alguns segundos tocando. Pausado, com um painel
     // aberto ou bloqueado, eles ficam na tela; qualquer toque ou foco reinicia a espera.
-    LaunchedEffect(visible, playingNow, touch, panel, seeking, locked, error) {
+    LaunchedEffect(req, visible, playingNow, touch, panel, seeking, locked, error) {
         if (visible && !locked && playingNow && panel == null && !seeking && error == null) {
-            delay(4000)
+            delay(8_000)
             visible = false
         }
     }
-    // O cadeado aparece ao bloquear e some sozinho depois de dois segundos.
+    // O cadeado aparece ao bloquear e some sozinho depois de alguns segundos.
     // Qualquer toque no cadeado reinicia a espera.
     LaunchedEffect(locked, lockUiVisible, touch) {
         if (locked && lockUiVisible) {
-            delay(2_000)
+            delay(4_000)
             lockUiVisible = false
             lockExpanded = false
         }
@@ -1821,9 +1851,10 @@ fun PlayerOverlay(
                             Text(req.title, fontSize = 14.sp, color = Color.White.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         } else {
                             Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                val isSeries = req.metaType == "series" || req.episodes.isNotEmpty()
                                 if (!req.live && shownDur > 0L) BottomBtn("scissors", "Recortar", onFocus = { touch++; visible = true }) { openClipEditor() }
                                 if (!req.live) BottomBtn("speed", "Velocidade (${speedLabel(speed)}x)", onFocus = { touch++; visible = true }) { panel = "speed"; touch++ }
-                                if (req.episodes.isNotEmpty()) BottomBtn("eps", "Episódios", onFocus = { touch++; visible = true }) { panel = "eps"; touch++ }
+                                if (isSeries) BottomBtn("eps", "Episódios", onFocus = { touch++; visible = true }) { panel = "eps"; touch++ }
                                 BottomBtn("lang", "Idioma e legendas", onFocus = { touch++; visible = true }) { panel = "lang"; touch++ }
                                 if (req.hasNext && onNext != null) BottomBtn("next", "Próx. ep.", onFocus = { touch++; visible = true }) { onNext() }
                             }
@@ -1853,12 +1884,11 @@ fun PlayerOverlay(
                     tracks = tracks,
                     exo = exo,
                     adOn = adWanted.value,
-                    adSource = req.adSource,
+                    originalLang = req.originalLanguage,
                     onAdSelected = { onAd ->
                         adWanted.value = onAd
                         onAdChoice(onAd)
                     },
-                    onAdSource = { onAdSource(exo.currentPosition.coerceAtLeast(0L)) },
                     onClose = { panel = null; touch++ },
                 )
                 "speed" -> SpeedPanel(
@@ -2406,7 +2436,7 @@ private fun BoxScope.SpeedPanel(
     Column(
         Modifier.align(Alignment.BottomCenter)
             .windowInsetsPadding(WindowInsets.displayCutout)
-            .fillMaxWidth(if (BuildConfig.TV) 0.5f else 0.58f)
+            .fillMaxWidth(if (BuildConfig.TV) 0.62f else 0.68f)
             .padding(bottom = if (BuildConfig.TV) 40.dp else 26.dp)
             .then(
                 if (BuildConfig.TV) {
@@ -2423,10 +2453,12 @@ private fun BoxScope.SpeedPanel(
                 } else Modifier,
             )
             .pointerInput(Unit) {
+                val inset = (if (BuildConfig.TV) 26.dp else 20.dp).toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     fun pick(x: Float): Int {
-                        val f = (x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                        val usable = (size.width - 2f * inset).coerceAtLeast(1f)
+                        val f = ((x - inset) / usable).coerceIn(0f, 1f)
                         return (f * options.lastIndex).roundToInt().coerceIn(0, options.lastIndex)
                     }
                     var last = pick(down.position.x)
@@ -2457,8 +2489,8 @@ private fun BoxScope.SpeedPanel(
 }
 
 /**
- * Escala completa: números em cima, barra com marcador no meio e a descrição
- * embaixo, centralizada no ponto escolhido.
+ * Escala completa: barra com marcador vertical, números de velocidade logo abaixo
+ * (centralizados em cada marca) e a descrição em negrito embaixo da escolhida.
  */
 @Composable
 private fun SpeedLabels(
@@ -2468,6 +2500,7 @@ private fun SpeedLabels(
     modifier: Modifier = Modifier,
     barFraction: Float,
 ) {
+    val barInset = if (BuildConfig.TV) 26.dp else 20.dp
     Layout(
         modifier = modifier,
         content = {
@@ -2483,20 +2516,39 @@ private fun SpeedLabels(
             Text(
                 description,
                 color = Color.White,
-                fontSize = if (BuildConfig.TV) 18.sp else 15.sp,
+                fontSize = if (BuildConfig.TV) 19.sp else 15.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
             )
             Canvas(Modifier.fillMaxWidth()) {
-                val trackH = 6.dp.toPx()
-                val r = trackH / 2f
-                val w = size.width
+                val inset = barInset.toPx()
+                val w = (size.width - 2f * inset).coerceAtLeast(1f)
                 val y = size.height / 2f
-                drawRoundRect(Color(0xFF6A6A70), Offset(0f, y - r), Size(w, trackH), CornerRadius(r, r))
-                drawRoundRect(Color.White, Offset(0f, y - r), Size((w * barFraction).coerceIn(r, w), trackH), CornerRadius(r, r))
-                val mh = 24.dp.toPx()
-                val mw = 4.dp.toPx()
-                drawRoundRect(Color.White, Offset(w * barFraction - mw / 2f, y - mh / 2f), Size(mw, mh), CornerRadius(mw / 2f, mw / 2f))
+                val trackH = (if (BuildConfig.TV) 14.dp else 12.dp).toPx()
+                val r = trackH / 2f
+                val left = inset
+                val right = inset + w
+                // Trilho arredondado: cinza à direita, branco preenchido até a escolha.
+                drawRoundRect(Color(0xFF6A6A70), Offset(left, y - r), Size(w, trackH), CornerRadius(r, r))
+                val f = barFraction.coerceIn(0f, 1f)
+                if (f > 0f) {
+                    val fw = (w * f).coerceAtLeast(trackH)
+                    drawRoundRect(Color.White, Offset(left, y - r), Size(fw.coerceAtMost(w), trackH), CornerRadius(r, r))
+                }
+                // Pequeno ponto branco perto da ponta direita do trilho cinza.
+                val dotR = (if (BuildConfig.TV) 2.5.dp else 2.dp).toPx()
+                val dotX = right - trackH * 1.1f
+                if (f < 0.9f) drawCircle(Color.White, dotR, Offset(dotX, y))
+                // Marcador vertical branco, alto e fino como na referência.
+                val thumbW = (if (BuildConfig.TV) 5.dp else 4.5.dp).toPx()
+                val thumbH = (if (BuildConfig.TV) 40.dp else 36.dp).toPx()
+                val tx = left + w * f
+                drawRoundRect(
+                    Color.White,
+                    Offset(tx - thumbW / 2f, y - thumbH / 2f),
+                    Size(thumbW, thumbH),
+                    CornerRadius(thumbW / 2f, thumbW / 2f),
+                )
             }
         },
     ) { measurables, constraints ->
@@ -2504,21 +2556,24 @@ private fun SpeedLabels(
         val n = labels.size
         val ticks = measurables.take(n).map { it.measure(Constraints()) }
         val desc = measurables[n].measure(Constraints())
-        val barH = 26.dp.roundToPx()
+        val barH = if (BuildConfig.TV) 48.dp.roundToPx() else 44.dp.roundToPx()
         val bar = measurables[n + 1].measure(Constraints.fixed(w, barH))
         val labelH = ticks.maxOfOrNull { it.height } ?: 0
-        val gap = 6.dp.roundToPx()
-        val totalH = labelH + gap + barH + gap + desc.height
+        val gapBar = 4.dp.roundToPx()
+        val gapDesc = if (BuildConfig.TV) 10.dp.roundToPx() else 8.dp.roundToPx()
+        val totalH = barH + gapBar + labelH + gapDesc + desc.height
+        val inset = barInset.roundToPx()
+        val trackW = (w - 2 * inset).coerceAtLeast(1)
         layout(w, totalH) {
+            bar.placeRelative(0, 0)
             ticks.forEachIndexed { i, p ->
-                val center = if (n <= 1) w / 2f else w * i / (n - 1f)
+                val center = if (n <= 1) w / 2f else inset + trackW * i / (n - 1f)
                 val x = (center - p.width / 2f).roundToInt().coerceIn(0, (w - p.width).coerceAtLeast(0))
-                p.placeRelative(x, 0)
+                p.placeRelative(x, barH + gapBar)
             }
-            bar.placeRelative(0, labelH + gap)
-            val selCenter = if (n <= 1) w / 2f else w * selected.coerceIn(0, n - 1) / (n - 1f)
+            val selCenter = if (n <= 1) w / 2f else inset + trackW * selected.coerceIn(0, n - 1) / (n - 1f)
             val dx = (selCenter - desc.width / 2f).roundToInt().coerceIn(0, (w - desc.width).coerceAtLeast(0))
-            desc.placeRelative(dx, labelH + gap + barH + gap)
+            desc.placeRelative(dx, barH + gapBar + labelH + gapDesc)
         }
     }
 }
@@ -2851,26 +2906,60 @@ private fun EpisodeCard(
     }
 }
 
+private fun TrackOpt.stableKey(): String =
+    "${group.mediaTrackGroup.id}:$index:$label"
+
 /** Menu de áudio e legendas em duas colunas, com Cancelar e Aplicar. */
 @Composable
 private fun BoxScope.LangPanel(
     tracks: Tracks,
     exo: ExoPlayer,
     adOn: Boolean,
-    adSource: Boolean,
+    originalLang: String?,
     onAdSelected: (Boolean) -> Unit,
-    onAdSource: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val audio = remember(tracks) { trackOpts(tracks, C.TRACK_TYPE_AUDIO, "Áudio") }
+    val audio = remember(tracks) { trackOpts(tracks, C.TRACK_TYPE_AUDIO, "Áudio", originalLang) }
     val text = remember(tracks) { trackOpts(tracks, C.TRACK_TYPE_TEXT, "Legenda") }
-    var wantAd by remember(tracks) { mutableStateOf(adOn) }
-    var pa by remember(tracks) { mutableIntStateOf(audio.indexOfFirst { it.selected }.let { if (it < 0 && adOn) audio.indexOfFirst { o -> o.ad } else it }) }
-    var ps by remember(tracks) { mutableIntStateOf(text.indexOfFirst { it.selected }) } // -1 = desligadas
-    fun normalAfterAd(): Int {
-        val cur = audio.getOrNull(pa)
-        val sameLang = if (cur != null) audio.indexOfFirst { !it.ad && it.langCode().equals(cur.langCode(), true) } else -1
-        return if (sameLang >= 0) sameLang else audio.indexOfFirst { !it.ad }.let { if (it >= 0) it else pa }
+    val hasAd = audio.any { it.ad }
+    // A escolha é guardada por identidade da faixa, não por índice: se a lista de
+    // faixas chegar em etapas (HLS/DASH), a seleção do espectador não é perdida.
+    var wantAd by remember { mutableStateOf(adOn) }
+    var chosenAudioKey by remember { mutableStateOf<String?>(null) }
+    var textPicked by remember { mutableStateOf(false) }
+    var chosenTextKey by remember { mutableStateOf<String?>(null) }
+
+    fun defaultAudioIndex(): Int {
+        if (audio.isEmpty()) return -1
+        val sel = audio.indexOfFirst { it.selected }
+        return if (wantAd) {
+            when {
+                sel >= 0 && audio[sel].ad -> sel
+                else -> audio.indexOfFirst { it.ad }.let { if (it >= 0) it else if (sel >= 0) sel else 0 }
+            }
+        } else {
+            when {
+                sel >= 0 && !audio[sel].ad -> sel
+                else -> audio.indexOfFirst { !it.ad }.let { if (it >= 0) it else if (sel >= 0) sel else 0 }
+            }
+        }
+    }
+    val audioIdx = chosenAudioKey
+        ?.let { k -> audio.indexOfFirst { it.stableKey() == k } }
+        ?.takeIf { it >= 0 }
+        ?: defaultAudioIndex()
+    val textIdx = if (!textPicked) text.indexOfFirst { it.selected } else {
+        chosenTextKey?.let { k -> text.indexOfFirst { it.stableKey() == k } } ?: -1
+    }
+    fun sameLangAd(picked: TrackOpt?): TrackOpt? {
+        val lang = picked?.langCode().orEmpty()
+        return audio.firstOrNull { it.ad && lang.isNotBlank() && it.langCode().equals(lang, true) }
+            ?: audio.firstOrNull { it.ad }
+    }
+    fun sameLangNormal(picked: TrackOpt?): TrackOpt? {
+        val lang = picked?.langCode().orEmpty()
+        return audio.firstOrNull { !it.ad && lang.isNotBlank() && it.langCode().equals(lang, true) }
+            ?: audio.firstOrNull { !it.ad }
     }
     val firstFocus = remember { FocusRequester() }
     if (BuildConfig.TV) {
@@ -2882,21 +2971,24 @@ private fun BoxScope.LangPanel(
 
     fun apply() {
         var b = exo.trackSelectionParameters.buildUpon()
-        val picked = audio.getOrNull(pa)
-        val chosen = if (!wantAd && picked?.ad == true) {
-            audio.firstOrNull { !it.ad } ?: picked
-        } else if (wantAd && picked != null && !picked.ad) {
-            audio.firstOrNull { it.ad } ?: picked
-        } else picked
+        val picked = audio.getOrNull(audioIdx)
+        val chosen = when {
+            picked == null -> null
+            !hasAd -> picked
+            !wantAd && picked.ad -> sameLangNormal(picked) ?: picked
+            wantAd && !picked.ad -> sameLangAd(picked) ?: picked
+            else -> picked
+        }
         if (chosen != null) {
             b = b.setOverrideForType(TrackSelectionOverride(chosen.group.mediaTrackGroup, chosen.index))
         }
-        val chosenAd = if (adSource) wantAd else (chosen?.ad == true && wantAd)
-        val wantSourceAd = wantAd && !adSource && audio.none { it.ad }
-        if (chosenAd != adOn) onAdSelected(chosenAd)
-        else if (wantAd && !adOn) onAdSelected(true)
-        else if (!wantAd && adOn) onAdSelected(false)
-        val s = text.getOrNull(ps)
+        // Só sinaliza preferência de AD quando existe faixa AD real nesta fonte;
+        // assim o app nunca promete uma troca de fonte que não existe.
+        if (hasAd) {
+            val chosenAd = wantAd && chosen?.ad == true
+            if (chosenAd != adOn) onAdSelected(chosenAd)
+        }
+        val s = text.getOrNull(textIdx)
         b = if (s == null) {
             b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
         } else {
@@ -2905,8 +2997,6 @@ private fun BoxScope.LangPanel(
         }
         exo.trackSelectionParameters = b.build()
         onClose()
-        // Sem faixa AD nesta fonte: com AD ligada, troca para uma fonte que tenha.
-        if (wantSourceAd) onAdSource()
     }
 
     Box(
@@ -2917,57 +3007,54 @@ private fun BoxScope.LangPanel(
         Row(Modifier.fillMaxSize().padding(start = 40.dp, end = 40.dp, top = 28.dp, bottom = 88.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 Text("Áudio", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(bottom = 12.dp))
-                // Liga/desliga a audiodescrição de forma explícita, como nos streamings:
-                // com faixa AD na fonte, ela é selecionada; sem faixa, o app procura uma
-                // fonte com AD ao aplicar.
-                Row(
-                    Modifier.fillMaxWidth().clickable {
-                        if (!wantAd) {
-                            wantAd = true
-                            val ad = audio.indexOfFirst { it.ad }
-                            if (ad >= 0) pa = ad
-                        } else {
-                            wantAd = false
-                            if (audio.getOrNull(pa)?.ad == true) pa = normalAfterAd()
-                        }
-                    }.padding(vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.width(40.dp)) { if (wantAd) LIcon("check", Color.White, 26.dp, stroke = 2.4f) }
-                    Text(
-                        "Audiodescrição",
-                        fontSize = 19.sp, fontWeight = FontWeight.Bold,
-                        color = if (wantAd) Color.White else Color(0xFFB0B0B6),
-                    )
-                }
-                if (wantAd && audio.none { it.ad }) {
-                    Text(
-                        when {
-                            adSource -> "Esta fonte já é a versão com audiodescrição."
-                            audio.isEmpty() -> "Esta fonte não tem faixa de audiodescrição. Ao aplicar, o app procura outra fonte com AD."
-                            else -> "Esta fonte não tem faixa de audiodescrição. Ao aplicar, o app procura outra fonte com AD."
-                        },
-                        color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 10.dp),
-                    )
+                // Audiodescrição só aparece quando a fonte tem uma faixa AD real.
+                if (hasAd) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .then(if (BuildConfig.TV) Modifier.focusRequester(firstFocus) else Modifier)
+                            .clickable {
+                                if (!wantAd) {
+                                    wantAd = true
+                                    val ad = sameLangAd(audio.getOrNull(audioIdx))
+                                    if (ad != null) chosenAudioKey = ad.stableKey()
+                                } else {
+                                    wantAd = false
+                                    val cur = audio.getOrNull(audioIdx)
+                                    if (cur?.ad == true) {
+                                        sameLangNormal(cur)?.let { chosenAudioKey = it.stableKey() }
+                                    }
+                                }
+                            }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.width(40.dp)) { if (wantAd) LIcon("check", Color.White, 26.dp, stroke = 2.4f) }
+                        Text(
+                            "Audiodescrição",
+                            fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                            color = if (wantAd) Color.White else Color(0xFFB0B0B6),
+                        )
+                    }
                 }
                 if (audio.isEmpty()) Text("Faixa única", color = Muted, fontSize = 18.sp)
                 audio.forEachIndexed { i, o ->
                     LangRow(
-                        o.label, i == pa,
-                        modifier = if (BuildConfig.TV && i == 0) Modifier.focusRequester(firstFocus) else Modifier,
+                        o.label, i == audioIdx,
+                        modifier = if (BuildConfig.TV && !hasAd && i == 0) Modifier.focusRequester(firstFocus) else Modifier,
                     ) {
-                        pa = i
                         wantAd = o.ad
+                        chosenAudioKey = o.stableKey()
                     }
                 }
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 Text("Legendas", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(bottom = 12.dp))
                 LangRow(
-                    "Desligadas", ps == -1,
-                    modifier = if (BuildConfig.TV && audio.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier,
-                ) { ps = -1 }
-                text.forEachIndexed { i, o -> LangRow(o.label, i == ps) { ps = i } }
+                    "Desligadas", textIdx == -1,
+                    modifier = if (BuildConfig.TV && !hasAd && audio.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier,
+                ) { textPicked = true; chosenTextKey = null }
+                text.forEachIndexed { i, o ->
+                    LangRow(o.label, i == textIdx) { textPicked = true; chosenTextKey = o.stableKey() }
+                }
             }
         }
         Row(

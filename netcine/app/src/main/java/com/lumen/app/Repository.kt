@@ -544,6 +544,7 @@ class Repository(private val context: Context) {
             director = base.director ?: other.firstNotNullOfOrNull { it.director },
             ageRating = base.ageRating ?: other.firstNotNullOfOrNull { it.ageRating },
             posterShape = base.posterShape ?: other.firstNotNullOfOrNull { it.posterShape },
+            originalLanguage = base.originalLanguage ?: other.firstNotNullOfOrNull { it.originalLanguage },
         )
         if (other.any { it.videos.isNotEmpty() }) {
             // Une os episódios de todas as fontes: completa sinopse e miniatura sem
@@ -606,6 +607,7 @@ class Repository(private val context: Context) {
             director = rich.director ?: poor.director,
             ageRating = rich.ageRating ?: poor.ageRating,
             posterShape = rich.posterShape ?: poor.posterShape,
+            originalLanguage = rich.originalLanguage ?: poor.originalLanguage,
         )
     }
 
@@ -649,6 +651,7 @@ class Repository(private val context: Context) {
                 headers = headers,
                 provider = o.optString("provider"),
                 hls = o.optBoolean("hls"),
+                dash = o.optBoolean("dash"),
             )
         }
     }

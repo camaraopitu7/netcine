@@ -82,7 +82,12 @@ object ClipExport {
             transformer = t
             val item = MediaItem.Builder()
                 .setUri(req.url)
-                .apply { if (req.hls) setMimeType(MimeTypes.APPLICATION_M3U8) }
+                .apply {
+                    when {
+                        req.dash -> setMimeType(MimeTypes.APPLICATION_MPD)
+                        req.hls -> setMimeType(MimeTypes.APPLICATION_M3U8)
+                    }
+                }
                 .setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
                         .setStartPositionMs(safeStart)

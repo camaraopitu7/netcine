@@ -147,6 +147,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var clipFeed by mutableStateOf<List<Meta>>(emptyList()); private set
     var clipsLoading by mutableStateOf(false); private set
     private var clipsJob: Job? = null
+    private var clipSeq = 0L
 
     // Teclado automático da aba Buscar (primeira abertura ou volta pelo "voltar").
     var searchFocusPending by mutableStateOf(false); private set
@@ -270,6 +271,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var directory by mutableStateOf<List<DirEntry>>(emptyList()); private set
     var directoryLoading by mutableStateOf(false); private set
     var directoryError by mutableStateOf<String?>(null); private set
+    private var directoryJob: Job? = null
 
     // Perfis deste aparelho (até 5), como na Netflix.
     var profiles by mutableStateOf<List<String>>(emptyList()); private set
@@ -320,6 +322,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var searchJob: Job? = null
     private var homeJob: Job? = null
     private var playJob: Job? = null
+    /** Geração da tentativa de reprodução atual: evita que um job cancelado mexa no estado novo. */
+    private var playToken = 0L
     /** Muda a cada troca/saída de perfil: invalida respostas atrasadas do perfil antigo. */
     private var profileSession = 0L
     // Lidas e escritas por corrotinas diferentes (detalhe, player, catálogos).
@@ -388,6 +392,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // Lista completa da aba "Trailers e mais" (vários trailers/temporadas).
     private val trailerLists = mutableStateMapOf<String, List<TrailerClip>>()
     private val trailerListCache = ConcurrentHashMap<String, List<TrailerClip>>()
+    /** Quando a busca de trailer terminou sem resultado (sucesso vazio ou falha): permite tentar de novo depois. */
+    private val trailerMissAt = ConcurrentHashMap<String, Long>()
+    private val trailerRetryMs = 10 * 60 * 1000L
+    private fun markTrailerMiss(key: String) {
+        if (trailerCache[key].isNullOrEmpty() && trailerLists[key].isNullOrEmpty()) {
+            trailerCache[key] = ""
+            trailerLists[key] = emptyList()
+            trailerMissAt[key] = System.currentTimeMillis()
+        }
+    }
+    private fun trailerMissRecent(key: String): Boolean {
+        val at = trailerMissAt[key] ?: return false
+        val fresh = System.currentTimeMillis() - at < trailerRetryMs
+        if (!fresh) trailerMissAt.remove(key, at)
+        return fresh
+    }
     private val runtimeLoading = ConcurrentHashMap.newKeySet<String>()
     private val creditsLoading = ConcurrentHashMap.newKeySet<String>()
     private val trailerQuickLoading = HashSet<String>()
@@ -1379,9 +1399,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val key = trailerKey(m)
         val cached = trailerListCache[key]
         if (cached != null) {
-            if (trailerLists[key] !== cached) trailerLists[key] = cached
-            if (trailerCache[key].isNullOrBlank()) trailerCache[key] = cached.firstOrNull()?.id ?: ""
-            return
+            if (cached.isNotEmpty()) {
+                if (trailerLists[key] !== cached) trailerLists[key] = cached
+                trailerMissAt.remove(key)
+                if (trailerCache[key].isNullOrBlank()) trailerCache[key] = cached.firstOrNull()?.id ?: ""
+                return
+            }
+            // Lista vazia antiga: só reaproveita por um tempo, depois tenta buscar de novo.
+            if (trailerMissRecent(key) || trailerFullLoading.contains(key)) return
+            trailerListCache.remove(key)
         }
         if (!trailerFullLoading.add(key)) return
         viewModelScope.launch(safeHandler) {
@@ -1392,21 +1418,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (merged.isNotEmpty()) {
                     trailerListCache[key] = merged
                     trailerLists[key] = merged
+                    trailerMissAt.remove(key)
                     val cur = trailerCache[key]
                     trailerCache[key] = cur?.takeIf { id -> merged.any { it.id == id } } ?: merged.first().id
                     TrailerSources.saveList(key, merged)
                     prefetchTrailerStreams(merged)
-                } else {
-                    trailerListCache[key] = emptyList()
-                    if (trailerLists[key].isNullOrEmpty()) {
-                        trailerLists[key] = emptyList()
-                        if (trailerCache[key].isNullOrBlank()) trailerCache[key] = ""
-                    }
+                } else if (out.isEmpty() && prev.isEmpty()) {
+                    // Fim normal sem trailers, ou falha parcial: não guarda "vazio" para sempre.
+                    trailerListCache.remove(key)
+                    markTrailerMiss(key)
+                } else if (prev.isNotEmpty()) {
+                    trailerLists[key] = prev
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                if (trailerCache[key] == null && trailerListCache[key] == null) trailerCache[key] = ""
+                // Falha de rede: mantém o estado "sem resultado" só por um tempo, permitindo tentar de novo.
+                markTrailerMiss(key)
             } finally {
                 trailerFullLoading.remove(key)
             }
@@ -1525,9 +1553,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      *  Roda junto com a busca completa, sem esperar por ela. */
     suspend fun loadTrailer(m: Meta) {
         val key = trailerKey(m)
-        if (trailerCache[key] != null) return
+        val cachedId = trailerCache[key]
+        // Já encontrado: não repete a busca. Sem trailer, só tenta de novo depois de um tempo.
+        if (!cachedId.isNullOrEmpty()) return
+        if (cachedId != null) {
+            if (trailerMissRecent(key)) return
+            trailerCache.remove(key)
+            trailerLists.remove(key)
+        }
         trailerLists[key]?.firstOrNull()?.let { c ->
             trailerCache[key] = c.id
+            trailerMissAt.remove(key)
             return
         }
         // Lista já escolhida antes (mesmo depois de fechar o app): abre na hora e
@@ -1551,21 +1587,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (list.isNotEmpty()) {
                     trailerLists[key] = list
                     trailerCache[key] = list.first().id
+                    trailerMissAt.remove(key)
                     TrailerSources.saveList(key, list)
                     // Já resolve o endereço do vídeo enquanto a tela de detalhes monta.
                     prefetchTrailerStreams(list)
-                } else if (trailerLists[key] == null) {
-                    trailerLists[key] = emptyList()
-                    trailerCache[key] = ""
+                } else if (trailerLists[key].isNullOrEmpty()) {
+                    markTrailerMiss(key)
                 }
             } else {
                 if (trailerLists[key].isNullOrEmpty() && fullDone.isNotEmpty()) trailerLists[key] = fullDone
-                if (trailerCache[key].isNullOrBlank()) trailerCache[key] = fullDone.firstOrNull()?.id ?: ""
+                if (trailerCache[key].isNullOrBlank()) {
+                    val id = fullDone.firstOrNull()?.id
+                    if (id != null) {
+                        trailerCache[key] = id
+                        trailerMissAt.remove(key)
+                    } else {
+                        markTrailerMiss(key)
+                    }
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
-            if (trailerCache[key] == null && trailerListCache[key] == null) trailerCache[key] = ""
+            markTrailerMiss(key)
         } finally {
             trailerQuickLoading.remove(key)
         }
@@ -1606,7 +1650,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         viewModelScope.launch(safeHandler) {
-            runCatching { loadTrailer(m) }
+            try {
+                loadTrailer(m)
+            } catch (e: CancellationException) {
+                warmedTrailers.remove(key)
+                throw e
+            } catch (_: Throwable) {
+                warmedTrailers.remove(key)
+                return@launch
+            }
             val c = trailerClip(m)
             if (c == null) {
                 warmedTrailers.remove(key)
@@ -1645,6 +1697,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun retryTrailer(m: Meta) {
         val key = trailerKey(m)
         warmedTrailers.remove(key)
+        trailerMissAt.remove(key)
         trailerFailedIds.remove(key)?.forEach { TrailerSources.reset(it) }
         trailerCache.remove(key)
         trailerListCache.remove(key)
@@ -1672,17 +1725,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val saveScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
     private fun profileKey(name: String): String = ProfilePrefs.normalizeName(name).lowercase()
 
-    private fun flushLocked(name: String, write: Boolean) {
+    /** Tira da fila o que estava pendente do perfil. A gravação em disco fica fora do lock. */
+    private fun flushLocked(name: String, write: Boolean): UserData? {
         val key = profileKey(name)
         val pending = saveQueued.remove(key)
-        if (write && pending != null) runCatching { users.save(pending) }
         saveGen[key] = (saveGen[key] ?: 0L) + 1L
+        return if (write) pending else null
     }
 
     /** Grava já o que estava pendente do perfil antes de trocar/renomear/sair. */
     private fun flushProfile(name: String?) {
         if (name.isNullOrBlank()) return
-        synchronized(saveLock) { flushLocked(name, write = true) }
+        val pending = synchronized(saveLock) { flushLocked(name, write = true) }
+        if (pending != null) runCatching { users.save(pending) }
     }
 
     /** Descarta gravações pendentes do perfil (usado ao excluir). */
@@ -1713,11 +1768,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     gen = saveGen[e.key] ?: 0L
                 }
                 val job = next ?: continue
-                synchronized(saveLock) {
-                    if ((saveGen[job.first] ?: 0L) == gen) {
-                        runCatching { users.save(job.second) }
-                    }
-                }
+                val current = synchronized(saveLock) { (saveGen[job.first] ?: 0L) == gen }
+                // A serialização do JSON e a escrita rodam fora do lock para não travar
+                // troca/renomeação de perfil enquanto o progresso é salvo.
+                if (current) runCatching { users.save(job.second) }
             }
         }
     }
@@ -1770,6 +1824,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun resetProfilePlayback() {
         profileSession++
+        playToken++
         playJob?.cancel()
         playJob = null
         preparing = false
@@ -1807,7 +1862,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pageStack.clear()
         detailStack.clear()
         clearStreamCaches()
-        streamInfo.clear()
         recsJob?.cancel()
         clipsJob?.cancel()
         clipsLoading = false
@@ -1883,15 +1937,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val active = user?.name.equals(from, true)
-        synchronized(saveLock) {
-            val oldKey = profileKey(from)
-            val pending = saveQueued.remove(oldKey)
-            if (pending != null) runCatching { users.save(pending) }
+        val oldKey = profileKey(from)
+        val pending = synchronized(saveLock) {
+            val p = saveQueued.remove(oldKey)
             saveGen[oldKey] = (saveGen[oldKey] ?: 0L) + 1L
-            if (!users.rename(from, n)) {
-                toast("Não consegui renomear o perfil.")
-                return false
-            }
+            p
+        }
+        if (pending != null) runCatching { users.save(pending) }
+        if (!users.rename(from, n)) {
+            toast("Não consegui renomear o perfil.")
+            return false
+        }
+        synchronized(saveLock) {
             saveGen[profileKey(n)] = (saveGen[profileKey(n)] ?: 0L) + 1L
         }
         profiles = users.knownUsers()
@@ -1911,12 +1968,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val n = ProfilePrefs.normalizeName(name)
         if (!requirePin(n, pin)) return false
         val wasActive = user?.name.equals(n, true)
+        val key = profileKey(n)
         synchronized(saveLock) {
-            val key = profileKey(n)
             saveQueued.remove(key)
             saveGen[key] = (saveGen[key] ?: 0L) + 1L
-            users.delete(n)
         }
+        users.delete(n)
         ProfilePrefs.clear(n)
         profiles = users.knownUsers()
         if (wasActive) {
@@ -2347,18 +2404,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * confirmados em paralelo e publicados conforme ficam prontos, para o primeiro
      * clipe começar a tocar sem esperar a fila inteira.
      */
-    private fun refreshClipFeed(ranked: List<Meta>, u: UserData) {
+    fun refreshClipFeed(ranked: List<Meta>, u: UserData) {
         clipsJob?.cancel()
+        val seq = ++clipSeq
         clipsLoading = true
         clipsJob = viewModelScope.launch(safeHandler) {
-            val candidates = withContext(Dispatchers.Default) {
-                ClipCurator.pick(ranked, u, limit = 54)
-            }
-            if (candidates.isEmpty()) {
-                clipFeed = emptyList()
-                clipsLoading = false
-                return@launch
-            }
+            try {
+                val candidates = withContext(Dispatchers.Default) {
+                    ClipCurator.pick(ranked, u, limit = 54)
+                }
+                if (candidates.isEmpty()) {
+                    clipFeed = emptyList()
+                    return@launch
+                }
             // Já tem trailer guardado no aparelho: confere na hora. Sem cache, testa
             // os candidatos em paralelo (mais bem colocados primeiro), publicando
             // cada clipe dublado assim que confirmado.
@@ -2436,8 +2494,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }.awaitAll()
             }
-            clipsLoading = false
             if (clipFeed.isNotEmpty()) warmCatalogTranslations(clipFeed)
+            } finally {
+                if (seq == clipSeq) clipsLoading = false
+            }
         }
     }
 
@@ -2664,7 +2724,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     run(plain)
                 }
                 if (seq != searchSeq) return@launch
-                val final = SearchRank.rank(acc, text, u, alreadyUnique = true)
+                val final = withContext(Dispatchers.Default) {
+                    SearchRank.rank(acc, text, u, alreadyUnique = true)
+                }
+                if (seq != searchSeq) return@launch
                 results = final
                 searched = true
                 if (final.isNotEmpty()) {
@@ -2730,6 +2793,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun playClipLink(link: ClipLink) {
         playJob?.cancel()
+        playToken++
         playJob = viewModelScope.launch(safeHandler) {
             preparing = true
             try {
@@ -2770,6 +2834,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun installAddon(url: String) {
+        if (installBusy) return
+        installBusy = true
         viewModelScope.launch(safeHandler) { doInstall(url) }
     }
 
@@ -2793,8 +2859,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Importa um arquivo baixado no navegador (.json, .txt ou página salva do add-on). */
     fun importAddonFile(uri: Uri) {
+        if (installBusy) return
+        installBusy = true
         viewModelScope.launch(safeHandler) {
-            installBusy = true
             installMessage = "Lendo o arquivo…"
             val text = withContext(Dispatchers.IO) { readImportFile(uri) }
             if (text.isNullOrBlank()) {
@@ -2888,9 +2955,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadDirectory(force: Boolean = false) {
-        if (directoryLoading || (directory.isNotEmpty() && !force)) return
-        viewModelScope.launch(safeHandler) {
-            directoryLoading = true
+        if (directoryLoading || directoryJob?.isActive == true || (directory.isNotEmpty() && !force)) return
+        directoryLoading = true
+        directoryJob = viewModelScope.launch(safeHandler) {
             directoryError = null
             try {
                 directory = repo.directory()
@@ -2940,6 +3007,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         director = got.director ?: seed.director,
         ageRating = got.ageRating ?: seed.ageRating,
         posterShape = got.posterShape ?: seed.posterShape,
+        originalLanguage = got.originalLanguage ?: seed.originalLanguage,
     )
 
     /** Aplica metadados completos que chegaram depois do início, se o título ainda é o mesmo. */
@@ -3084,61 +3152,88 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // início da reprodução.
         if (m.type == "series" && m.videos.isEmpty()) {
             viewModelScope.launch(safeHandler) {
-                val quick = quickCinemetaMeta(m) ?: return@launch
-                if (detail?.seed?.id != m.id) return@launch
-                val merged = combineMeta(d.meta ?: m, quick)
-                d.meta = merged
-                d.loading = false
-                enrichEpisodeRuntimes(d, merged)
-                warmTranslations(merged)
-                enrichCredits(d, merged)
-                // Já prepara fontes e legendas do episódio que vai continuar.
-                target(merged).video?.let { v -> warmPlayback(merged.type, v.id) }
+                try {
+                    val quick = quickCinemetaMeta(m) ?: return@launch
+                    if (detail?.seed?.id != m.id) return@launch
+                    val merged = combineMeta(d.meta ?: m, quick)
+                    d.meta = merged
+                    d.loading = false
+                    enrichEpisodeRuntimes(d, merged)
+                    warmTranslations(merged)
+                    enrichCredits(d, merged)
+                    // Já prepara fontes e legendas do episódio que vai continuar.
+                    target(merged).video?.let { v -> warmPlayback(merged.type, v.id) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // O caminho principal abaixo ainda completa os dados.
+                }
             }
         }
         viewModelScope.launch(safeHandler) {
-            // Aquece as fontes já ao abrir: canal ao vivo e filme usam o próprio id;
-            // séries que já vieram com episódios aquecem o que vai continuar.
-            val seeded = if (Artwork.isLive(m.id, m.type) || m.type == "movie") m.id else null
-            if (seeded == null && m.videos.isNotEmpty()) {
-                target(m).video?.let { warmPlayback(m.type, it.id) }
-            }
-            val full = repo.meta(addons, m.type, m.id)
-            val shown = if (full != null) withSeedMeta(m, full) else m
-            val prev = d.meta
-            val mergedShown = if (prev != null && prev !== m && prev !== shown) combineMeta(prev, shown) else shown
-            d.meta = mergedShown
-            d.loading = false
-            enrichEpisodeRuntimes(d, mergedShown)
-            if (mergedShown !== m) warmTranslations(mergedShown)
-            enrichCredits(d, mergedShown)
-            // Algumas fontes abrem sem sinopse ou com episódios sem resumo. Nesse caso
-            // procura o mesmo título em outra fonte (pelo nome) e completa os dados.
-            val needsFill = mergedShown.description.isNullOrBlank() ||
-                (mergedShown.type == "series" && mergedShown.videos.any { it.overview.isNullOrBlank() }) ||
-                mergedShown.cast.isEmpty() ||
-                (mergedShown.type == "movie" && mergedShown.director.isNullOrBlank())
-            if (needsFill) {
-                launch {
-                    val extra = runCatching { repo.fallbackMeta(addons, mergedShown.type, mergedShown.id, mergedShown.name, mergedShown) }.getOrNull()
-                    val cur = d.meta
-                    if (extra != null && cur != null && detail?.seed?.id == m.id) {
-                        val filled = combineMeta(cur, extra)
-                        d.meta = filled
-                        enrichEpisodeRuntimes(d, filled)
-                        warmTranslations(filled)
-                        enrichCredits(d, filled)
+            try {
+                // Aquece as fontes já ao abrir: canal ao vivo e filme usam o próprio id;
+                // séries que já vieram com episódios aquecem o que vai continuar.
+                val seeded = if (Artwork.isLive(m.id, m.type) || m.type == "movie") m.id else null
+                if (seeded == null && m.videos.isNotEmpty()) {
+                    target(m).video?.let { warmPlayback(m.type, it.id) }
+                }
+                // Um add-on lento ou fora do ar não pode deixar o esqueleto preso para sempre.
+                val full = withTimeoutOrNull(12_000) {
+                    runCatching { repo.meta(addons, m.type, m.id) }.getOrNull()
+                }
+                if (detail?.seed?.id != m.id) return@launch
+                val shown = if (full != null) withSeedMeta(m, full) else m
+                val prev = d.meta
+                val mergedShown = if (prev != null && prev !== m && prev !== shown) combineMeta(prev, shown) else shown
+                d.meta = mergedShown
+                d.loading = false
+                enrichEpisodeRuntimes(d, mergedShown)
+                if (mergedShown !== m) warmTranslations(mergedShown)
+                enrichCredits(d, mergedShown)
+                // Algumas fontes abrem sem sinopse ou com episódios sem resumo. Nesse caso
+                // procura o mesmo título em outra fonte (pelo nome) e completa os dados.
+                val needsFill = full != null && (
+                    mergedShown.description.isNullOrBlank() ||
+                        (mergedShown.type == "series" && mergedShown.videos.any { it.overview.isNullOrBlank() }) ||
+                        mergedShown.cast.isEmpty() ||
+                        (mergedShown.type == "movie" && mergedShown.director.isNullOrBlank())
+                    )
+                if (needsFill) {
+                    launch {
+                        try {
+                            val extra = withTimeoutOrNull(9_000) {
+                                runCatching { repo.fallbackMeta(addons, mergedShown.type, mergedShown.id, mergedShown.name, mergedShown) }.getOrNull()
+                            }
+                            val cur = d.meta
+                            if (extra != null && cur != null && detail?.seed?.id == m.id) {
+                                val filled = combineMeta(cur, extra)
+                                d.meta = filled
+                                enrichEpisodeRuntimes(d, filled)
+                                warmTranslations(filled)
+                                enrichCredits(d, filled)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
+                // Já aquece a lista de fontes em segundo plano para o "Assistir"
+                // responder rápido — inclusive no episódio que vai continuar.
+                val warmId = when {
+                    Artwork.isLive(mergedShown.id, mergedShown.type) -> mergedShown.id
+                    mergedShown.type == "movie" -> mergedShown.id
+                    else -> target(mergedShown).video?.id
+                }
+                if (warmId != null) warmPlayback(mergedShown.type, warmId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Mantém os dados já visíveis (seed/quick) e libera o carregamento.
+            } finally {
+                if (detail?.seed?.id == m.id) d.loading = false
             }
-            // Já aquece a lista de fontes em segundo plano para o "Assistir"
-            // responder rápido — inclusive no episódio que vai continuar.
-            val warmId = when {
-                Artwork.isLive(mergedShown.id, mergedShown.type) -> mergedShown.id
-                mergedShown.type == "movie" -> mergedShown.id
-                else -> target(mergedShown).video?.id
-            }
-            if (warmId != null) warmPlayback(mergedShown.type, warmId)
         }
     }
 
@@ -3262,12 +3357,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun clearStreamCaches() {
         streamCache.clear()
         streamCacheAt.clear()
+        streamInfo.clear()
         subCache.clear()
         streamWaiters.clear()
         subJobs.values.forEach { it.cancel() }
         subJobs.clear()
         streamJobs.values.forEach { it.cancel() }
         streamJobs.clear()
+        // Só mantém as falhas recentes: as antigas já expiraram.
+        val now = System.currentTimeMillis()
+        badProviders.forEach { (k, t) -> if (now - t > badProviderTtl) badProviders.remove(k, t) }
     }
 
     private suspend fun cachedStreams(type: String, id: String): List<StreamItem> {
@@ -3306,6 +3405,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             audioDescription = o.optBoolean("ad"),
             provider = o.optString("provider"),
             hls = o.optBoolean("hls"),
+            dash = o.optBoolean("dash"),
         )
     }
 
@@ -3327,6 +3427,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .put("ad", s.audioDescription)
             .put("provider", s.provider)
             .put("hls", s.hls)
+            .put("dash", s.dash)
             .put("t", System.currentTimeMillis())
             .put("headers", JSONObject(s.headers as Map<*, *>))
         prefs.edit().putString("lastsrc::$key", o.toString()).apply()
@@ -3476,8 +3577,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ) else null
             val list = runCatching { firstStreams(d.toMeta(), d.key) }.getOrDefault(emptyList())
             val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-            if (downloads.start(d.key, d.toMeta(), v, ordered, force = force, smart = d.smart)) keepAlive()
-            else downloads.fail(d.key, "Sem fonte de download agora. Baixe de novo pelo título.")
+            val started = withContext(Dispatchers.IO) { downloads.start(d.key, d.toMeta(), v, ordered, force = force, smart = d.smart) }
+            if (started) keepAlive()
+            else withContext(Dispatchers.IO) { downloads.fail(d.key, "Sem fonte de download agora. Baixe de novo pelo título.") }
         }
     }
 
@@ -3503,7 +3605,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val list = runCatching { firstStreams(m, key) }.getOrDefault(emptyList())
             // Com "Economizar espaço" ligado, começa pela versão mais leve da fonte.
             val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-            val ok = downloads.start(key, m, video, ordered, force = force)
+            val ok = withContext(Dispatchers.IO) { downloads.start(key, m, video, ordered, force = force) }
             if (ok) keepAlive()
             toast(
                 when {
@@ -3547,7 +3649,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             var failed = 0
             for ((v, list) in ready) {
                 val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-                val ok = downloads.start(v.id, m, v, ordered, force = force)
+                val ok = withContext(Dispatchers.IO) { downloads.start(v.id, m, v, ordered, force = force) }
                 if (ok) { started++; keepAlive() } else failed++
             }
             toast(
@@ -3726,7 +3828,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val list = runCatching { firstStreams(m, key) }.getOrDefault(emptyList())
         if (list.isEmpty()) return false
         val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-        return downloads.start(key, m, v, ordered, smart = smart).also { if (it) keepAlive() }
+        return withContext(Dispatchers.IO) { downloads.start(key, m, v, ordered, smart = smart) }.also { if (it) keepAlive() }
     }
 
     /** Serviço em primeiro plano: o sistema não encerra o app no meio de um download. */
@@ -3795,20 +3897,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val next = vids.getOrNull(idx + 1)
             if (next == null) {
                 // Último episódio da série já visto: libera o espaço.
-                downloads.delete(d.key)
+                withContext(Dispatchers.IO) { downloads.delete(d.key) }
                 smartTouch()
                 continue
             }
             val nextState = downloads.stateItem(next.id)
             when {
-                nextState?.status == "done" -> { downloads.delete(d.key); smartTouch() }
+                nextState?.status == "done" -> { withContext(Dispatchers.IO) { downloads.delete(d.key) }; smartTouch() }
                 nextState?.status == "downloading" || nextState?.status == "waiting" -> {
-                    downloads.delete(d.key); smartTouch()
+                    withContext(Dispatchers.IO) { downloads.delete(d.key) }; smartTouch()
                 }
                 nextState?.status == "failed" || next.id in smartSkip -> smartSkip.add(next.id)
                 else -> {
                     if (smartFetch(meta, next, smart = false)) {
-                        downloads.delete(d.key)
+                        withContext(Dispatchers.IO) { downloads.delete(d.key) }
                         smartTouch()
                     } else smartSkip.add(next.id)
                 }
@@ -3822,11 +3924,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (budget <= 0L) return
         // 0) Tentativas que falharam saem da lista e não são repetidas nesta sessão.
         for (d in downloads.items().filter { it.smart && it.status == "failed" }) {
-            smartSkip.add(d.key); downloads.delete(d.key)
+            smartSkip.add(d.key); withContext(Dispatchers.IO) { downloads.delete(d.key) }
         }
         // 1) Episódios/filmes já vistos até o fim saem para dar lugar a novos.
         for (d in downloads.completed().filter { it.smart && u.watchFor(it.key, it.toMeta(), it.season, it.episode)?.done == true }) {
-            downloads.delete(d.key); smartTouch()
+            withContext(Dispatchers.IO) { downloads.delete(d.key) }; smartTouch()
         }
         // 2) Se passou do espaço reservado, tira os mais antigos.
         var used = withContext(Dispatchers.IO) { downloads.smartBytes() }
@@ -3836,7 +3938,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (used <= budget) break
                 if (d.status == "downloading") smartSkip.add(d.key)
                 used -= withContext(Dispatchers.IO) { downloads.sizeBytes(d.key) }
-                downloads.delete(d.key)
+                withContext(Dispatchers.IO) { downloads.delete(d.key) }
                 smartTouch()
             }
         }
@@ -4011,6 +4113,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playJob?.cancel()
         metaMergeJob?.cancel()
         metaMergeJob = null
+        playToken++
         playJob = viewModelScope.launch(safeHandler) {
             preparing = true
             try {
@@ -4097,6 +4200,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun playVideo(m: Meta, video: Video?) {
         activeClip = null
         playJob?.cancel()
+        playToken++
         playJob = viewModelScope.launch(safeHandler) {
             preparing = true
             try {
@@ -4190,6 +4294,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Um espelho/rota falhou: tenta outra fonte em silêncio, sem repetir aviso na tela. */
     private fun failover(m: Meta, v: Video?, resumeAtMs: Long = 0L) {
         playJob?.cancel()
+        playToken++
         playJob = viewModelScope.launch(safeHandler) {
             preparing = true
             startPlayback(m, v, 0, reuse = true, resumeAtMs = resumeAtMs)
@@ -4211,11 +4316,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         failedStreamUrls.add(failed.url)
         markProviderBad(failed)
         forgetRemembered(key)
+        // O player ainda pode estar exibindo a fonte que falhou: não tenta de novo a mesma URL.
+        val curUrl = playing?.url
+        fun usable(s: StreamItem): Boolean =
+            playableUrl(s.url) && s.url !in failedStreamUrls && s.url != curUrl
 
         // Usa a lista completa (inclusive o que chegou em segundo plano), sem as
         // fontes que já falharam e com os servidores problemáticos no fim.
         cachedStreamList(cacheKey)?.let { cached ->
-            val fresh = pickStreams(m, cached).filter { playableUrl(it.url) && it.url !in failedStreamUrls }
+            val fresh = pickStreams(m, cached).filter(::usable)
             if (fresh.isNotEmpty()) {
                 cand = fresh
                 candIdx = 0
@@ -4228,18 +4337,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (candPending) {
             candPending = false
             playJob?.cancel()
+            playToken++
             playJob = viewModelScope.launch(safeHandler) {
                 preparing = true
                 val fresh = withTimeoutOrNull(6_000) {
-                    var l = cachedStreamList(cacheKey)
-                    while (l == null) {
-                        delay(150)
-                        l = cachedStreamList(cacheKey)
-                    }
-                    l
-                }
+                    runCatching { warmStreams(m.type, key).await() }.getOrNull()
+                } ?: cachedStreamList(cacheKey)
                 val list = fresh
-                    ?.let { pickStreams(m, it).filter { s -> playableUrl(s.url) && s.url !in failedStreamUrls } }
+                    ?.let { pickStreams(m, it).filter(::usable) }
                     .orEmpty()
                 if (list.isEmpty()) {
                     preparing = false
@@ -4255,7 +4360,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         // Ainda pode haver fontes já carregadas na lista atual.
-        val rest = pickStreams(m, cand).filter { playableUrl(it.url) && it.url !in failedStreamUrls }
+        val rest = pickStreams(m, cand).filter(::usable)
         if (rest.isNotEmpty()) {
             cand = rest
             candIdx = 0
@@ -4266,68 +4371,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // descarta o cache para a próxima tentativa buscar fontes novas.
         invalidateStreamCache(cacheKey)
         return false
-    }
-
-    /**
-     * Audiodescrição pedida no menu do player, mas a fonte atual não tem faixa AD:
-     * troca para uma fonte que tenha, no mesmo ponto do vídeo. Sem fonte com AD,
-     * avisa e mantém a reprodução atual (a preferência fica guardada para o título).
-     */
-    fun switchToAdSource(posMs: Long) {
-        val m = curMeta ?: return
-        val v = curVideo
-        val key = v?.id ?: m.id
-        val cacheKey = streamsKey(m.type, key)
-        val currentUrl = playing?.url
-        fun adList(all: List<StreamItem>): List<StreamItem> =
-            pickStreams(m, all).filter {
-                playableUrl(it.url) && it.url !in failedStreamUrls && it.url != currentUrl
-            }
-        val cached = cachedStreamList(cacheKey)
-        val alternatives = cached?.let { all -> adList(all).filter { it.audioDescription } }.orEmpty()
-        if (alternatives.isNotEmpty() && cached != null) {
-            setAdForCurrentTitle(true)
-            cand = adList(cached)
-            candIdx = 0
-            candPending = false
-            failover(m, v, resumeAtMs = posMs.coerceAtLeast(0L))
-            return
-        }
-        playJob?.cancel()
-        setAdForCurrentTitle(true)
-        playJob = viewModelScope.launch(safeHandler) {
-            preparing = true
-            try {
-                val stillLoading = cached == null ||
-                    (streamInfo[cacheKey]?.final != true && (streamJobs[cacheKey]?.isActive == true || candPending))
-                if (stillLoading) {
-                    withTimeoutOrNull(6_000) { runCatching { warmStreams(m.type, key).await() }.getOrNull() }
-                }
-                val full = cachedStreamList(cacheKey) ?: cached
-                val ad = full?.let { all -> adList(all).filter { it.audioDescription } }.orEmpty()
-                if (ad.isEmpty()) {
-                    toast("Nenhuma fonte com audiodescrição disponível para este título agora.")
-                    onPlaybackIdleNoBusy()
-                    return@launch
-                }
-                cand = adList(full!!)
-                candIdx = 0
-                candPending = false
-                startPlayback(m, v, 0, reuse = true, resumeAtMs = posMs.coerceAtLeast(0L))
-            } finally {
-                // startPlayback controla o próprio preparing; aqui só garante que
-                // uma falha antes de abrir o player não deixe o aviso preso.
-                if (playing?.url == currentUrl) preparing = false
-            }
-        }
-    }
-
-    private fun onPlaybackIdleNoBusy() {
-        // Mesmo efeito de onPlaybackIdle sem depender do estado do player.
-        if (recsAfterPlay) {
-            recsAfterPlay = false
-            refreshRecs(0, force = true)
-        }
     }
 
     private fun playableUrl(url: String): Boolean =
@@ -4343,6 +4386,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         clipStartMs: Long = 0L,
         clipEndMs: Long = 0L,
     ) {
+        val token = playToken
         if (clipEndMs > clipStartMs) activeClip = clipStartMs to clipEndMs
         try {
             playError = null
@@ -4451,10 +4495,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 art = m.background ?: m.poster,
                 hasNext = nextVideo() != null,
                 adOn = isAdTitle(m),
-                adSource = s.audioDescription,
                 live = live,
                 ageRating = m.ageRating,
                 hls = s.hls,
+                dash = s.dash,
+                originalLanguage = m.originalLanguage
+                    ?: MetaLocalizer.originalLanguage(MetaLocalizer.keyFor(m)),
                 metaId = m.id,
                 metaType = m.type,
                 seriesName = localName,
@@ -4468,12 +4514,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             throw e
         } catch (e: Exception) {
             // Nenhuma falha de add-on pode fechar o aplicativo.
-            preparing = false
-            toast("Não consegui preparar o vídeo. ${e.message ?: "Tente novamente."}")
+            if (token == playToken) {
+                preparing = false
+                toast("Não consegui preparar o vídeo. ${e.message ?: "Tente novamente."}")
+            }
         } finally {
-            preparing = false
-            // Falhou antes de abrir o player (ou voltou sem tocar): retoma o que ficou esperando.
-            if (currentCoroutineContext().isActive) onPlaybackIdle()
+            // Uma tentativa cancelada não pode apagar o estado da tentativa mais nova.
+            if (token == playToken) {
+                preparing = false
+                // Falhou antes de abrir o player (ou voltou sem tocar): retoma o que ficou esperando.
+                if (currentCoroutineContext().isActive) onPlaybackIdle()
+            }
         }
     }
 
@@ -4551,6 +4602,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (playing != null) return
         playJob?.cancel()
         playJob = null
+        playToken++
         preparing = false
         onPlaybackIdle()
     }
@@ -4558,6 +4610,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun stopPlaying() {
         playJob?.cancel()
         playJob = null
+        playToken++
         preparing = false
         playing = null
         activeClip = null

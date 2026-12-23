@@ -13,6 +13,7 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -34,7 +35,18 @@ import kotlin.coroutines.resumeWithException
 object MetaLocalizer {
     data class Episode(val title: String?, val overview: String?)
 
-    private data class TitleEntry(val synopsis: String, val at: Long, val known: Boolean)
+    private data class TitleEntry(
+        val synopsis: String,
+        val at: Long,
+        val known: Boolean,
+        val originalLanguage: String? = null,
+    )
+
+    private val YEAR_RE = Regex("(19|20)\\d{2}")
+    private val NETFLIX_DESC_RES = listOf(
+        Regex("""<meta[^>]+(?:property|name)=["']og:description["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+        Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']og:description["']""", RegexOption.IGNORE_CASE),
+    )
 
     private const val PREFS = "netcine_meta"
     private const val KEY_DATA = "data"
@@ -68,6 +80,7 @@ object MetaLocalizer {
                     originalTitle
                     shortDescription
                     originalReleaseYear
+                    productionCountries
                     externalIds { imdbId }
                   }
                   offers(country: ${'$'}country, platform: WEB) {
@@ -81,6 +94,7 @@ object MetaLocalizer {
                     originalTitle
                     shortDescription
                     originalReleaseYear
+                    productionCountries
                     externalIds { imdbId }
                   }
                   offers(country: ${'$'}country, platform: WEB) {
@@ -119,6 +133,7 @@ object MetaLocalizer {
                         synopsis = row.optString(1).trim(),
                         at = row.optLong(2, 0L),
                         known = row.optBoolean(3, true),
+                        originalLanguage = row.optString(4).trim().ifEmpty { null },
                     )
                 }
                 val arrE = root.optJSONArray("eps") ?: JSONArray()
@@ -143,8 +158,14 @@ object MetaLocalizer {
         if (imdb != null) return imdb
         val norm = SearchRank.norm(m.name)
         if (norm.isBlank()) return null
-        val year = Regex("(19|20)\\d{2}").find(m.releaseInfo.orEmpty())?.value.orEmpty()
+        val year = YEAR_RE.find(m.releaseInfo.orEmpty())?.value.orEmpty()
         return "q:${m.type}:$norm:$year"
+    }
+
+    /** Idioma original da obra (ISO-2) guardado na consulta oficial, se conhecido. */
+    fun originalLanguage(key: String?): String? {
+        if (key.isNullOrBlank()) return null
+        synchronized(lock) { return titles[key]?.originalLanguage }
     }
 
     private fun epKey(key: String, season: Int, episode: Int): String = "$key|$season|$episode"
@@ -196,7 +217,8 @@ object MetaLocalizer {
         val now = System.currentTimeMillis()
         if (matched == null) {
             synchronized(lock) {
-                titles[key] = TitleEntry("", now, true)
+                titles.remove(key)
+                titles[key] = TitleEntry("", now, true, primaryLangCode(m.originalLanguage))
                 trimLocked()
                 persistLocked()
             }
@@ -204,6 +226,10 @@ object MetaLocalizer {
         }
         val node = matched ?: return@withContext true
         val content = node.optJSONObject("content")
+        // Idioma original: países de produção do JustWatch (fonte oficial) ou o campo
+        // já informado pelo add-on/metadados.
+        val originalLanguage = langFromProductionCountries(content?.optJSONArray("productionCountries"))
+            ?: primaryLangCode(m.originalLanguage)
         var synopsis = Synopsis.short(content?.optString("shortDescription")).orEmpty()
         if (synopsis.isBlank() || Translator.looksEnglish(synopsis)) {
             netflixUrl(node)?.let { u ->
@@ -226,7 +252,7 @@ object MetaLocalizer {
         }
         synchronized(lock) {
             titles.remove(key)
-            titles[key] = TitleEntry(synopsis, now, true)
+            titles[key] = TitleEntry(synopsis, now, true, originalLanguage)
             for ((s, e, info) in epRows) {
                 val ek = epKey(key, s, e)
                 episodes.remove(ek)
@@ -273,7 +299,7 @@ object MetaLocalizer {
         names: Collection<String>,
     ): JSONObject? {
         val normNames = names.map { SearchRank.norm(it) }.filter { it.isNotEmpty() }.toSet()
-        val year = Regex("(19|20)\\d{2}").find(m.releaseInfo.orEmpty())?.value?.toIntOrNull()
+        val year = YEAR_RE.find(m.releaseInfo.orEmpty())?.value?.toIntOrNull()
         val wantShow = m.type == "series" || m.type == "tv"
         var best: JSONObject? = null
         var bestScore = -1
@@ -306,6 +332,61 @@ object MetaLocalizer {
         return if (bestScore >= 0) best else null
     }
 
+    /**
+     * Traduz os países de produção do JustWatch para o idioma original provável.
+     * O primeiro país costuma ser o país de origem da obra (ex.: Cidade de Deus
+     * ["BR","DE","FR"] -> "pt"; La Casa de Papel ["ES"] -> "es").
+     */
+    private fun langFromProductionCountries(arr: JSONArray?): String? {
+        if (arr == null) return null
+        for (i in 0 until arr.length()) {
+            val raw = when (val v = arr.opt(i)) {
+                is String -> v
+                is JSONObject -> v.optString("code").ifBlank { v.optString("country") }
+                else -> arr.optString(i, "")
+            }
+            langForCountry(raw)?.let { return it }
+        }
+        return null
+    }
+
+    private fun langForCountry(raw: String?): String? {
+        val c = raw?.trim()?.uppercase(Locale.ROOT) ?: return null
+        if (c.length != 2) return null
+        val lang = when (c) {
+            "BR", "PT" -> "pt"
+            "US", "GB", "UK", "AU", "CA", "NZ", "IE", "ZA" -> "en"
+            "ES", "MX", "AR", "CO", "CL", "PE", "VE", "EC", "GT", "CU", "BO", "DO", "HN", "PY", "SV", "NI", "CR", "PA", "UY", "PR" -> "es"
+            "FR", "BE", "SN", "CI", "CM", "ML", "BF", "NE", "TG", "BJ", "GA", "CG", "CD", "MG", "HT", "LU" -> "fr"
+            "DE", "AT", "CH", "LI" -> "de"
+            "IT", "SM" -> "it"
+            "JP" -> "ja"
+            "KR" -> "ko"
+            "CN", "TW", "HK", "SG" -> "zh"
+            "RU", "BY", "KZ" -> "ru"
+            "IN", "PK" -> "hi"
+            "SA", "AE", "EG", "DZ", "MA", "TN", "LY", "JO", "LB", "SY", "IQ", "KW", "QA", "BH", "OM", "YE", "SD" -> "ar"
+            "TR" -> "tr"
+            "NL" -> "nl"
+            "PL" -> "pl"
+            "SE" -> "sv"
+            "NO" -> "no"
+            "DK" -> "da"
+            "FI" -> "fi"
+            "GR", "CY" -> "el"
+            "IL" -> "he"
+            "TH" -> "th"
+            "ID" -> "id"
+            "VN" -> "vi"
+            "UA" -> "uk"
+            "RO", "MD" -> "ro"
+            "CZ", "SK" -> "cs"
+            "HU" -> "hu"
+            else -> null
+        }
+        return lang?.let { primaryLangCode(it) }
+    }
+
     private fun netflixUrl(node: JSONObject): String? {
         val offers = node.optJSONArray("offers") ?: return null
         for (i in 0 until offers.length()) {
@@ -334,11 +415,7 @@ object MetaLocalizer {
             .header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.7")
             .build()
         val html = withTimeoutOrNull(4_500) { runCatching { getText(req) }.getOrNull() } ?: return null
-        val patterns = listOf(
-            Regex("""<meta[^>]+(?:property|name)=["']og:description["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
-            Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']og:description["']""", RegexOption.IGNORE_CASE),
-        )
-        for (re in patterns) {
+        for (re in NETFLIX_DESC_RES) {
             val s = re.find(html)?.groupValues?.getOrNull(1) ?: continue
             return s.replace("&amp;", "&", true)
                 .replace("&quot;", "\"", true)
@@ -397,7 +474,7 @@ object MetaLocalizer {
             val root = JSONObject()
             val ta = JSONArray()
             for ((k, v) in titles) {
-                ta.put(JSONArray().put(k).put(v.synopsis).put(v.at).put(v.known))
+                ta.put(JSONArray().put(k).put(v.synopsis).put(v.at).put(v.known).put(v.originalLanguage ?: ""))
             }
             val ea = JSONArray()
             for ((k, v) in episodes) {

@@ -43,8 +43,9 @@ object ProfilePrefs {
         dir = File(app.filesDir, "avatars").apply { mkdirs() }
     }
 
+    private val SPACES_RE = Regex("\\s+")
     /** Nome de perfil normalizado: sem espaços nas pontas e sem espaços repetidos. */
-    fun normalizeName(name: String): String = name.trim().replace(Regex("\\s+"), " ")
+    fun normalizeName(name: String): String = name.trim().replace(SPACES_RE, " ")
 
     private fun k(name: String, key: String) = "${normalizeName(name).lowercase()}|$key"
     private fun str(name: String, key: String): String? = p?.getString(k(name, key), null)

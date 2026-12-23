@@ -452,6 +452,10 @@ object AddonApi {
             ageRating = (o.str("certification") ?: o.str("contentRating") ?: o.str("classification") ?: o.str("rated"))
                 ?.takeIf { it.isNotBlank() && !it.equals("N/A", true) && !it.equals("Not Rated", true) },
             posterShape = o.str("posterShape")?.takeIf { it.isNotBlank() },
+            originalLanguage = listOf(
+                "originalLanguage", "original_language", "originalLang", "original_language_code",
+                "originalAudioLanguage", "original_audio_language", "language",
+            ).firstNotNullOfOrNull { k -> o.str(k)?.let { primaryLangCode(it) } },
         )
         return Titles.localizeMeta(parsed)
     }
@@ -592,7 +596,7 @@ object AddonApi {
     /** Resultado de uma consulta de fontes: links diretos e quantos itens não tocáveis vieram. */
     class RawStreams(val items: List<JSONObject>, val torrents: Int, val others: Int)
 
-    private val VIDEO_EXT = Regex("""\.(mp4|m3u8|webm|mkv|mov|m4v|ts)(\?|#|$)""", RegexOption.IGNORE_CASE)
+    private val VIDEO_EXT = Regex("""\.(mp4|m3u8|mpd|webm|mkv|mov|m4v|ts)(\?|#|$)""", RegexOption.IGNORE_CASE)
 
     private fun isDirectVideo(url: String): Boolean = VIDEO_EXT.containsMatchIn(url)
 
@@ -676,6 +680,13 @@ object AddonApi {
             val hls = cleanPath.endsWith("/m", true) || cleanPath.endsWith(".m3u8", true) ||
                 cleanPath.endsWith("/mast", true) || cleanPath.contains("/hls", true) ||
                 ((s.str("name") ?: "") + " " + (s.str("title") ?: "")).lowercase().contains("hls")
+            // Manifesto DASH (.mpd / application/dash+xml): o player precisa do leitor DASH.
+            val dashText = listOfNotNull(
+                cleanPath, s.str("mimeType"), s.str("type"), s.str("name"), s.str("title"), descText,
+            ).joinToString(" ").lowercase()
+            val dash = cleanPath.contains(".mpd", true) ||
+                "application/dash+xml" in dashText ||
+                Regex("""(?:^|[^a-z])dash(?:[^a-z]|$)""").containsMatchIn(dashText)
             // Vários add-ons marcam a audiodescrição em campos próprios (booleanos,
             // números ou texto, na fonte ou em behaviorHints) ou no nome/descrição.
             fun adValue(obj: JSONObject?, key: String): Boolean {
@@ -735,6 +746,7 @@ object AddonApi {
                 .put("headers", headers)
                 .put("provider", provider)
                 .put("hls", hls)
+                .put("dash", dash)
                 .put("audioDescription", adFlag)
                 .put("audioLanguages", audioLangs)
                 .put("notWebReady", hints?.optBoolean("notWebReady", false) ?: false)
