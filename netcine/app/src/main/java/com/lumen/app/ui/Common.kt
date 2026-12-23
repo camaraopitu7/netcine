@@ -41,7 +41,6 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -128,8 +127,8 @@ fun Cover(
     // O degradê de fundo é montado uma vez por título (antes era refeito a cada recomposição).
     val bg = remember(name, fit, plainDark) {
         when {
-            plainDark -> SolidColor(Color.Black)
-            fit -> SolidColor(Color.Black)
+            plainDark -> Brush.linearGradient(listOf(Color(0xFF17171D), Color(0xFF050506)))
+            fit -> Brush.linearGradient(listOf(Color(0xFF23232B), Color(0xFF0E0E12)))
             else -> Brush.linearGradient(listOf(hueColor(name, 0.35f), hueColor(name + "x", 0.10f)))
         }
     }
@@ -211,7 +210,7 @@ private fun ChannelPlaceholder(name: String) {
     val subtitle = if (isSbt) name.substring(3).trim().ifBlank { "Brasil" } else name
     Box(
         Modifier.fillMaxSize()
-            .background(Color.Black),
+            .background(Brush.verticalGradient(listOf(Color(0xFF17171D), Color(0xFF050506)))),
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(3.dp).background(Gold))
@@ -256,12 +255,13 @@ fun PlayCircle(
     fill: Float = 0.45f,
     icon: String = "play",
     iconScale: Float = 0.42f,
+    fillColor: Color = Color.Black,
 ) {
     Box(
         modifier
             .size(size)
             .clip(CircleShape)
-            .background(Color.Black.copy(alpha = fill))
+            .background(fillColor.copy(alpha = fill))
             .border(ringWidth, ring, CircleShape),
         contentAlignment = Alignment.Center,
     ) { LIcon(icon, Color.White, size * iconScale) }
@@ -314,7 +314,17 @@ fun TitleRow(meta: Meta, onOpen: () -> Unit, onPlay: () -> Unit, title: String =
                 modifier = Modifier.weight(1f).padding(start = 8.5.dp, end = 8.dp),
             )
             Box(Modifier.bounceClick(onClick = onPlay)) {
-                PlayCircle(circle, ring = Color(0xFFBDBDC2), ringWidth = 1.5.dp, fill = 1f, icon = icon, iconScale = 0.46f)
+                // Igual à referência: preenchimento quase preto (#0F0F0F) e contorno
+                // cinza suave (branco a 32%), sem o anel claro que chamava atenção.
+                PlayCircle(
+                    circle,
+                    ring = Color.White.copy(alpha = 0.32f),
+                    ringWidth = 1.4.dp,
+                    fill = 1f,
+                    fillColor = Color(0xFF0F0F0F),
+                    icon = icon,
+                    iconScale = 0.46f,
+                )
             }
         }
     }

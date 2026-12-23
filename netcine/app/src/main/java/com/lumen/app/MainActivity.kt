@@ -45,6 +45,7 @@ import com.lumen.app.ui.TvHomeScreen
 import com.lumen.app.ui.TvSearchScreen
 import com.lumen.app.ui.TvTopBar
 import com.lumen.app.ui.TvDetailScreen
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -71,6 +72,9 @@ import com.lumen.app.ui.bounceClick
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
@@ -99,6 +103,9 @@ import com.lumen.app.ui.ProfileGate
 import com.lumen.app.ui.ProfilePicker
 import com.lumen.app.ui.ProfileSheet
 import com.lumen.app.ui.ProfileAvatar
+import com.lumen.app.ui.liquidGlass
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import com.lumen.app.ui.ProfileTab
 import com.lumen.app.ui.SearchScreen
 import com.lumen.app.ui.tvFocusGate
@@ -261,6 +268,8 @@ fun NetcineRoot(vm: AppViewModel) {
 private fun MainContent(vm: AppViewModel) {
     val detail = vm.detail
     val playing = vm.playing
+    // O vidro da barra inferior (celular) desfoca o conteúdo que passa por trás dela.
+    val navHaze = remember { HazeState() }
 
     // Orientação presa à tela, sem esperar a animação de saída do player:
     // no celular o player deita e, ao voltar para os detalhes, a tela já volta
@@ -325,7 +334,8 @@ private fun MainContent(vm: AppViewModel) {
                     // Mesmo visual, sem a camada extra fora da tela que a transparência parcial
                     // cria: em TV box fraca ela é a parte mais cara do deslize dos detalhes.
                     if (BuildConfig.TV) compositingStrategy = CompositingStrategy.ModulateAlpha
-                },
+                }
+                .then(if (BuildConfig.TV) Modifier else Modifier.hazeSource(navHaze)),
         ) {
             AnimatedContent(
                 targetState = vm.tab,
@@ -384,7 +394,7 @@ private fun MainContent(vm: AppViewModel) {
             exit = fadeOut(tween(120)),
             modifier = Modifier.align(if (BuildConfig.TV) Alignment.TopCenter else Alignment.BottomCenter),
         ) {
-            if (BuildConfig.TV) TvTopBar(vm, Modifier.tvFocusGate(behind)) else NetcineNavBar(vm, Modifier)
+            if (BuildConfig.TV) TvTopBar(vm, Modifier.tvFocusGate(behind)) else NetcineNavBar(vm, navHaze, Modifier)
         }
 
         // Perfil: abre por cima da barra, como na Netflix. Ao voltar das telas
@@ -511,22 +521,42 @@ private fun ToastHost(vm: AppViewModel) {
 }
 
 @Composable
-private fun NetcineNavBar(vm: AppViewModel, modifier: Modifier) {
-    Row(
+private fun NetcineNavBar(vm: AppViewModel, haze: HazeState, modifier: Modifier) {
+    val shape = RoundedCornerShape(32.dp)
+    // Tom de carvão translúcido (perto do #2D2D2D da referência) por cima do desfoque:
+    // deixa passar um pouco da cor do conteúdo sem perder a legibilidade.
+    val tint = remember {
+        Brush.verticalGradient(listOf(Color(0xE0313131), Color(0xE0262626)))
+    }
+    Box(
         modifier
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(32.dp))
-            .background(Color.Black)
-            .padding(horizontal = 4.dp, vertical = 7.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically,
+            .height(62.dp),
     ) {
-        NavItem(vm, 0, "Início", "home")
-        NavItem(vm, 1, "Clipes", "clips")
-        NavItem(vm, 2, "Buscar", "search")
-        NavItem(vm, 3, "Minha Netcine", "profile")
+        // Vidro líquido: Haze desfoca o que está atrás (refração no Android 13+) e o
+        // tom translúcido + realce superior dão o brilho suave de vidro.
+        Box(Modifier.matchParentSize().liquidGlass(haze, shape, tint))
+        Box(
+            Modifier.matchParentSize().clip(shape).background(
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = 0.075f),
+                    0.42f to Color.Transparent,
+                    1f to Color.Black.copy(alpha = 0.10f),
+                ),
+            ),
+        )
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NavItem(vm, 0, "Início", "home")
+            NavItem(vm, 1, "Clipes", "clips")
+            NavItem(vm, 2, "Buscar", "search")
+            NavItem(vm, 3, "Minha Netcine", "profile")
+        }
     }
 }
 
@@ -538,48 +568,56 @@ private fun RowScope.NavItem(vm: AppViewModel, index: Int, label: String, icon: 
         animationSpec = tween(260, easing = Motion.Decel),
         label = "nav",
     )
-    // A cor/alpha animados são lidos só dentro de graphicsLayer: o item não
-    // recompõe a cada quadro do toque na aba. O negrito troca uma vez só.
-    Column(
+    // A pílula da aba ativa e o alpha dos ícones/textos são lidos só no desenho
+    // (drawBehind/graphicsLayer): o item não recompõe a cada quadro da animação.
+    Box(
         Modifier
             .weight(1f)
-            .clickable { vm.selectTab(index) }
-            .padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(
-            Modifier.graphicsLayer {
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(26.dp))
+            .drawBehind {
                 val s = sel.value
-                scaleX = 1f + 0.10f * s
-                scaleY = 1f + 0.10f * s
-                if (index != 3) alpha = 0.55f + 0.45f * s
-            },
-        ) {
-            if (index == 3) {
-                ProfileAvatar(vm, 26.dp)
-            } else {
-                LIcon(icon, Color.White, 25.dp, stroke = 1.8f)
-            }
-        }
-        Text(
-            label,
-            color = Color.White,
-            fontSize = 10.5.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier
-                .padding(top = 3.dp)
-                .graphicsLayer { alpha = 0.55f + 0.45f * sel.value },
-        )
-        // Traço vermelho da aba ativa, embaixo do nome; ocupa sempre o mesmo espaço
-        // para a barra não pular ao trocar de aba.
-        Box(
-            Modifier.padding(top = 3.dp).width(22.dp).height(3.dp).clip(RoundedCornerShape(50))
-                .graphicsLayer {
-                    val s = sel.value
-                    alpha = s
-                    scaleX = 0.55f + 0.45f * s
+                if (s > 0.001f) {
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.06f * s),
+                        cornerRadius = CornerRadius(size.height / 2f),
+                    )
                 }
-                .background(Gold),
-        )
+            }
+            .clickable { vm.selectTab(index) },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Box(
+                Modifier.graphicsLayer {
+                    val sc = 0.97f + 0.05f * sel.value
+                    scaleX = sc
+                    scaleY = sc
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (index == 3) {
+                    ProfileAvatar(vm, 27.dp)
+                } else {
+                    Box(Modifier.graphicsLayer { alpha = 0.62f + 0.38f * sel.value }) {
+                        LIcon(icon, Color.White, 25.dp, stroke = 2.0f)
+                    }
+                }
+            }
+            Text(
+                label,
+                color = Color.White,
+                fontSize = 10.5.sp,
+                lineHeight = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                modifier = Modifier
+                    .padding(top = 3.dp)
+                    .graphicsLayer { alpha = 0.78f + 0.22f * sel.value },
+            )
+        }
     }
 }

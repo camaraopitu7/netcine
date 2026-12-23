@@ -1,6 +1,7 @@
 package com.lumen.app.ui
 
 import android.os.Build
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -39,6 +40,35 @@ fun Modifier.liquidGlass(state: HazeState, shape: Shape): Modifier {
         this
             .clip(shape)
             .hazeBlur(input = HazeInput.Sources(state), style = HazeMaterials.thin())
+            .border(1.dp, rim, shape)
+    }
+}
+
+/**
+ * Mesmo vidro líquido, agora com uma tonalização translúcida por cima do desfoque.
+ * O desfoque continua sendo o do Haze; a cor entra como uma camada semitransparente
+ * para a barra ficar legível sobre qualquer capa sem perder o brilho de vidro.
+ */
+@Composable
+fun Modifier.liquidGlass(state: HazeState, shape: Shape, tint: Brush): Modifier {
+    val rim = Brush.verticalGradient(
+        listOf(
+            Color.White.copy(alpha = 0.20f),
+            Color.White.copy(alpha = 0.07f),
+            Color.White.copy(alpha = 0.10f),
+        ),
+    )
+    return if (Build.VERSION.SDK_INT >= 33) {
+        this
+            .clip(shape)
+            .hazeGlass(input = HazeInput.Sources(state))
+            .background(tint, shape)
+            .border(1.dp, rim, shape)
+    } else {
+        this
+            .clip(shape)
+            .hazeBlur(input = HazeInput.Sources(state), style = HazeMaterials.thin())
+            .background(tint, shape)
             .border(1.dp, rim, shape)
     }
 }

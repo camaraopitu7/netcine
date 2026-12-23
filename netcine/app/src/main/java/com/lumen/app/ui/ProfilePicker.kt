@@ -443,9 +443,9 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                             0f to Color.Black.copy(alpha = 0.5f),
                             panelFrac * 0.32f to Color.Transparent,
                             panelFrac * 0.58f to Color.Transparent,
-                            panelFrac * 0.84f to Color.Black.copy(alpha = 0.72f),
-                            panelFrac to Color.Black.copy(alpha = 0.96f),
-                            1f to Color.Black,
+                            panelFrac * 0.84f to Color(0xFF0A0702).copy(alpha = 0.72f),
+                            panelFrac to Color(0xFF0A0702).copy(alpha = 0.96f),
+                            1f to Color(0xFF0A0702),
                         ),
                     ),
                 )
@@ -468,8 +468,8 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         }
         val totalTiles = if (BuildConfig.TV) tvRow.size else topRow.size + bottomRow.size
         if (!BuildConfig.TV) {
-            // Painel curvo do fundo dos perfis: domo raso (sobe ~14dp no centro) em preto puro,
-            // sempre visível, igual à referência.
+            // Painel curvo do fundo dos perfis: domo raso (sobe ~14dp no centro) e gradiente
+            // quente quase preto (#26201c -> #382c24), sempre visível, igual à referência.
             Canvas(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .height(panelH)
@@ -484,7 +484,17 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                     lineTo(0f, size.height)
                     close()
                 }
-                drawPath(path, Color.Black)
+                drawPath(
+                    path,
+                    Brush.verticalGradient(
+                        0f to Color(0xFF26201C),
+                        0.28f to Color(0xFF2B241E),
+                        0.60f to Color(0xFF302720),
+                        1f to Color(0xFF382C24),
+                        startY = 0f,
+                        endY = size.height,
+                    ),
+                )
             }
         }
         Column(

@@ -24,8 +24,16 @@ private fun circle(cx: Float, cy: Float, r: Float) =
     "M${cx - r} $cy a$r $r 0 1 0 ${2 * r} 0 a$r $r 0 1 0 ${-2 * r} 0"
 
 private val GLYPHS: Map<String, List<Glyph>> = mapOf(
-    "home" to listOf(Glyph("M3 10.7 12 3l9 7.7V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z")),
-    "clips" to listOf(Glyph("M7 3h10a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4z"), Glyph("M10 8.5 15 12l-5 3.5z", true)),
+    "home" to listOf(
+        Glyph("M3.8 10.4 11.2 3.9a1.2 1.2 0 0 1 1.6 0l7.4 6.5V19a1.5 1.5 0 0 1-1.5 1.5H5.3A1.5 1.5 0 0 1 3.8 19z"),
+        Glyph("M9 15.3h6"),
+    ),
+    // Clipes: dois quadradinhos arredondados sobrepostos com o play no da frente.
+    "clips" to listOf(
+        Glyph("M6.2 3.5h5.6A2.7 2.7 0 0 1 14.5 6.2v5.6a2.7 2.7 0 0 1-2.7 2.7H6.2a2.7 2.7 0 0 1-2.7-2.7V6.2a2.7 2.7 0 0 1 2.7-2.7z"),
+        Glyph("M7.6 6.8 11.4 9l-3.8 2.2z", true),
+        Glyph("M14.5 8.4h1.7a3.2 3.2 0 0 1 3.2 3.2v4.7a3.2 3.2 0 0 1-3.2 3.2h-4.7"),
+    ),
     // Rolo de filme, usado quando a capa não existe ou não carregou.
     "film" to listOf(
         Glyph("M3 5h18v14H3z"),
