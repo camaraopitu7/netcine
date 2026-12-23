@@ -2305,13 +2305,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Resultado já conhecido aparece na hora, mas a busca continua em segundo plano
         // para completar o que faltou da outra vez (add-on lento não some mais da lista).
         val cached = searchCache[key].orEmpty()
-        val pool = localPool()
-        learnVocab(pool)
-        val local = SearchRank.local(pool, text, alreadyUnique = true)
-        val initial = mergeMetas(local, cached)
+        // Nenhuma etapa local pode impedir a busca nos add-ons: se algo falhar
+        // aqui, a lista da rede ainda começa logo abaixo.
+        val pool = runCatching { localPool() }.getOrDefault(emptyList())
+        runCatching { learnVocab(pool) }
+        val local = runCatching { SearchRank.local(pool, text, alreadyUnique = true) }.getOrDefault(emptyList())
+        val initial = runCatching { mergeMetas(local, cached) }.getOrDefault(local + cached)
         val u = user
-        results = SearchRank.rank(initial, text, u, alreadyUnique = true)
-        warmCatalogTranslations(initial)
+        results = runCatching { SearchRank.rank(initial, text, u, alreadyUnique = true) }.getOrDefault(initial)
+        runCatching { warmCatalogTranslations(initial) }
         searched = initial.isNotEmpty()
         searching = true
         val sources = addons

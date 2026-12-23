@@ -402,6 +402,21 @@ class Repository(private val context: Context) {
                 .filter { it.searchable && it.requiredExtras.all { r -> r == "search" || r == "skip" } }
                 .map { CatalogRef(a, it) }
         }
+        if (all.isEmpty()) {
+            // Nenhum manifest em memória se declarou pesquisável (cache antigo ou
+            // add-on que respondeu sem catálogos). Quase todos aceitam "search=" no
+            // catálogo principal mesmo sem anunciar isso no manifest; é melhor
+            // tentar do que devolver busca vazia.
+            return addons.filter { !it.builtin }
+                .flatMap { a ->
+                    a.catalogs
+                        .filter { it.type == "movie" || it.type == "series" }
+                        .filter { it.requiredExtras.all { r -> r == "search" || r == "skip" } }
+                        .map { CatalogRef(a, it) }
+                }
+                .groupBy { it.addon.transportUrl to it.catalog.type }
+                .map { it.value.first() }
+        }
         val (tv, main) = all.partition { it.catalog.type == "tv" }
         val keptTv = tv.groupBy { it.addon.transportUrl }.flatMap { (_, list) ->
             listOfNotNull(list.firstOrNull { it.catalog.id == "kingcine-tv" } ?: list.firstOrNull())

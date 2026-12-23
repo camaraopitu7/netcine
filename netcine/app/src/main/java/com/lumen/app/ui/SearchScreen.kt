@@ -104,17 +104,28 @@ private fun buildRows(results: List<Meta>, pool: List<Meta>): List<SearchRow> {
     // A lista completa é canônica: os primeiros `ranked.size` itens são as
     // versões juntadas dos resultados. Assim as chaves de exclusão são sempre
     // calculadas sobre o mesmo registro que será exibido nas fileiras.
-    val all = dedupeMetas(ranked + pool)
+    val all = dedupeMetas(ranked + pool).distinctBy { metaKey(it) }
     val topCount = minOf(12, ranked.size, all.size)
     val top = all.take(topCount)
     val rows = ArrayList<SearchRow>()
     rows += SearchRow("Principais sugestões", top)
-    // Exclusão por identidade canônica (sameTitle), não só pela chave de estado:
-    // o mesmo filme com ids/grafias diferentes não reaparece nas listas seguintes.
-    val shownMetas = ArrayList<Meta>(top)
-    fun fresh(list: List<Meta>, limit: Int): List<Meta> =
-        list.filter { c -> shownMetas.none { com.lumen.app.sameTitle(c, it) } }.take(limit)
-    fun mark(list: List<Meta>) { shownMetas.addAll(list) }
+    // Exclusão por chave canônica já calculada, em O(1) por item. A lista `all`
+    // acabou de passar pelo dedupe (que junta ids/grafias diferentes da mesma
+    // obra), então a chave de estado identifica cada título sem repetir trabalho.
+    // Antes cada comparação chamava sameTitle, que recalcula nome localizado e
+    // variantes: com ~1.300 títulos no catálogo eram centenas de milhares de
+    // comparações e a busca ficava minutos "carregando" sem mostrar nada.
+    val shown = HashSet<String>(256)
+    top.forEach { shown += metaKey(it) }
+    fun fresh(list: List<Meta>, limit: Int): List<Meta> {
+        val out = ArrayList<Meta>(limit)
+        for (c in list) {
+            if (out.size >= limit) break
+            if (metaKey(c) !in shown) out += c
+        }
+        return out
+    }
+    fun mark(list: List<Meta>) { list.forEach { shown += metaKey(it) } }
     val best = top.first()
 
     // Mesmos gêneros do melhor resultado, separados em séries e filmes.
@@ -129,7 +140,7 @@ private fun buildRows(results: List<Meta>, pool: List<Meta>): List<SearchRow> {
     }
     val like = Recs.similar(
         best,
-        all.filter { c -> shownMetas.none { com.lumen.app.sameTitle(c, it) } },
+        all.filter { metaKey(it) !in shown },
         15,
         alreadyUnique = true,
     )
@@ -138,7 +149,7 @@ private fun buildRows(results: List<Meta>, pool: List<Meta>): List<SearchRow> {
         mark(like)
     }
 
-    val rest = all.drop(topCount).filter { c -> shownMetas.none { com.lumen.app.sameTitle(c, it) } }
+    val rest = all.drop(topCount).filter { metaKey(it) !in shown }
     val moreSeries = fresh(rest.filter { it.type == "series" }, 20)
     if (moreSeries.size >= 3) {
         rows += SearchRow("Mais séries", moreSeries)
@@ -147,6 +158,13 @@ private fun buildRows(results: List<Meta>, pool: List<Meta>): List<SearchRow> {
     val moreMovies = fresh(rest.filter { it.type == "movie" }, 20)
     if (moreMovies.size >= 3) rows += SearchRow("Mais filmes", moreMovies)
     return rows
+}
+
+/** Plano B: se a montagem das fileiras falhar, os resultados ainda aparecem numa lista só. */
+private fun fallbackRows(results: List<Meta>): List<SearchRow> {
+    val list = runCatching { dedupeMetas(results) }.getOrDefault(results)
+        .distinctBy { metaKey(it) }.take(40)
+    return if (list.isEmpty()) emptyList() else listOf(SearchRow("Resultados", list))
 }
 
 private const val SEARCH_HINT = "Busque séries, filmes, jogos..."
@@ -171,7 +189,13 @@ fun SearchScreen(vm: AppViewModel) {
         key1 = vm.results,
         key2 = pool,
     ) {
-        value = withContext(Dispatchers.Default) { buildRows(vm.results, pool) }
+        // Cada add-on responde em um instante; espera as respostas se assentarem
+        // por um instante antes de montar as fileiras, em vez de refazer tudo a
+        // cada uma delas. A falha de um caso isolado nunca deixa a tela vazia.
+        delay(120)
+        value = withContext(Dispatchers.Default) {
+            runCatching { buildRows(vm.results, pool) }.getOrElse { fallbackRows(vm.results) }
+        }
     }
     // A lista já sai sem títulos repetidos; guardar evita refazer o distinct a
     // cada recomposição enquanto a pessoa digita ou rola.

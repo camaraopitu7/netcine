@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ícone adaptativo: o fundo preto preenche o recorte do sistema. Sem ele, o
+     Android tratava o PNG antigo como ícone legado e desenhava uma moldura
+     branca grande em volta do ícone nas notificações. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_fg" />
+</adaptive-icon>
