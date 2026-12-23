@@ -1638,6 +1638,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         user = u
         reload()
         consumePendingStremio()
+        consumePendingClip()
         return true
     }
 
@@ -2471,6 +2472,77 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (user == null) return
         pendingStremioLink = null
         openStremioLink(link)
+    }
+
+    // ------------------------------------------------- links de momento (recorte)
+
+    private var pendingClipLink: ClipLink? = null
+
+    /** Faixa do recorte em reprodução; sobrevive à troca de fonte e é limpa ao sair. */
+    private var activeClip: Pair<Long, Long>? = null
+
+    /**
+     * Link de momento veio de fora: abre o título na faixa compartilhada.
+     * Sem perfil escolhido, espera a escolha (como o link stremio://).
+     */
+    fun openClipLink(url: String) {
+        val link = ClipLink.parse(url) ?: return
+        if (user == null) { pendingClipLink = link; return }
+        pendingClipLink = null
+        playClipLink(link)
+    }
+
+    private fun consumePendingClip() {
+        val link = pendingClipLink ?: return
+        if (user == null) return
+        pendingClipLink = null
+        playClipLink(link)
+    }
+
+    /**
+     * Resolve o título com os add-ons instalados, encontra o episódio pelo id (ou
+     * temporada/episódio do link) e toca só o trecho salvo. Se o add-on não tiver
+     * o vídeo exato, usa o id do link para ainda procurar as fontes.
+     */
+    private fun playClipLink(link: ClipLink) {
+        playJob?.cancel()
+        playJob = viewModelScope.launch(safeHandler) {
+            preparing = true
+            try {
+                val base = runCatching { repo.meta(addons, link.type, link.id) }.getOrNull()
+                val fetched = base ?: runCatching { repo.fallbackMeta(addons, link.type, link.id, link.title) }.getOrNull()
+                val m = fetched ?: Meta(
+                    id = link.id, type = link.type,
+                    name = link.title.ifBlank { link.id },
+                )
+                val video = if (m.type != "series") null else {
+                    val vids = sortedVideos(m)
+                    vids.firstOrNull { it.id == link.videoId }
+                        ?: vids.firstOrNull { link.season > 0 && it.season == link.season && it.episode == link.episode }
+                        ?: Video(
+                            id = link.videoId.ifBlank { link.id },
+                            title = link.title,
+                            season = link.season,
+                            episode = link.episode,
+                            released = null,
+                            thumbnail = null,
+                        )
+                }
+                if (detail?.seed?.id != m.id) openDetail(m)
+                val start = link.startMs.coerceAtLeast(0L)
+                val end = link.endMs.coerceAtLeast(start + 1L)
+                activeClip = start to end
+                startPlayback(m, video, 0, clipStartMs = start, clipEndMs = end)
+            } catch (e: CancellationException) {
+                activeClip = null
+                throw e
+            } catch (e: Exception) {
+                activeClip = null
+                preparing = false
+                toast("Não consegui abrir este momento. ${e.message ?: "Tente novamente."}")
+                onPlaybackIdle()
+            }
+        }
     }
 
     fun installAddon(url: String) {
@@ -3798,6 +3870,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playVideo(m: Meta, video: Video?) {
+        activeClip = null
         playJob?.cancel()
         playJob = viewModelScope.launch(safeHandler) {
             preparing = true
@@ -3972,7 +4045,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         index: Int,
         reuse: Boolean = false,
         resumeAtMs: Long = 0L,
+        clipStartMs: Long = 0L,
+        clipEndMs: Long = 0L,
     ) {
+        if (clipEndMs > clipStartMs) activeClip = clipStartMs to clipEndMs
         try {
             playError = null
             val key = video?.id ?: m.id
@@ -4047,6 +4123,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 genres = m.genres, season = video?.season ?: 0, episode = video?.episode ?: 0,
                 epTitle = video?.title ?: "", live = live, source = s, releaseInfo = m.releaseInfo,
             )
+            val clip = activeClip?.takeIf { !live && it.second > it.first }
+            val localName = Titles.localizeName(m.name)
             playing = PlayRequest(
                 url = s.url,
                 title = title,
@@ -4054,9 +4132,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 subtitles = subs,
                 key = key,
                 startMs = if (!live) {
-                    resumeAtMs.takeIf { it > 0L }
-                        ?: entry?.pos?.takeIf { !entry.done && it > 15_000L }
-                        ?: 0L
+                    if (clip != null) {
+                        // Link de momento: começa no início do trecho (ou onde a
+                        // fonte anterior parou, se já estiver dentro dele).
+                        resumeAtMs.takeIf { it > clip.first }
+                            ?.coerceAtMost((clip.second - 1_000L).coerceAtLeast(clip.first))
+                            ?: clip.first
+                    } else {
+                        resumeAtMs.takeIf { it > 0L }
+                            ?: entry?.pos?.takeIf { !entry.done && it > 15_000L }
+                            ?: 0L
+                    }
                 } else 0L,
                 durMs = if (!live && entry != null) entry.dur else 0L,
                 episodes = allEps,
@@ -4067,6 +4153,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 live = live,
                 ageRating = m.ageRating,
                 hls = s.hls,
+                metaId = m.id,
+                metaType = m.type,
+                seriesName = localName,
+                season = video?.season ?: 0,
+                episode = video?.episode ?: 0,
+                poster = m.poster,
+                clipStartMs = clip?.first ?: 0L,
+                clipEndMs = clip?.second ?: 0L,
             )
         } catch (e: CancellationException) {
             throw e
@@ -4164,6 +4258,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playJob = null
         preparing = false
         playing = null
+        activeClip = null
         onPlaybackIdle()
     }
 

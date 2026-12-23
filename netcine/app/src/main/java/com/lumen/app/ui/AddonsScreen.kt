@@ -65,14 +65,20 @@ fun AddonsScreen(vm: AppViewModel) {
         (trimmed.isNotEmpty() && !trimmed.any { it.isWhitespace() } && hostLike.matches(trimmed))
     val filter = if (isUrl) "" else normFilter(trimmed)
 
-    val installedUrls = vm.addons.map { it.transportUrl }.toSet()
-    val installed = vm.addons.filter {
-        filter.isEmpty() || normFilter(it.name).contains(filter) ||
-            normFilter(it.description).contains(filter) || normFilter(it.transportUrl).contains(filter)
+    val installedUrls = remember(vm.addons) { vm.addons.map { it.transportUrl }.toSet() }
+    // A lista e o catálogo só são filtrados quando o texto ou as fontes mudam: digitar
+    // na busca não renormaliza todos os add-ons a cada letra.
+    val installed = remember(vm.addons, filter) {
+        vm.addons.filter {
+            filter.isEmpty() || normFilter(it.name).contains(filter) ||
+                normFilter(it.description).contains(filter) || normFilter(it.transportUrl).contains(filter)
+        }
     }
-    val store = vm.directory.filter {
-        filter.isEmpty() || normFilter(it.name).contains(filter) ||
-            normFilter(it.description).contains(filter) || normFilter(it.url).contains(filter)
+    val store = remember(vm.directory, filter) {
+        vm.directory.filter {
+            filter.isEmpty() || normFilter(it.name).contains(filter) ||
+                normFilter(it.description).contains(filter) || normFilter(it.url).contains(filter)
+        }
     }
 
     LazyColumn(
@@ -184,9 +190,11 @@ fun AddonsScreen(vm: AppViewModel) {
     }
 }
 
+private val ACCENTS = Regex("\\p{M}+")
+
 private fun normFilter(s: String): String =
     java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "")
+        .replace(ACCENTS, "")
 
 @Composable
 private fun SectionLabel(text: String) {

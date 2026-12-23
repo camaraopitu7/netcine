@@ -38,6 +38,17 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="stremio" />
             </intent-filter>
+
+            <!-- Links de momento compartilhados: https://camaraopitu7.github.io/netcine/#/assistir/... -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="camaraopitu7.github.io"
+                    android:pathPrefix="/netcine" />
+            </intent-filter>
         </activity>
 
         <!-- Google Cast: encontra TVs e usa o receptor público do Google. -->

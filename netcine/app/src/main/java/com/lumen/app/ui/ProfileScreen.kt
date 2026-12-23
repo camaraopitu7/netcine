@@ -180,18 +180,22 @@ private fun ListPage(vm: AppViewModel) {
     var edit by remember { mutableStateOf(false) }
     val started = remember(vm.user?.history) { vm.historyList().map { metaStateKey(it.toMeta()) }.toSet() }
     val sortNames = listOf("Sugeridos", "A a Z", "Adicionados primeiro")
-    var shown = saved.reversed()
-    shown = when (filter) {
-        "new" -> shown.filter { metaStateKey(it) !in started }
-        "started" -> shown.filter { metaStateKey(it) in started }
-        "series" -> shown.filter { it.type == "series" }
-        "movie" -> shown.filter { it.type == "movie" }
-        else -> shown
-    }
-    shown = when (sort) {
-        1 -> shown.sortedBy { it.name.lowercase() }
-        2 -> shown.reversed()
-        else -> shown
+    // Filtrar e ordenar a lista só quando algo que muda o resultado muda (e não a cada
+    // recomposição da tela, como o relógio de carregamento ou um diálogo).
+    val shown = remember(saved, filter, sort, started) {
+        var list = saved.reversed()
+        list = when (filter) {
+            "new" -> list.filter { metaStateKey(it) !in started }
+            "started" -> list.filter { metaStateKey(it) in started }
+            "series" -> list.filter { it.type == "series" }
+            "movie" -> list.filter { it.type == "movie" }
+            else -> list
+        }
+        when (sort) {
+            1 -> list.sortedBy { it.name.lowercase() }
+            2 -> list.reversed()
+            else -> list
+        }
     }
     val thumbW = if (BuildConfig.TV) 220.dp else 153.dp
     val backFocus = remember { FocusRequester() }

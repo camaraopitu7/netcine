@@ -3,6 +3,8 @@
     <!-- Os APKs de atualização ficam em filesDir/updates (ver AppUpdateChecker.updatesDir). -->
     <files-path name="apk_files" path="updates/" />
     <cache-path name="apk_cache" path="updates/" />
+    <!-- Recortes do momento ficam em cacheDir/clips para compartilhar pelo FileProvider. -->
+    <cache-path name="clips" path="clips/" />
     <external-cache-path name="apk_ext_cache" path="updates/" />
     <external-files-path name="apk_ext_files" path="updates/" />
 </paths>

@@ -207,6 +207,12 @@ class MainActivity : ComponentActivity() {
         val data = intent.data ?: return
         if (data.scheme.equals("stremio", ignoreCase = true)) {
             vm.openStremioLink(data.toString())
+        } else if (data.scheme.equals("https", ignoreCase = true) || data.scheme.equals("http", ignoreCase = true)) {
+            // Link de momento compartilhado: https://camaraopitu7.github.io/netcine/#/assistir/...
+            if (data.host.equals("camaraopitu7.github.io", ignoreCase = true)) {
+                val p = data.path.orEmpty()
+                if (p == "/netcine" || p.startsWith("/netcine/")) vm.openClipLink(data.toString())
+            }
         }
     }
 }

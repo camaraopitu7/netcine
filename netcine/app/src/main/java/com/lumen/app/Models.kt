@@ -167,6 +167,18 @@ data class PlayRequest(
     val ageRating: String? = null,
     /** Fonte HLS: o player escolhe o leitor de playlist em vez do progressivo. */
     val hls: Boolean = false,
+    /** Identidade do título para o link compartilhado do momento. */
+    val metaId: String = "",
+    val metaType: String = "",
+    /** Nome localizado do título/série, usado no texto e no link do momento. */
+    val seriesName: String = "",
+    val season: Int = 0,
+    val episode: Int = 0,
+    /** Capa retrato do título (para a prévia vertical do compartilhamento). */
+    val poster: String? = null,
+    /** Recorte compartilhado: quando clipEndMs > clipStartMs, o player toca só esse trecho. */
+    val clipStartMs: Long = 0L,
+    val clipEndMs: Long = 0L,
 )
 
 /** Add-on listado no catálogo público do Stremio. */

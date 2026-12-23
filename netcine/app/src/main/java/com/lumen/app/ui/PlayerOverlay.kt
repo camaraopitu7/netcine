@@ -166,7 +166,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 /** Cabeçalhos da mídia: vários servidores recusam players que não se apresentam como navegador. */
-private fun mediaFactory(context: Context, req: PlayRequest): DefaultDataSource.Factory {
+internal fun mediaFactory(context: Context, req: PlayRequest): DefaultDataSource.Factory {
     val playHeaders = HashMap(req.headers)
     if (playHeaders.keys.none { it.equals("User-Agent", true) }) {
         playHeaders["User-Agent"] = Http.PLAYER_UA
@@ -645,6 +645,12 @@ fun PlayerOverlay(
     // Voltou do segundo plano de onde estava tocando? Retoma sozinho, sem
     // recriar o player nem perder o que já estava carregado.
     var resumeOnReturn by remember(req) { mutableStateOf(false) }
+    // Editor de recorte e tela de compartilhar momento (por cima do player).
+    var clipOpen by remember(req) { mutableStateOf(false) }
+    var shareMoment by remember(req) { mutableStateOf<ShareMoment?>(null) }
+    var clipDuration by remember(req) { mutableLongStateOf(0L) }
+    var clipInitialPos by remember(req) { mutableLongStateOf(0L) }
+    var resumeAfterClip by remember(req) { mutableStateOf(false) }
 
     // Zoom por pinça: quando o vídeo não preenche a tela (barras pretas), esticar
     // os dedos amplia a imagem até cobrir tudo; juntar os dedos volta ao normal.
@@ -768,7 +774,8 @@ fun PlayerOverlay(
     var creditsDismissed by remember(req) { mutableStateOf(false) }
     // Já pediu o próximo episódio: evita pedir duas vezes (botão + fim do vídeo).
     var advancing by remember(req) { mutableStateOf(false) }
-    val creditsVisible = inCredits && !creditsDismissed && !visible && panel == null && !locked && error == null
+    val creditsVisible = inCredits && !creditsDismissed && !visible && panel == null && !locked && error == null &&
+        !clipOpen && shareMoment == null
     val nextFocus = remember { FocusRequester() }
     var remote by remember(req) { mutableStateOf(false) }
     var rootFocused by remember { mutableStateOf(false) }
@@ -846,6 +853,14 @@ fun PlayerOverlay(
                 val d = exo.duration
                 if (d > 0L) dur = d
                 if (state == Player.STATE_ENDED) {
+                    // Editor/compensações de recorte: quem manda no fim do trecho é o laço do
+                    // editor ou o laço do link de momento, não o encerramento normal do vídeo.
+                    if (clipOpen || shareMoment != null) return
+                    if (req.clipEndMs > req.clipStartMs) {
+                        runCatching { exo.seekTo(req.clipStartMs.coerceAtLeast(0L)) }
+                        if (exo.playWhenReady) runCatching { exo.play() }
+                        return
+                    }
                     val endDur = exo.duration.takeIf { it > 0L } ?: dur.takeIf { it > 0L } ?: req.durMs
                     if (endDur > 0L) onProgress(req.key, endDur, endDur, true)
                     if (advancing) visible = true
@@ -991,6 +1006,60 @@ fun PlayerOverlay(
             reportProgress(force = true)
             runCatching { exo.pause() }
         }
+    }
+
+    // Link de momento recebido (req.clipStartMs..req.clipEndMs): toca só esse trecho,
+    // voltando ao início do recorte sempre que chega ao fim (como um clipe).
+    val clipLinkActive = req.clipEndMs > req.clipStartMs && !req.live
+    LaunchedEffect(exo, clipLinkActive, req.clipStartMs, req.clipEndMs) {
+        if (!clipLinkActive) return@LaunchedEffect
+        while (true) {
+            if (!clipOpen && shareMoment == null) {
+                val p = exo.currentPosition
+                if (exo.playWhenReady && (p >= req.clipEndMs || p < req.clipStartMs - 300L || exo.playbackState == Player.STATE_ENDED)) {
+                    val wasEnded = exo.playbackState == Player.STATE_ENDED
+                    runCatching { exo.seekTo(req.clipStartMs.coerceAtLeast(0L)) }
+                    if (wasEnded) runCatching { exo.play() }
+                }
+            }
+            delay(80)
+        }
+    }
+
+    fun openClipEditor() {
+        if (req.live || clipOpen) return
+        val d = exo.duration.takeIf { it > 0L } ?: dur.takeIf { it > 0L } ?: req.durMs
+        if (d <= 0L) return
+        clipDuration = d
+        clipInitialPos = exo.currentPosition.coerceIn(0L, d)
+        resumeAfterClip = exo.playWhenReady
+        panel = null
+        seeking = false
+        visible = false
+        clipOpen = true
+        touch++
+    }
+
+    fun closeClipEditor() {
+        clipOpen = false
+        touch++
+        if (resumeAfterClip && error == null) runCatching { exo.play() }
+    }
+
+    fun finishClipSave(startMs: Long, endMs: Long, uri: Uri?) {
+        runCatching { exo.pause() }
+        clipOpen = false
+        shareMoment = ShareMoment(startMs, endMs, uri)
+        touch++
+    }
+
+    fun dismissShare() {
+        val sm = shareMoment ?: return
+        shareMoment = null
+        clipOpen = false
+        runCatching { exo.seekTo(sm.startMs.coerceAtLeast(0L)) }
+        if (resumeAfterClip && error == null) runCatching { exo.play() }
+        touch++
     }
 
     // Ao abrir o painel de episódios, aquece os vizinhos do episódio atual; na TV,
@@ -1416,16 +1485,17 @@ fun PlayerOverlay(
             // então pausar/continuar não é mais engolido pelo "mostrar controles".
             .pointerInput(req) {
                 detectDirectTaps(
-                    onTap = { tapOn.value() },
-                    onDoubleTap = { off -> tapDouble.value(off, size.width) },
-                    onPinchStart = { pinchStartState.value() },
-                    onPinch = { factor -> pinchMoveState.value(factor) },
-                    onPinchEnd = { factor -> pinchEndState.value(factor) },
-                    onHoldStart = { boostStart.value() },
-                    onHoldEnd = { boostEnd.value() },
+                    onTap = { if (!clipOpen && shareMoment == null) tapOn.value() },
+                    onDoubleTap = { off -> if (!clipOpen && shareMoment == null) tapDouble.value(off, size.width) },
+                    onPinchStart = { if (!clipOpen && shareMoment == null) pinchStartState.value() },
+                    onPinch = { factor -> if (!clipOpen && shareMoment == null) pinchMoveState.value(factor) },
+                    onPinchEnd = { factor -> if (!clipOpen && shareMoment == null) pinchEndState.value(factor) },
+                    onHoldStart = { if (!clipOpen && shareMoment == null) boostStart.value() },
+                    onHoldEnd = { if (!clipOpen && shareMoment == null) boostEnd.value() },
                 )
             }
             .onKeyEvent { ev ->
+                if (clipOpen || shareMoment != null) return@onKeyEvent false
                 if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
                 val rep = ev.nativeKeyEvent.repeatCount
                 when (ev.key) {
@@ -1457,52 +1527,78 @@ fun PlayerOverlay(
         val zoomNow = zoom
         val zoomModeNow = useZoomMode
         val fillNow = fillScale
+        // Editor de recorte aberto: o player inteiro encolhe para metade e sobe ~29dp,
+        // virando a caixa de vídeo do editor; a mesma reprodução continua por baixo.
+        val clipActive = clipOpen && shareMoment == null
+        val clipScale by animateFloatAsState(if (clipActive) 0.5f else 1f, tween(300), label = "clipScale")
+        val clipShift by animateDpAsState(if (clipActive) (-29).dp else 0.dp, tween(300), label = "clipShift")
         // Cada fonte tem o seu ExoPlayer: a tela de vídeo precisa trocar de player junto,
         // senão ela ficava ligada num player já encerrado e só mostrava preto.
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                // TextureView: acompanha as animações do Compose sem ficar preta (SurfaceView ficava).
-                (LayoutInflater.from(ctx).inflate(R.layout.player_texture, null, false) as PlayerView).apply {
-                    useController = false
-                    isClickable = false
-                    isFocusable = false
-                    isFocusableInTouchMode = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                }
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                scaleX = clipScale
+                scaleY = clipScale
+                translationY = clipShift.toPx()
             },
-            update = { v ->
-                if (v.player !== exo) v.player = exo
-                // No modo preenchido usamos o ZOOM nativo do PlayerView (imagem na
-                // resolução toda). O contentFrame é escalado para acompanhar a pinça:
-                // no FIT a base é o vídeo ajustado; no ZOOM a base já é a tela coberta
-                // (fillScale vezes maior), então a escala vira zoom/fillScale.
-                val zoomedMode = zoomModeNow && fillNow > 1.01f
-                v.resizeMode = if (zoomedMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
-                val zEff = zoomNow.coerceIn(1f, fillNow)
-                val frameScale = if (zoomedMode) zEff / fillNow else zEff
-                (v.videoSurfaceView?.parent as? AspectRatioFrameLayout)?.let { frame ->
-                    frame.scaleX = frameScale
-                    frame.scaleY = frameScale
-                }
-                v.subtitleView?.let { sub ->
-                    styleSubs(sub, ProfilePrefs.subSize(profile), ProfilePrefs.subStyle(profile))
-                    // As legendas continuam no lugar e no tamanho do modo normal,
-                    // sem ampliar junto com a imagem (a escala efetiva do vídeo é zEff).
-                    val subScale = 1f / zEff
-                    sub.scaleX = subScale
-                    sub.scaleY = subScale
-                }
-            },
-        )
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    // TextureView: acompanha as animações do Compose sem ficar preta (SurfaceView ficava).
+                    (LayoutInflater.from(ctx).inflate(R.layout.player_texture, null, false) as PlayerView).apply {
+                        useController = false
+                        isClickable = false
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    }
+                },
+                update = { v ->
+                    if (v.player !== exo) v.player = exo
+                    if (clipActive) {
+                        // Na caixa do editor o vídeo preenche o quadro (sem tarjas), como na referência.
+                        v.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        (v.videoSurfaceView?.parent as? AspectRatioFrameLayout)?.let { frame ->
+                            frame.scaleX = 1f
+                            frame.scaleY = 1f
+                        }
+                        v.subtitleView?.let { sub ->
+                            sub.scaleX = 1f
+                            sub.scaleY = 1f
+                        }
+                    } else {
+                        // No modo preenchido usamos o ZOOM nativo do PlayerView (imagem na
+                        // resolução toda). O contentFrame é escalado para acompanhar a pinça:
+                        // no FIT a base é o vídeo ajustado; no ZOOM a base já é a tela coberta
+                        // (fillScale vezes maior), então a escala vira zoom/fillScale.
+                        val zoomedMode = zoomModeNow && fillNow > 1.01f
+                        v.resizeMode = if (zoomedMode) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        val zEff = zoomNow.coerceIn(1f, fillNow)
+                        val frameScale = if (zoomedMode) zEff / fillNow else zEff
+                        (v.videoSurfaceView?.parent as? AspectRatioFrameLayout)?.let { frame ->
+                            frame.scaleX = frameScale
+                            frame.scaleY = frameScale
+                        }
+                        v.subtitleView?.let { sub ->
+                            styleSubs(sub, ProfilePrefs.subSize(profile), ProfilePrefs.subStyle(profile))
+                            // As legendas continuam no lugar e no tamanho do modo normal,
+                            // sem ampliar junto com a imagem (a escala efetiva do vídeo é zEff).
+                            val subScale = 1f / zEff
+                            sub.scaleX = subScale
+                            sub.scaleY = subScale
+                        }
+                    }
+                },
+            )
+        }
 
-        if (buffering && error == null) {
+        if (buffering && error == null && !clipActive && shareMoment == null) {
             androidx.compose.material3.CircularProgressIndicator(color = Gold, modifier = Modifier.align(Alignment.Center).size(44.dp))
         }
 
         // Indicador de segurar-para-acelerar: topo central, como na referência ("1,5x ⏩").
-        if (boosting) {
+        if (boosting && !clipOpen && shareMoment == null) {
             Row(
                 Modifier.align(Alignment.TopCenter)
                     .windowInsetsPadding(WindowInsets.displayCutout)
@@ -1521,7 +1617,7 @@ fun PlayerOverlay(
 
         if (!req.ageRating.isNullOrBlank()) {
             AnimatedVisibility(
-                visible = ratingOn && !locked && panel == null && !creditsVisible,
+                visible = ratingOn && !locked && panel == null && !creditsVisible && !clipOpen && shareMoment == null,
                 modifier = Modifier.align(Alignment.TopStart),
             ) {
                 RatingCard(req.ageRating!!, Modifier.windowInsetsPadding(WindowInsets.displayCutout).padding(start = 28.dp, top = 24.dp))
@@ -1540,7 +1636,7 @@ fun PlayerOverlay(
         val chrome by animateFloatAsState(if (seeking) 0f else 1f, tween(160), label = "chrome")
         val scrubDim by animateFloatAsState(if (seeking) 0.92f else 0f, tween(180), label = "scrubDim")
 
-        AnimatedVisibility(visible = visible && !locked && panel == null && error == null, modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(visible = visible && !locked && panel == null && error == null && !clipOpen && shareMoment == null, modifier = Modifier.fillMaxSize()) {
             Box(
                 Modifier.fillMaxSize()
                     .background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.65f), 0.3f to Color.Transparent, 0.65f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.85f)))
@@ -1687,6 +1783,7 @@ fun PlayerOverlay(
                             Text(req.title, fontSize = 14.sp, color = Color.White.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         } else {
                             Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                if (!req.live && shownDur > 0L) BottomBtn("scissors", "Recortar", onFocus = { touch++; visible = true }) { openClipEditor() }
                                 if (!req.live) BottomBtn("speed", "Velocidade (${speedLabel(speed)}x)", onFocus = { touch++; visible = true }) { panel = "speed"; touch++ }
                                 if (req.episodes.isNotEmpty()) BottomBtn("eps", "Episódios", onFocus = { touch++; visible = true }) { panel = "eps"; touch++ }
                                 BottomBtn("lang", "Idioma e legendas", onFocus = { touch++; visible = true }) { panel = "lang"; touch++ }
@@ -1699,7 +1796,7 @@ fun PlayerOverlay(
         }
 
         // Duplo toque com os controles escondidos: só o indicador de ±10 s.
-        if (burstOn && !visible && !locked && panel == null && error == null) {
+        if (burstOn && !visible && !locked && panel == null && error == null && !clipOpen && shareMoment == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 SeekBurst(
                     icon = if (burstRight) "forward" else "replay",
@@ -1712,7 +1809,7 @@ fun PlayerOverlay(
         }
 
         // painéis
-        panel?.let { p ->
+        if (!clipOpen && shareMoment == null) panel?.let { p ->
             when (p) {
                 "lang" -> LangPanel(
                     tracks = tracks,
@@ -1755,7 +1852,7 @@ fun PlayerOverlay(
             }
         }
 
-        error?.let { msg ->
+        if (!clipOpen && shareMoment == null) error?.let { msg ->
             Column(
                 Modifier.align(Alignment.Center).padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1771,7 +1868,7 @@ fun PlayerOverlay(
 
         // Tela de bloqueio em dois estágios: o primeiro toque expande o círculo branco
         // em uma pílula e o segundo desbloqueia os controles.
-        if (locked) {
+        if (locked && !clipOpen && shareMoment == null) {
             LockScreen(
                 rating = req.ageRating,
                 shown = lockUiVisible,
@@ -1817,6 +1914,29 @@ fun PlayerOverlay(
                     }
                 },
                 onProgress = { p, d -> onProgress(req.key, p, d, true) },
+            )
+        }
+
+        // Editor de recorte por cima do player reduzido (e da tela de bloqueio, se houver).
+        if (clipOpen && shareMoment == null) {
+            ClipEditor(
+                req = req,
+                exo = exo,
+                durationMs = clipDuration,
+                initialPosMs = clipInitialPos,
+                onBack = { closeClipEditor() },
+                onSaved = { s, e, uri -> finishClipSave(s, e, uri) },
+            )
+        }
+
+        // Tela de compartilhar momento, por cima de tudo.
+        shareMoment?.let { sm ->
+            ClipShare(
+                req = req,
+                startMs = sm.startMs,
+                endMs = sm.endMs,
+                clipUri = sm.clipUri,
+                onDismiss = { dismissShare() },
             )
         }
     }

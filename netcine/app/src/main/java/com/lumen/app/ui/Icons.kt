@@ -157,6 +157,8 @@ private val GLYPHS: Map<String, List<Glyph>> = mapOf(
     "lang" to listOf(Glyph("M5 5h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z"), Glyph("M6 11h3M11 11h6M6 14.5h6")),
     "next" to listOf(Glyph("M6 5l9 7-9 7z"), Glyph("M19 5v14")),
     "replay" to listOf(Glyph("M4 12a8 8 0 1 0 3-6.2"), Glyph("M4 3v5h5")),
+    // Repetir o trecho: seta circular com o play dentro (canto direito do editor de recorte).
+    "replayPlay" to listOf(Glyph("M4.5 12a7.5 7.5 0 1 0 2.3-5.4"), Glyph("M4 3.5v5h5"), Glyph("M10.4 8.4l5.2 3.6-5.2 3.6z", true)),
     "forward" to listOf(Glyph("M20 12a8 8 0 1 1-3-6.2"), Glyph("M20 3v5h-5")),
     "external" to listOf(Glyph("M14 3h7v7M21 3l-9 9M19 14v6H4V5h6")),
     "thumb" to listOf(Glyph("M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2z")),
@@ -187,6 +189,31 @@ private val GLYPHS: Map<String, List<Glyph>> = mapOf(
         Glyph("M12 2c3.4 2.2 5.4 5.6 5.4 9.9 0 1.6-.3 3.1-.9 4.5H7.5c-.6-1.4-.9-2.9-.9-4.5C6.6 7.6 8.6 4.2 12 2z"),
         Glyph(circle(12f, 9f, 1.7f)),
         Glyph("M8.6 16.4 6.2 20l3.2-1M15.4 16.4 17.8 20l-3.2-1"),
+    ),
+    // Tesoura de Recortar (ref. da barra do player): argolas à esquerda, lâminas abertas à direita.
+    "scissors" to listOf(
+        Glyph(circle(6f, 6f, 3f)),
+        Glyph(circle(6f, 18f, 3f)),
+        Glyph("M8.4 15.6L20 5"),
+        Glyph("M8.4 8.4L20 19"),
+    ),
+    // Câmera do Instagram (contorno arredondado, lente e flash).
+    "insta" to listOf(
+        Glyph("M7.5 3.5h9a4 4 0 0 1 4 4v9a4 4 0 0 1-4 4h-9a4 4 0 0 1-4-4v-9a4 4 0 0 1 4-4z"),
+        Glyph(circle(12f, 12f, 3.6f)),
+        Glyph(circle(16.8f, 7.2f, 1f), true),
+    ),
+    // Três pontinhos na horizontal (Mais opções do compartilhamento).
+    "moreH" to listOf(
+        Glyph(circle(5f, 12f, 1.6f), true),
+        Glyph(circle(12f, 12f, 1.6f), true),
+        Glyph(circle(19f, 12f, 1.6f), true),
+    ),
+    // Copiar link: dois quadradinhos sobrepostos com o check no da frente.
+    "copyCheck" to listOf(
+        Glyph("M10 3.5h8A2 2 0 0 1 20 5.5v8a2 2 0 0 1-2 2h-8"),
+        Glyph("M5.5 9.5h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"),
+        Glyph("M7.2 15.4l2.1 2.1 4-4.2"),
     ),
     // Acessibilidade (pessoa estilizada).
     "access" to listOf(Glyph("M12 2c1.1 0 2 .9 2 2s-.9 2-2 2-2-.9-2-2 .9-2 2-2zm9 7h-6v13h-2v-6h-2v6H9V9H3V7h18v2z", true)),

@@ -119,6 +119,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.6.1")
     implementation("androidx.media3:media3-ui:1.6.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.6.1")
+    implementation("androidx.media3:media3-transformer:1.6.1")
     // Decodificadores de áudio por software (AC3, E-AC3, DTS, TrueHD...): sem eles, vídeos
     // com esses áudios tocavam sem som em aparelhos que não têm o codec.
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.6.1+2")

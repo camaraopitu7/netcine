@@ -159,7 +159,11 @@ fun IconPickerScreen(
             runCatching { firstFocus.requestFocus() }
         }
     }
-    val seedKey = if (create) "novo:${profileName.lowercase()}" else profileName.lowercase()
+    // Perfil novo ainda não tem dados: a seleção vem dos catálogos e do sorteio próprio
+    // desta criação; perfis existentes usam o histórico e o gosto guardados neles.
+    val seedKey = remember(profileName, create) {
+        if (create) "novo:${Random.nextLong()}" else profileName.lowercase()
+    }
     val historyItems = remember(history, currentSpec) {
         if (history.isNotEmpty()) history
         else if (!currentSpec.isNullOrBlank()) {
@@ -173,9 +177,9 @@ fun IconPickerScreen(
     }
 
     LaunchedEffect(profileName, create) {
-        val data = if (create) vm.user else vm.userDataOf(profileName)
+        val data = if (create) null else vm.userDataOf(profileName)
         val activeName = vm.user?.name
-        val useRecs = create || (activeName != null && activeName.equals(profileName, ignoreCase = true))
+        val useRecs = !create && activeName != null && activeName.equals(profileName, ignoreCase = true)
         val recs = if (useRecs) vm.recs else emptyList()
         val rows = vm.homeRows
         val candidates = withContext(Dispatchers.Default) {
