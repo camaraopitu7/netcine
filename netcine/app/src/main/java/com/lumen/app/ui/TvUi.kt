@@ -444,7 +444,7 @@ private fun TvHero(m: Meta, vm: AppViewModel, focus: FocusRequester) {
                 },
             )
             Text(metaLine(m), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            val synopsis = vm.pt(Synopsis.short(m.description))?.takeIf { it.isNotBlank() }
+            val synopsis = vm.synopsis(m).takeIf { it.isNotBlank() }
             if (synopsis != null) {
                 Text(synopsis, color = Color.White.copy(alpha = 0.92f), fontSize = 14.sp, lineHeight = 20.sp)
             }
@@ -1038,9 +1038,8 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                         // Série já iniciada: a sinopse principal é a do episódio em
                         // destaque; sem episódio/sinopse, mantém a descrição geral.
                         val tvStartedEpisode = isSeries && t.video != null && t.resume
-                        val tvDesc = Synopsis.short(if (tvStartedEpisode) t.video?.overview else null)
-                            ?: Synopsis.short(m.description)
-                        val synopsis = vm.pt(tvDesc) ?: if (tvDesc.isNullOrBlank()) Synopsis.fallbackTitle(m) else ""
+                        val tvEp = if (tvStartedEpisode && t.video != null) vm.episodeSynopsis(m, t.video) else null
+                        val synopsis = tvEp ?: vm.synopsis(m)
                         if (synopsis.isNotBlank()) Text(synopsis, color = Color.White, fontSize = 15.sp, lineHeight = 22.sp)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1174,13 +1173,12 @@ private fun TvEpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int, memory: Tv
             Column(Modifier.weight(1f).padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        vm.title(v.title), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                        vm.episodeTitle(m, v), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                     )
                     runtimeShort(v.runtime)?.let { Text(it, color = Color.White, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp)) }
                 }
-                val tvOv = Synopsis.short(v.overview)
-                val overview = vm.pt(tvOv) ?: if (tvOv.isNullOrBlank()) Synopsis.fallbackEpisode(m, v.season, v.episode) else ""
+                val overview = vm.episodeSynopsis(m, v) ?: Synopsis.fallbackEpisode(m, v.season, v.episode)
                 if (overview.isNotBlank()) Text(overview, color = TvSoft, fontSize = 13.sp, lineHeight = 18.sp)
             }
         }

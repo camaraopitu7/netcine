@@ -161,6 +161,8 @@ data class PlayRequest(
     val art: String? = null,
     val hasNext: Boolean = false,
     val adOn: Boolean = false,
+    /** A fonte escolhida já é, por si, uma versão com audiodescrição. */
+    val adSource: Boolean = false,
     /** Canal ao vivo: sem barra de tempo, indicador AO VIVO e buffer curto. */
     val live: Boolean = false,
     /** Classificação indicativa (para o selo do começo do episódio e da tela bloqueada). */

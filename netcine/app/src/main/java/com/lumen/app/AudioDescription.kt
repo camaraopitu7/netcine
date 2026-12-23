@@ -6,15 +6,19 @@ package com.lumen.app
  */
 internal object AudioDescription {
     private val textRe = Regex(
-        "(?:audio|áudio)[\\s._-]*descri|audiodescri|audionarra|" +
-            "descri[çc][aã]o\\s+de\\s+[aá]udio|" +
+        "(?:audio|áudio|audio)[\\s._-]*(?:descri|descr[ií])|audiodescri|audionarra|" +
+            "descri[çc][aã]o\\s+(?:de\\s+|em\\s+)?[aá]udio|descripci[oó]n\\s+de\\s+audio|" +
             "descriptive\\s*(?:audio|video|version)|described\\s+video|" +
-            "narra[çc][aã]o\\s+descritiva|\\bdvs\\b",
+            "audio[\\s._-]*descript(?:ion|ed|ive)|" +
+            "narra[çc][aã]o\\s+descritiva|narraci[oó]n\\s+descriptiva|\\bdvs\\b|" +
+            "describes[\\s._-]*video|accessibility[\\s._-]*describes",
         RegexOption.IGNORE_CASE,
     )
-    // "AD" isolado só em maiúsculas: evita falso positivo em títulos como "Ad Astra".
+    // "AD" isolado em nomes de fontes só em maiúsculas: evita "Ad Astra".
     private val adToken = Regex("(?:^|[^A-Za-z0-9])AD(?:$|[^A-Za-z0-9])")
-    private val trackToken = Regex("\\bad\\b", RegexOption.IGNORE_CASE)
+    // Em rótulos de faixa/ids técnicos, "ad" cercado por separadores também vale
+    // (ex.: "audio_ad", "pt-ad", "ad_track", "ad/descricao").
+    private val trackToken = Regex("(?:^|[^a-z0-9])ad(?:$|[^a-z0-9])", RegexOption.IGNORE_CASE)
 
     fun matches(text: String?): Boolean {
         if (text == null || text.isBlank()) return false

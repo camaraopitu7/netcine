@@ -7,7 +7,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +20,7 @@ import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,7 +56,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -68,6 +74,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.lumen.app.AppViewModel
 import com.lumen.app.BuildConfig
+import com.lumen.app.TrailerClip
 import com.lumen.app.TrailerSound
 import com.lumen.app.TrailerSources
 import com.lumen.app.genrePt
@@ -148,7 +155,8 @@ fun ClipsScreen(vm: AppViewModel) {
 
     // Busca os trailers do título atual e dos próximos em paralelo e já resolve o
     // endereço do vídeo, para o próximo clipe começar sem espera.
-    LaunchedEffect(state.currentPage, picks) {
+    // A lista só cresce no fim, então o efeito não reinicia a cada clipe novo.
+    LaunchedEffect(state.currentPage, picks.size) {
         coroutineScope {
             for (i in state.currentPage..state.currentPage + 5) {
                 val m = picks.getOrNull(i) ?: continue
@@ -299,7 +307,7 @@ fun ClipsScreen(vm: AppViewModel) {
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 6.dp),
                     )
-                    vm.pt(com.lumen.app.Synopsis.short(m.description))?.let {
+                    vm.synopsis(m).takeIf { it.isNotBlank() }?.let {
                         ClipsSynopsis(it, m.id, Modifier.padding(top = 7.dp))
                     }
                     if (current && clip == null && !vm.trailerPending(m)) {
@@ -315,7 +323,7 @@ fun ClipsScreen(vm: AppViewModel) {
                         }
                     }
                     Box(Modifier.padding(top = 10.dp)) {
-                        ClipsProgressRow(ctl, m.id)
+                        ClipsProgressRow(ctl, m.id, clip)
                     }
                 }
                 // Bloco da capa redonda + título condensado, logo acima da barra.
@@ -432,63 +440,119 @@ private fun GlassCircleButton(
     }
 }
 
-/** Linha da barra de progresso: trilha arrastável + tempo do clipe. */
+/**
+ * Linha da barra de progresso: trilha arrastável + tempo do clipe. Enquanto a
+ * pessoa arrasta, aparece acima do indicador uma prévia com o quadro exato
+ * daquele instante (folha de miniaturas do provedor) e o tempo correspondente.
+ */
 @Composable
-private fun ClipsProgressRow(ctl: TrailerController, resetKey: Any?) {
+private fun ClipsProgressRow(ctl: TrailerController, resetKey: Any?, clip: TrailerClip?) {
     var scrub by remember(resetKey) { mutableStateOf<Float?>(null) }
     val duration = ctl.durationMs
     val position = ctl.positionMs
-    val frac = scrub ?: if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
-    val shownMs = if (scrub != null && duration > 0L) (scrub!! * duration).toLong() else position
+    val preview = if (clip != null) TrailerSources.cached(clip.id)?.preview else null
+    var sheet by remember(preview?.url) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(preview?.url) {
+        if (preview != null) sheet = TrailerSources.loadFilmstrip(preview)
+    }
+    val totalDur = if (duration > 0L) duration else preview?.durationMs ?: 0L
+    val frac = scrub ?: if (totalDur > 0L) (position.toFloat() / totalDur.toFloat()).coerceIn(0f, 1f) else 0f
+    val shownMs = if (scrub != null && totalDur > 0L) (scrub!! * totalDur).toLong() else position
     val totalSec = (shownMs / 1000L).coerceAtLeast(0L)
     val time = "%d:%02d".format(totalSec / 60L, totalSec % 60L)
     val track = Color(0xFF4D4D4D)
-    Row(
-        Modifier.fillMaxWidth().height(44.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Canvas(
-            Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .pointerInput(duration, resetKey) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        if (duration <= 0L) return@awaitEachGesture
-                        var f = (down.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        scrub = f
-                        down.consume()
-                        drag(down.id) { change ->
-                            f = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            scrub = f
-                            change.consume()
-                        }
-                        scrub = null
-                        ctl.seekTo((f * duration).toLong())
-                    }
-                },
+    val showPreview = scrub != null
+    val previewDur = if (totalDur > 0L) totalDur else (preview?.durationMs ?: 1L)
+    val frameIdx = ((shownMs.toFloat() / previewDur.toFloat().coerceAtLeast(1f)) * 100f).toInt().coerceIn(0, 99)
+    val frame = remember(sheet, frameIdx, showPreview) {
+        if (showPreview && sheet != null) TrailerSources.frameOf(sheet, frameIdx) else null
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().height(44.dp)) {
+        val timeW = 46.dp
+        val canvasW = (maxWidth - timeW).coerceAtLeast(1.dp)
+        val thumbPad = 4.dp
+        val trackW = (canvasW - thumbPad * 2).coerceAtLeast(1.dp)
+        val thumbX = thumbPad + trackW * frac
+        Row(
+            Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            val cy = size.height / 2f
-            val lineW = 3.dp.toPx()
-            val pad = 4.dp.toPx()
-            val w = (size.width - pad * 2f).coerceAtLeast(1f)
-            val x0 = pad
-            val x = x0 + w * frac
-            drawLine(track, Offset(x0, cy), Offset(x0 + w, cy), strokeWidth = lineW, cap = StrokeCap.Round)
-            if (frac > 0f) {
-                drawLine(Color.White, Offset(x0, cy), Offset(x, cy), strokeWidth = lineW, cap = StrokeCap.Round)
+            Canvas(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .pointerInput(duration, resetKey) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (duration <= 0L) return@awaitEachGesture
+                            var f = (down.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            scrub = f
+                            down.consume()
+                            drag(down.id) { change ->
+                                f = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                scrub = f
+                                change.consume()
+                            }
+                            scrub = null
+                            ctl.seekTo((f * duration).toLong())
+                        }
+                    },
+            ) {
+                val cy = size.height / 2f
+                val lineW = 3.dp.toPx()
+                val pad = 4.dp.toPx()
+                val w = (size.width - pad * 2f).coerceAtLeast(1f)
+                val x0 = pad
+                val x = x0 + w * frac
+                drawLine(track, Offset(x0, cy), Offset(x0 + w, cy), strokeWidth = lineW, cap = StrokeCap.Round)
+                if (frac > 0f) {
+                    drawLine(Color.White, Offset(x0, cy), Offset(x, cy), strokeWidth = lineW, cap = StrokeCap.Round)
+                }
+                drawCircle(Color.White, radius = 3.6.dp.toPx(), center = Offset(x, cy))
             }
-            drawCircle(Color.White, radius = 3.6.dp.toPx(), center = Offset(x, cy))
+            Text(
+                time,
+                color = Color(0xFF909090),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                textAlign = TextAlign.End,
+                modifier = Modifier.width(timeW).padding(start = 8.dp),
+            )
         }
-        Text(
-            time,
-            color = Color(0xFF909090),
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            textAlign = TextAlign.End,
-            modifier = Modifier.width(46.dp).padding(start = 8.dp),
-        )
+        if (showPreview && scrub != null) {
+            val popupW = 132.dp
+            val left = (thumbX - popupW / 2).coerceIn(0.dp, (maxWidth - popupW).coerceAtLeast(0.dp))
+            Column(
+                Modifier.align(Alignment.TopStart).offset(x = left, y = (-100).dp).width(popupW),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    time,
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xE6000000))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+                if (frame != null) {
+                    Image(
+                        bitmap = frame.asImageBitmap(),
+                        contentDescription = "Prévia em $time",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .width(128.dp)
+                            .height(72.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(6.dp)),
+                    )
+                }
+            }
+        }
     }
 }
 

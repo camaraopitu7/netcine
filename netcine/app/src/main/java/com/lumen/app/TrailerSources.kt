@@ -1,7 +1,10 @@
 package com.lumen.app
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.LruCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -27,12 +30,23 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
+/** Metadados da folha de miniaturas (uma grade fixa de quadros ao longo do vídeo) para a prévia da barra. */
+class TrailerPreview(
+    val url: String,
+    val headers: Map<String, String>,
+    val durationMs: Long,
+) {
+    val cols: Int = 10
+    val rows: Int = 10
+}
+
 /** Endereço direto de um trailer, com os cabeçalhos que o servidor exige. */
 class TrailerStream(
     val url: String,
     val hls: Boolean,
     val headers: Map<String, String>,
     val expiresAt: Long,
+    val preview: TrailerPreview? = null,
 )
 
 /**
@@ -62,6 +76,8 @@ object TrailerSources {
     private val cache = ConcurrentHashMap<String, TrailerStream>()
     private val failedAt = ConcurrentHashMap<String, Long>()
     private val inflight = ConcurrentHashMap<String, CompletableDeferred<TrailerStream?>>()
+    private val filmstripCache = LruCache<String, Bitmap>(6)
+    private val filmstripFailed = ConcurrentHashMap<String, Long>()
 
     private class CachedQuery(val at: Long, val list: List<TrailerClip>)
 
@@ -375,6 +391,44 @@ object TrailerSources {
     /** Já resolvido e ainda válido, para o player abrir sem esperar rede. */
     fun cached(id: String): TrailerStream? = cache[id]?.takeIf { it.expiresAt > System.currentTimeMillis() }
 
+    /**
+     * Baixa (uma vez por trailer, em cache de memória) a folha de miniaturas usada
+     * para mostrar o quadro exato enquanto a barra de progresso é arrastada.
+     */
+    suspend fun loadFilmstrip(preview: TrailerPreview?): Bitmap? {
+        val p = preview ?: return null
+        if (p.url.isBlank()) return null
+        filmstripCache.get(p.url)?.let { return it }
+        val bad = filmstripFailed[p.url]
+        if (bad != null && System.currentTimeMillis() - bad < 10 * 60_000L) return null
+        val got = withContext(Dispatchers.IO) {
+            runCatching {
+                val b = Request.Builder().url(p.url)
+                p.headers.forEach { (k, v) -> b.header(k, v) }
+                mediaClient.newCall(b.build()).execute().use { r ->
+                    if (!r.isSuccessful) return@use null
+                    r.body?.byteStream()?.use { BitmapFactory.decodeStream(it) }
+                }
+            }.getOrNull()
+        }
+        if (got != null) filmstripCache.put(p.url, got) else filmstripFailed[p.url] = System.currentTimeMillis()
+        return got
+    }
+
+    /** Quadro [index] (0..99) recortado da folha 10x10, ou null se a imagem não servir. */
+    fun frameOf(sheet: Bitmap?, index: Int): Bitmap? {
+        val src = sheet ?: return null
+        val cols = 10
+        val rows = 10
+        val fw = src.width / cols
+        val fh = src.height / rows
+        if (fw <= 0 || fh <= 0) return null
+        val idx = index.coerceIn(0, cols * rows - 1)
+        return runCatching {
+            Bitmap.createBitmap(src, (idx % cols) * fw, (idx / cols) * fh, fw, fh)
+        }.getOrNull()
+    }
+
     /** Esquece o endereço quando o servidor recusou, evitando insistir por alguns minutos. */
     fun forget(id: String) {
         cache.remove(id)
@@ -674,11 +728,26 @@ object TrailerSources {
         headers["Referer"] = "https://www.dailymotion.com/"
         headers["Origin"] = "https://www.dailymotion.com"
         if (cookie.isNotBlank()) headers["Cookie"] = cookie
+        // Grade de prévia (100 quadros ao longo do vídeo) para a barra de progresso.
+        val filmUrl = json.optString("filmstrip_url").trim()
+        val durMs = json.optLong("duration", 0L) * 1000L
+        val preview = filmUrl.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }?.let {
+            TrailerPreview(
+                url = it,
+                headers = mapOf(
+                    "User-Agent" to Http.PLAYER_UA,
+                    "Referer" to "https://www.dailymotion.com/",
+                    "Origin" to "https://www.dailymotion.com",
+                ),
+                durationMs = if (durMs > 0L) durMs else 0L,
+            )
+        }
         return TrailerStream(
             url = url,
             hls = hlsUrl != null || url.contains(".m3u8", true),
             headers = headers,
             expiresAt = System.currentTimeMillis() + 45 * 60_000L,
+            preview = preview,
         )
     }
 }

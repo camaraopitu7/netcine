@@ -304,9 +304,9 @@ private class TrackOpt(val group: Tracks.Group, val index: Int, val label: Strin
  * A faixa é de audiodescrição? Muitos arquivos não marcam o papel (roleFlags) da
  * faixa, então o nome/rótulo/idioma da faixa também é considerado.
  */
-private fun isAdFormat(f: Format): Boolean {
+private fun isAdFormat(f: Format, groupId: String? = null): Boolean {
     if (f.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0) return true
-    val text = listOfNotNull(f.label, f.language, f.id).joinToString(" ")
+    val text = listOfNotNull(f.label, f.language, f.id, groupId).joinToString(" ")
     return AudioDescription.matchesTrack(text)
 }
 
@@ -354,7 +354,7 @@ private fun trackOpts(tracks: Tracks, type: Int, kind: String): List<TrackOpt> {
             if (!g.isTrackSupported(i)) continue
             n++
             val f = g.getTrackFormat(i)
-            val ad = type == C.TRACK_TYPE_AUDIO && isAdFormat(f)
+            val ad = type == C.TRACK_TYPE_AUDIO && isAdFormat(f, g.mediaTrackGroup.id)
             val base = langDisplay(f.language) ?: cleanTrackLabel(f.label) ?: "$kind $n"
             var label = base
             if (ad) label += " (Áudio Descrição)"
@@ -623,6 +623,7 @@ fun PlayerOverlay(
     onPrefetchNext: () -> Unit = {},
     onWarmEpisode: (String) -> Unit = {},
     onAdChoice: (Boolean) -> Unit = {},
+    onAdSource: (Long) -> Unit = {},
     onEpisode: (String) -> Unit,
     onFail: (Long) -> Boolean,
     profile: String? = null,
@@ -633,6 +634,7 @@ fun PlayerOverlay(
         else eps.firstOrNull { it.season == s && !it.seasonName.isNullOrBlank() }?.seasonName ?: "Temporada $s"
     },
     episodeOverview: (Video) -> String = { it.overview.orEmpty() },
+    episodeTitle: (Video) -> String = { it.title },
     translate: (String?) -> String? = { it },
     closing: Boolean = false,
 ) {
@@ -1851,10 +1853,12 @@ fun PlayerOverlay(
                     tracks = tracks,
                     exo = exo,
                     adOn = adWanted.value,
+                    adSource = req.adSource,
                     onAdSelected = { onAd ->
                         adWanted.value = onAd
                         onAdChoice(onAd)
                     },
+                    onAdSource = { onAdSource(exo.currentPosition.coerceAtLeast(0L)) },
                     onClose = { panel = null; touch++ },
                 )
                 "speed" -> SpeedPanel(
@@ -1873,6 +1877,7 @@ fun PlayerOverlay(
                     episodeProgress = episodeProgress,
                     episodeOverview = episodeOverview,
                     seasonName = { s, eps -> episodeSeasonName(s, eps.ifEmpty { req.episodes }) },
+                    episodeTitle = episodeTitle,
                     translate = translate,
                     onWarm = onWarmEpisode,
                     onPlay = { id ->
@@ -2529,6 +2534,7 @@ private fun BoxScope.EpisodesPanel(
     episodeProgress: (String) -> Float,
     episodeOverview: (Video) -> String,
     seasonName: (Int, List<Video>) -> String,
+    episodeTitle: (Video) -> String,
     translate: (String?) -> String?,
     onWarm: (String) -> Unit = {},
     onPlay: (String) -> Unit,
@@ -2594,6 +2600,7 @@ private fun BoxScope.EpisodesPanel(
                         fallbackArt = req.art,
                         episodeProgress = episodeProgress,
                         episodeOverview = episodeOverview,
+                        episodeTitle = episodeTitle,
                         translate = translate,
                         onPlay = onPlay,
                         onDownload = onDownload,
@@ -2648,6 +2655,7 @@ private fun EpisodePager(
     fallbackArt: String?,
     episodeProgress: (String) -> Float,
     episodeOverview: (Video) -> String,
+    episodeTitle: (Video) -> String,
     translate: (String?) -> String?,
     onPlay: (String) -> Unit,
     onDownload: (String) -> Unit,
@@ -2698,7 +2706,7 @@ private fun EpisodePager(
                     fraction = frac,
                     fallbackArt = fallbackArt,
                     compact = compact,
-                    title = translate(ep.title) ?: ep.title,
+                    title = episodeTitle(ep).ifBlank { translate(ep.title) ?: ep.title },
                     overview = episodeOverview(ep),
                     cardFocus = if (BuildConfig.TV) focusers.getOrNull(page) else null,
                     onNavigate = { step ->
@@ -2849,13 +2857,21 @@ private fun BoxScope.LangPanel(
     tracks: Tracks,
     exo: ExoPlayer,
     adOn: Boolean,
+    adSource: Boolean,
     onAdSelected: (Boolean) -> Unit,
+    onAdSource: () -> Unit,
     onClose: () -> Unit,
 ) {
     val audio = remember(tracks) { trackOpts(tracks, C.TRACK_TYPE_AUDIO, "Áudio") }
     val text = remember(tracks) { trackOpts(tracks, C.TRACK_TYPE_TEXT, "Legenda") }
+    var wantAd by remember(tracks) { mutableStateOf(adOn) }
     var pa by remember(tracks) { mutableIntStateOf(audio.indexOfFirst { it.selected }.let { if (it < 0 && adOn) audio.indexOfFirst { o -> o.ad } else it }) }
     var ps by remember(tracks) { mutableIntStateOf(text.indexOfFirst { it.selected }) } // -1 = desligadas
+    fun normalAfterAd(): Int {
+        val cur = audio.getOrNull(pa)
+        val sameLang = if (cur != null) audio.indexOfFirst { !it.ad && it.langCode().equals(cur.langCode(), true) } else -1
+        return if (sameLang >= 0) sameLang else audio.indexOfFirst { !it.ad }.let { if (it >= 0) it else pa }
+    }
     val firstFocus = remember { FocusRequester() }
     if (BuildConfig.TV) {
         LaunchedEffect(Unit) {
@@ -2866,11 +2882,20 @@ private fun BoxScope.LangPanel(
 
     fun apply() {
         var b = exo.trackSelectionParameters.buildUpon()
-        val chosen = audio.getOrNull(pa)
+        val picked = audio.getOrNull(pa)
+        val chosen = if (!wantAd && picked?.ad == true) {
+            audio.firstOrNull { !it.ad } ?: picked
+        } else if (wantAd && picked != null && !picked.ad) {
+            audio.firstOrNull { it.ad } ?: picked
+        } else picked
         if (chosen != null) {
             b = b.setOverrideForType(TrackSelectionOverride(chosen.group.mediaTrackGroup, chosen.index))
-            if (chosen.ad != adOn) onAdSelected(chosen.ad)
         }
+        val chosenAd = if (adSource) wantAd else (chosen?.ad == true && wantAd)
+        val wantSourceAd = wantAd && !adSource && audio.none { it.ad }
+        if (chosenAd != adOn) onAdSelected(chosenAd)
+        else if (wantAd && !adOn) onAdSelected(true)
+        else if (!wantAd && adOn) onAdSelected(false)
         val s = text.getOrNull(ps)
         b = if (s == null) {
             b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -2879,6 +2904,9 @@ private fun BoxScope.LangPanel(
                 .setOverrideForType(TrackSelectionOverride(s.group.mediaTrackGroup, s.index))
         }
         exo.trackSelectionParameters = b.build()
+        onClose()
+        // Sem faixa AD nesta fonte: com AD ligada, troca para uma fonte que tenha.
+        if (wantSourceAd) onAdSource()
     }
 
     Box(
@@ -2889,9 +2917,36 @@ private fun BoxScope.LangPanel(
         Row(Modifier.fillMaxSize().padding(start = 40.dp, end = 40.dp, top = 28.dp, bottom = 88.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 Text("Áudio", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(bottom = 12.dp))
-                if (adOn && audio.none { it.ad }) {
+                // Liga/desliga a audiodescrição de forma explícita, como nos streamings:
+                // com faixa AD na fonte, ela é selecionada; sem faixa, o app procura uma
+                // fonte com AD ao aplicar.
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        if (!wantAd) {
+                            wantAd = true
+                            val ad = audio.indexOfFirst { it.ad }
+                            if (ad >= 0) pa = ad
+                        } else {
+                            wantAd = false
+                            if (audio.getOrNull(pa)?.ad == true) pa = normalAfterAd()
+                        }
+                    }.padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.width(40.dp)) { if (wantAd) LIcon("check", Color.White, 26.dp, stroke = 2.4f) }
                     Text(
-                        "Audiodescrição ligada para este título, mas esta fonte não tem faixa de audiodescrição. Escolha outra fonte ou desligue ao escolher um áudio normal.",
+                        "Audiodescrição",
+                        fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                        color = if (wantAd) Color.White else Color(0xFFB0B0B6),
+                    )
+                }
+                if (wantAd && audio.none { it.ad }) {
+                    Text(
+                        when {
+                            adSource -> "Esta fonte já é a versão com audiodescrição."
+                            audio.isEmpty() -> "Esta fonte não tem faixa de audiodescrição. Ao aplicar, o app procura outra fonte com AD."
+                            else -> "Esta fonte não tem faixa de audiodescrição. Ao aplicar, o app procura outra fonte com AD."
+                        },
                         color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 10.dp),
                     )
                 }
@@ -2900,7 +2955,10 @@ private fun BoxScope.LangPanel(
                     LangRow(
                         o.label, i == pa,
                         modifier = if (BuildConfig.TV && i == 0) Modifier.focusRequester(firstFocus) else Modifier,
-                    ) { pa = i }
+                    ) {
+                        pa = i
+                        wantAd = o.ad
+                    }
                 }
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -2922,7 +2980,7 @@ private fun BoxScope.LangPanel(
             )
             Text(
                 "Aplicar", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 16.sp,
-                modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.White).clickable { apply(); onClose() }.padding(horizontal = 24.dp, vertical = 12.dp),
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.White).clickable { apply() }.padding(horizontal = 24.dp, vertical = 12.dp),
             )
         }
     }

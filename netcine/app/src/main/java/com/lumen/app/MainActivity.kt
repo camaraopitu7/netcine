@@ -75,7 +75,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
@@ -104,9 +103,6 @@ import com.lumen.app.ui.ProfileGate
 import com.lumen.app.ui.ProfilePicker
 import com.lumen.app.ui.ProfileSheet
 import com.lumen.app.ui.ProfileAvatar
-import com.lumen.app.ui.liquidGlass
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import com.lumen.app.ui.ProfileTab
 import com.lumen.app.ui.SearchScreen
 import com.lumen.app.ui.tvFocusGate
@@ -281,8 +277,6 @@ fun NetcineRoot(vm: AppViewModel) {
 private fun MainContent(vm: AppViewModel) {
     val detail = vm.detail
     val playing = vm.playing
-    // O vidro da barra inferior (celular) desfoca o conteúdo que passa por trás dela.
-    val navHaze = remember { HazeState() }
 
     // Orientação presa à tela, sem esperar a animação de saída do player:
     // no celular o player deita e, ao voltar para os detalhes, a tela já volta
@@ -347,8 +341,7 @@ private fun MainContent(vm: AppViewModel) {
                     // Mesmo visual, sem a camada extra fora da tela que a transparência parcial
                     // cria: em TV box fraca ela é a parte mais cara do deslize dos detalhes.
                     if (BuildConfig.TV) compositingStrategy = CompositingStrategy.ModulateAlpha
-                }
-                .then(if (BuildConfig.TV) Modifier else Modifier.hazeSource(navHaze)),
+                },
         ) {
             AnimatedContent(
                 targetState = vm.tab,
@@ -407,7 +400,7 @@ private fun MainContent(vm: AppViewModel) {
             exit = fadeOut(tween(120)),
             modifier = Modifier.align(if (BuildConfig.TV) Alignment.TopCenter else Alignment.BottomCenter),
         ) {
-            if (BuildConfig.TV) TvTopBar(vm, Modifier.tvFocusGate(behind)) else NetcineNavBar(vm, navHaze, Modifier)
+            if (BuildConfig.TV) TvTopBar(vm, Modifier.tvFocusGate(behind)) else NetcineNavBar(vm, Modifier)
         }
 
         // Perfil: abre por cima da barra, como na Netflix. Ao voltar das telas
@@ -465,6 +458,7 @@ private fun MainContent(vm: AppViewModel) {
                     onPrefetchNext = { vm.prefetchNext() },
                     onWarmEpisode = { id -> vm.warmEpisode(id) },
                     onAdChoice = { on -> vm.setAdForCurrentTitle(on) },
+                    onAdSource = { pos -> vm.switchToAdSource(pos) },
                     onEpisode = { id -> vm.playEpisode(id) },
                     onFail = { resumeAt -> vm.onPlayerFailed(resumeAt) },
                     profile = vm.user?.name,
@@ -480,6 +474,7 @@ private fun MainContent(vm: AppViewModel) {
                     },
                     episodeSeasonName = { s, eps -> vm.seasonNameOf(eps, s) },
                     episodeOverview = { v -> vm.episodeOverview(v) },
+                    episodeTitle = { v -> vm.curEpisodeTitle(v) },
                     translate = { vm.title(it) },
                     closing = playing == null,
                 )
@@ -536,34 +531,19 @@ private fun ToastHost(vm: AppViewModel) {
 }
 
 @Composable
-private fun NetcineNavBar(vm: AppViewModel, haze: HazeState, modifier: Modifier) {
+private fun NetcineNavBar(vm: AppViewModel, modifier: Modifier) {
+    // Paleta original da barra inferior (referência): carvão liso #2D2D2D,
+    // pílula da aba ativa #383838, item inativo #999999 e ativo branco puro.
     val shape = RoundedCornerShape(32.dp)
-    // Tom de carvão translúcido (perto do #2D2D2D da referência) por cima do desfoque:
-    // deixa passar um pouco da cor do conteúdo sem perder a legibilidade.
-    val tint = remember {
-        // Mais translúcido que antes: o desfoque do Haze aparece de leve atrás do vidro.
-        // A opacidade fica só no ponto em que o texto que rola atrás continua ilegível.
-        Brush.verticalGradient(listOf(Color(0xA62E2E2E), Color(0x9E252525)))
-    }
     Box(
         modifier
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .fillMaxWidth()
-            .height(62.dp),
+            .height(62.dp)
+            .clip(shape)
+            .background(Color(0xFF2D2D2D)),
     ) {
-        // Vidro líquido: Haze desfoca o que está atrás (refração no Android 13+) e o
-        // tom translúcido + realce superior dão o brilho suave de vidro.
-        Box(Modifier.matchParentSize().liquidGlass(haze, shape, tint))
-        Box(
-            Modifier.matchParentSize().clip(shape).background(
-                Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = 0.05f),
-                    0.42f to Color.Transparent,
-                    1f to Color.Black.copy(alpha = 0.07f),
-                ),
-            ),
-        )
         Row(
             Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -596,7 +576,7 @@ private fun RowScope.NavItem(vm: AppViewModel, index: Int, label: String, icon: 
                 val s = sel.value
                 if (s > 0.001f) {
                     drawRoundRect(
-                        color = Color.White.copy(alpha = 0.06f * s),
+                        color = Color(0xFF383838).copy(alpha = s),
                         cornerRadius = CornerRadius(size.height / 2f),
                     )
                 }
@@ -619,7 +599,7 @@ private fun RowScope.NavItem(vm: AppViewModel, index: Int, label: String, icon: 
                 if (index == 3) {
                     ProfileAvatar(vm, 27.dp)
                 } else {
-                    Box(Modifier.graphicsLayer { alpha = 0.62f + 0.38f * sel.value }) {
+                    Box(Modifier.graphicsLayer { alpha = 0.52f + 0.48f * sel.value }) {
                         LIcon(icon, Color.White, 25.dp, stroke = 2.0f)
                     }
                 }
@@ -633,7 +613,7 @@ private fun RowScope.NavItem(vm: AppViewModel, index: Int, label: String, icon: 
                 maxLines = 1,
                 modifier = Modifier
                     .padding(top = 3.dp)
-                    .graphicsLayer { alpha = 0.78f + 0.22f * sel.value },
+                    .graphicsLayer { alpha = 0.52f + 0.48f * sel.value },
             )
         }
     }

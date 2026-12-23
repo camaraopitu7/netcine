@@ -525,7 +525,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                         // "Tempo / restante: 51m" em duas linhas à direita, sem cartão.
                         Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             Text(
-                                "T${t.video.season}:E${t.video.episode} \"${vm.title(t.video.title)}\"",
+                                "T${t.video.season}:E${t.video.episode} \"${vm.episodeTitle(m, t.video)}\"",
                                 color = RefNearWhite,
                                 fontWeight = FontWeight.Bold, fontSize = 17.sp, lineHeight = 22.sp,
                             )
@@ -552,9 +552,8 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                     // não a sinopse geral). Sem progresso ou sem sinopse do episódio,
                     // continua valendo a descrição geral da série/filme.
                     val startedEpisode = isSeries && t.video != null && t.resume
-                    val shortDesc = Synopsis.short(if (startedEpisode) t.video?.overview else null)
-                        ?: Synopsis.short(m.description)
-                    val synopsis = vm.pt(shortDesc) ?: if (shortDesc.isNullOrBlank()) Synopsis.fallbackTitle(m) else ""
+                    val epSynopsis = if (startedEpisode && t.video != null) vm.episodeSynopsis(m, t.video) else null
+                    val synopsis = epSynopsis ?: vm.synopsis(m)
                     if (synopsis.isNotBlank()) Text(
                         synopsis, color = Color.White,
                         fontSize = if (BuildConfig.TV) 16.sp else 16.sp,
@@ -1058,7 +1057,7 @@ private fun EpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
             }
             Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
-                    "${if (v.episode > 0) v.episode else n}. ${vm.title(v.title)}",
+                    "${if (v.episode > 0) v.episode else n}. ${vm.episodeTitle(m, v)}",
                     color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp, lineHeight = 21.sp,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
@@ -1085,8 +1084,7 @@ private fun EpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
                 }
             }
         }
-        val shortOv = Synopsis.short(v.overview)
-        val overview = vm.pt(shortOv) ?: if (shortOv.isNullOrBlank()) Synopsis.fallbackEpisode(m, v.season, v.episode) else ""
+        val overview = vm.episodeSynopsis(m, v) ?: Synopsis.fallbackEpisode(m, v.season, v.episode)
         if (overview.isNotBlank()) Text(
             overview, color = RefGray, fontSize = 15.sp, lineHeight = 20.sp,
             modifier = Modifier.padding(start = side, end = if (BuildConfig.TV) 48.dp else 44.dp, top = 8.dp, bottom = 16.dp),

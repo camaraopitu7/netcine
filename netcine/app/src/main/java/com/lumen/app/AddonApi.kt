@@ -669,16 +669,39 @@ object AddonApi {
             // Alguns add-ons servem HLS em caminhos sem ".m3u8" (o FenixFlix usa
             // ".../m"). O player precisa saber para escolher o leitor de HLS.
             val cleanPath = url.substringBefore('?').substringBefore('#').trimEnd('/')
-            val descText = (s.str("description") ?: "") + " " + (s.str("filename") ?: "")
+            val descText = listOfNotNull(
+                s.str("description"), s.str("filename"), s.str("file"), s.str("path"),
+                hints?.str("filename"), hints?.str("bingeGroup"),
+            ).joinToString(" ")
             val hls = cleanPath.endsWith("/m", true) || cleanPath.endsWith(".m3u8", true) ||
                 cleanPath.endsWith("/mast", true) || cleanPath.contains("/hls", true) ||
                 ((s.str("name") ?: "") + " " + (s.str("title") ?: "")).lowercase().contains("hls")
-            // Vários add-ons marcam a audiodescrição em campos próprios ou no nome/descrição da fonte.
-            val adFlag = s.optBoolean("audioDescription", false) || s.optBoolean("ad", false) ||
-                hints?.optBoolean("audioDescription", false) == true || hints?.optBoolean("ad", false) == true ||
-                AudioDescription.matches(
-                    descText + " " + (s.str("name") ?: "") + " " + (s.str("title") ?: ""),
-                )
+            // Vários add-ons marcam a audiodescrição em campos próprios (booleanos,
+            // números ou texto, na fonte ou em behaviorHints) ou no nome/descrição.
+            fun adValue(obj: JSONObject?, key: String): Boolean {
+                if (obj == null || !obj.has(key) || obj.isNull(key)) return false
+                return when (val v = obj.opt(key)) {
+                    is Boolean -> v
+                    is Number -> v.toInt() != 0
+                    is String -> {
+                        val t = v.trim().lowercase()
+                        t.isNotEmpty() && t != "false" && t != "0" && t != "no" && t != "none" && t != "null"
+                    }
+                    is JSONArray -> (0 until v.length()).any { i ->
+                        val t = v.optString(i).trim().lowercase()
+                        t.isNotEmpty() && t != "false" && t != "0"
+                    }
+                    else -> false
+                }
+            }
+            val adKeys = listOf(
+                "audioDescription", "audio_description", "audioDesc", "audiodescricao",
+                "audiodescrição", "audio-descricao", "hasAudioDescription", "has_ad",
+                "hasAd", "isAd", "is_ad", "ad", "adAudio", "ad_audio",
+            )
+            val adFlag = adKeys.any { adValue(s, it) || adValue(hints, it) } || AudioDescription.matches(
+                descText + " " + (s.str("name") ?: "") + " " + (s.str("title") ?: "") + " " + url,
+            )
 
             // Idiomas de áudio declarados pelo add-on (ex.: FenixFlix manda
             // ["pt-BR"]). Ajuda a reconhecer dublagem sem depender só do texto.
