@@ -302,7 +302,7 @@ private fun ListPage(vm: AppViewModel) {
                         TitleRow(
                             meta = m,
                             onOpen = { if (!edit) vm.openDetail(m) },
-                            onPlay = { if (edit) vm.toggleList(m) else vm.openDetail(m) },
+                            onPlay = { if (edit) vm.toggleList(m) else vm.quickPlay(m) },
                             title = vm.title(m.name),
                             icon = if (edit) "close" else "play",
                         )

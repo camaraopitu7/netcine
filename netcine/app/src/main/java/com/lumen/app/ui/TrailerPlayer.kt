@@ -131,6 +131,17 @@ fun TrailerPlayer(
     val s = stream
     if (s == null || failed) return
 
+    // Enquanto o trailer/clipe está tocando, a tela não pode apagar (só nas
+    // telas paradas o sistema pode desligar). O player principal usa o mesmo
+    // contador, então sair de um para o outro não solta a tela no meio.
+    val activity = remember(context) { context.findActivity() }
+    val screenToken = remember { Any() }
+    val screenActive = playing && lifeOn
+    DisposableEffect(activity, screenToken, screenActive) {
+        if (screenActive) ScreenOn.hold(activity, screenToken)
+        onDispose { if (screenActive) ScreenOn.release(screenToken) }
+    }
+
     val exo = remember(s, clip.id) {
         val headers = HashMap(s.headers)
         if (headers.keys.none { it.equals("User-Agent", true) }) headers["User-Agent"] = Http.PLAYER_UA

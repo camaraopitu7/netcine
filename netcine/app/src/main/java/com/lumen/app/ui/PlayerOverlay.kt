@@ -162,6 +162,7 @@ import com.lumen.app.PlayRequest
 import com.lumen.app.ProfilePrefs
 import com.lumen.app.cast.Cast
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 /** Cabeçalhos da mídia: vários servidores recusam players que não se apresentam como navegador. */
@@ -351,18 +352,50 @@ private sealed interface DirectGesture {
     object Cancelled : DirectGesture
 }
 
+/** Tempo de dedo parado para ativar a aceleração temporária (1,5x). */
+private const val HOLD_SPEED_DELAY_MS = 400L
+
 /**
  * Acompanha um toque único: devolve Tap quando o dedo levanta sem arrastar,
  * Cancelled se virar arrasto/toque consumido e Pinch quando um segundo dedo
  * encosta na tela antes de o primeiro levantar (início de pinça).
+ * Com [allowHold], manter o dedo parado aciona [onHoldStart] e só solta ao
+ * levantar (ou quando vira arrasto/pinça), devolvendo Cancelled para não virar toque.
  */
 private suspend fun AwaitPointerEventScope.waitTapOrPinch(
     down: PointerInputChange,
     allowPinch: Boolean,
+    allowHold: Boolean = false,
+    onHoldStart: (() -> Unit)? = null,
+    onHoldEnd: (() -> Unit)? = null,
 ): DirectGesture {
     val slop = viewConfiguration.touchSlop
+    val holdAt = down.uptimeMillis + HOLD_SPEED_DELAY_MS
     while (true) {
-        val event = awaitPointerEvent()
+        val event = if (allowHold) {
+            val left = holdAt - android.os.SystemClock.uptimeMillis()
+            if (left <= 0L) null else withTimeoutOrNull(left) { awaitPointerEvent() }
+        } else {
+            awaitPointerEvent()
+        }
+        if (event == null) {
+            onHoldStart?.invoke()
+            try {
+                while (true) {
+                    val e = awaitPointerEvent()
+                    val pressedNow = e.changes.filter { it.pressed }
+                    val c = e.changes.firstOrNull { it.id == down.id }
+                    // Soltou, entrou outro dedo ou arrastou para longe: encerra o modo acelerado.
+                    if (pressedNow.isEmpty() || pressedNow.size >= 2 || c == null ||
+                        (c.position - down.position).getDistance() > slop * 2f
+                    ) break
+                    e.changes.forEach { if (it.pressed) it.consume() }
+                }
+            } finally {
+                onHoldEnd?.invoke()
+            }
+            return DirectGesture.Cancelled
+        }
         val pressed = event.changes.filter { it.pressed }
         if (pressed.size >= 2) {
             if (!allowPinch) return DirectGesture.Cancelled
@@ -455,18 +488,20 @@ private suspend fun AwaitPointerEventScope.awaitSecondDirectDown(firstUp: Pointe
     }
 }
 
-/** Toque único direto (e, opcionalmente, toque duplo) e pinça para o zoom do vídeo. */
+/** Toque único direto (e, opcionalmente, toque duplo), segurar-para-acelerar e pinça para o zoom do vídeo. */
 private suspend fun PointerInputScope.detectDirectTaps(
     onTap: (Offset) -> Unit,
     onDoubleTap: ((Offset) -> Unit)? = null,
     onPinchStart: (() -> Unit)? = null,
     onPinch: ((Float) -> Unit)? = null,
     onPinchEnd: ((Float) -> Unit)? = null,
+    onHoldStart: (() -> Unit)? = null,
+    onHoldEnd: (() -> Unit)? = null,
 ) {
     awaitEachGesture {
         val down = awaitFirstDown()
         down.consume()
-        val first = waitTapOrPinch(down, onPinchStart != null)
+        val first = waitTapOrPinch(down, onPinchStart != null, onHoldStart != null, onHoldStart, onHoldEnd)
         if (first is DirectGesture.Pinch) {
             runPinch(first, onPinchStart!!, onPinch, onPinchEnd)
             return@awaitEachGesture
@@ -481,7 +516,7 @@ private suspend fun PointerInputScope.detectDirectTaps(
                 onTap(up.position)
             } else {
                 secondDown.consume()
-                val second = waitTapOrPinch(secondDown, onPinchStart != null)
+                val second = waitTapOrPinch(secondDown, onPinchStart != null, onHoldStart != null, onHoldStart, onHoldEnd)
                 if (second is DirectGesture.Pinch) {
                     runPinch(second, onPinchStart!!, onPinch, onPinchEnd)
                     return@awaitEachGesture
@@ -1072,7 +1107,8 @@ fun PlayerOverlay(
         val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller?.hide(WindowInsetsCompat.Type.systemBars())
-        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val screenToken = Any()
+        ScreenOn.hold(activity, screenToken)
         if (window != null) {
             val cur = window.attributes.screenBrightness
             brightness = if (cur >= 0f) cur else {
@@ -1089,7 +1125,7 @@ fun PlayerOverlay(
         }
         onDispose {
             controller?.show(WindowInsetsCompat.Type.systemBars())
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            ScreenOn.release(screenToken)
             if (window != null) {
                 val lp = window.attributes
                 lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -1198,6 +1234,30 @@ fun PlayerOverlay(
     }
 
     ImeBackHandler(enabled = panel != null) { panel = null }
+
+    // Segurar a tela acelera até 1,5x enquanto o dedo estiver apoiado; ao soltar,
+    // volta para a velocidade escolhida no painel (que continua sendo a permanente).
+    var boosting by remember { mutableStateOf(false) }
+    val boostSpeed = 1.5f
+    val boostStart = rememberUpdatedState<() -> Unit>({
+        if (!req.live && !locked && panel == null && error == null && !seeking && exo.playWhenReady) {
+            boosting = true
+            runCatching { exo.setPlaybackSpeed(maxOf(speed, boostSpeed)) }
+        }
+    })
+    val boostEnd = rememberUpdatedState<() -> Unit>({
+        if (boosting) {
+            boosting = false
+            runCatching { exo.setPlaybackSpeed(speed) }
+        }
+    })
+    LaunchedEffect(req) { boosting = false }
+    LaunchedEffect(boosting, playingNow, locked, panel, error) {
+        if (boosting && (locked || panel != null || error != null || !playingNow)) {
+            boosting = false
+            if (!req.live) runCatching { exo.setPlaybackSpeed(speed) }
+        }
+    }
 
     // Os gestos ficam em corrotinas de longa duração: leem sempre a ação mais
     // recente (sem prender estados antigos ao trocar de episódio ou de fonte).
@@ -1310,6 +1370,8 @@ fun PlayerOverlay(
                     onPinchStart = { pinchStartState.value() },
                     onPinch = { factor -> pinchMoveState.value(factor) },
                     onPinchEnd = { factor -> pinchEndState.value(factor) },
+                    onHoldStart = { boostStart.value() },
+                    onHoldEnd = { boostEnd.value() },
                 )
             }
             .onKeyEvent { ev ->
@@ -1386,6 +1448,24 @@ fun PlayerOverlay(
 
         if (buffering && error == null) {
             androidx.compose.material3.CircularProgressIndicator(color = Gold, modifier = Modifier.align(Alignment.Center).size(44.dp))
+        }
+
+        // Indicador de segurar-para-acelerar: topo central, como na referência ("1,5x ⏩").
+        if (boosting) {
+            Row(
+                Modifier.align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(top = if (BuildConfig.TV) 18.dp else 22.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "${speedLabel(maxOf(speed, boostSpeed))}x",
+                    color = Color.White, fontSize = if (BuildConfig.TV) 21.sp else 19.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.width(5.dp))
+                LIcon("ff", Color.White, if (BuildConfig.TV) 21.dp else 19.dp)
+            }
         }
 
         if (!req.ageRating.isNullOrBlank()) {
@@ -1584,6 +1664,7 @@ fun PlayerOverlay(
                     speed = speed,
                     onSpeed = { v ->
                         speed = v
+                        boosting = false
                         if (!req.live) runCatching { exo.setPlaybackSpeed(v) }
                         touch++
                     },
@@ -2571,7 +2652,7 @@ private fun LangRow(label: String, selected: Boolean, modifier: Modifier = Modif
 }
 
 /** Sobe pelos contextos embrulhados até encontrar a Activity. */
-private fun Context.findActivity(): Activity? {
+internal fun Context.findActivity(): Activity? {
     var c: Context? = this
     while (c is ContextWrapper) {
         if (c is Activity) return c

@@ -56,11 +56,24 @@ private val GLYPHS: Map<String, List<Glyph>> = mapOf(
     "logout" to listOf(Glyph("M10 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h5"), Glyph("M16.5 8.5 20 12l-3.5 3.5"), Glyph("M20 12H9")),
     "trash" to listOf(Glyph("M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14")),
     "back" to listOf(Glyph("M15 5l-7 7 7 7")),
+    // Seta de voltar com haste (barra do topo dos detalhes, como na referência).
+    "arrowBack" to listOf(Glyph("M20 12H4"), Glyph("M10 6l-6 6 6 6")),
+    "ff" to listOf(Glyph("M3.5 6l8 6-8 6V6zM12 6l8 6-8 6V6z", true)),
     "play" to listOf(Glyph("M7 4.5v15a1 1 0 0 0 1.5.9l12-7.5a1 1 0 0 0 0-1.8l-12-7.5A1 1 0 0 0 7 4.5z", true)),
     "pause" to listOf(Glyph("M6 4h4.5v16H6z M13.5 4H18v16h-4.5z", true)),
     "plus" to listOf(Glyph("M12 5v14M5 12h14")),
     "check" to listOf(Glyph("M5 12.5l4.5 4.5L19 7")),
-    "share" to listOf(Glyph("M12 15V3M7 8l5-5 5 5"), Glyph("M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6")),
+    // Baixado (igual à referência): quadrado de cantos arredondados com o check dentro.
+    "downloaded" to listOf(
+        Glyph("M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"),
+        Glyph("M8 12.2l2.9 2.9 5.4-5.6"),
+    ),
+    "share" to listOf(
+        Glyph(circle(18f, 5f, 2.6f), true),
+        Glyph(circle(6f, 12f, 2.6f), true),
+        Glyph(circle(18f, 19f, 2.6f), true),
+        Glyph("M8.3 10.8l7.4-4.3M8.3 13.2l7.4 4.3"),
+    ),
     "copy" to listOf(
         Glyph("M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z"),
         Glyph("M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"),

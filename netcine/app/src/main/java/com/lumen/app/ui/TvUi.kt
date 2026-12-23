@@ -67,6 +67,7 @@ import com.lumen.app.AppViewModel
 import com.lumen.app.Artwork
 import com.lumen.app.BuildConfig
 import com.lumen.app.DetailState
+import com.lumen.app.DlState
 import com.lumen.app.HomeRow
 import com.lumen.app.Meta
 import com.lumen.app.ProfilePrefs
@@ -959,7 +960,9 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                             TvCircleButton(if (inList) "check" else "plus") { vm.toggleList(m) }
                             TvCircleButton("thumb", active = rating > 0) { vm.rate(m, 1) }
                             TvCircleButton("thumb", active = rating == -1, rotate = 180f) { vm.rate(m, -1) }
-                            TvCircleButton("download") { vm.download(m, t.video) }
+                            TvCircleButton(
+                                if (vm.dlLookKey(t.video?.id ?: m.id).state == DlState.Done) "downloaded" else "download",
+                            ) { vm.download(m, t.video) }
                             if (trailerOn) TvCircleButton(if (sound) "volume" else "mute") { TrailerSound.toggle() }
                         }
                     }

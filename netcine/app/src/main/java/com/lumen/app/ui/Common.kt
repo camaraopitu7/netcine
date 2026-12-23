@@ -267,9 +267,15 @@ fun PlayCircle(
 }
 
 @Composable
-fun ProgressLine(frac: Float, modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = 0.3f))) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(frac.coerceIn(0f, 1f)).background(Gold))
+fun ProgressLine(
+    frac: Float,
+    modifier: Modifier = Modifier,
+    height: androidx.compose.ui.unit.Dp = 3.dp,
+    track: Color = Color.White.copy(alpha = 0.3f),
+    color: Color = Gold,
+) {
+    Box(modifier.fillMaxWidth().height(height).background(track)) {
+        Box(Modifier.fillMaxHeight().fillMaxWidth(frac.coerceIn(0f, 1f)).background(color))
     }
 }
 

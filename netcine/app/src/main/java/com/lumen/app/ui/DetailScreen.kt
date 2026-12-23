@@ -102,26 +102,64 @@ internal fun remainingLabel(posMs: Long, durMs: Long): String {
     } else "${m}m"
 }
 
+/** Cinza neutro dos textos de apoio, como na referência (#B3B3B3). */
+private val RefGray = Color(0xFFB3B3B3)
+
 /**
  * Linha do andamento ("T2:E6 ...") igual à referência: barra fina longa à esquerda
- * e o tempo restante em duas linhas, alinhado à direita ("Tempo" / "restante: 51m").
+ * (parte assistida em vermelho, restante em cinza) e o tempo em duas linhas,
+ * alinhado à direita ("Tempo" / "restante: 51m").
  */
 @Composable
 private fun RemainingRow(frac: Float, label: String, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        ProgressLine(frac, Modifier.weight(1f))
+        ProgressLine(
+            frac,
+            Modifier.weight(1f),
+            height = if (BuildConfig.TV) 3.dp else 2.5.dp,
+            track = Color(0xFF989898),
+            color = Gold,
+        )
         if (label.isNotBlank()) {
             Text(
                 label,
-                color = Color(0xFF9A9AA5),
-                fontSize = 13.sp,
-                lineHeight = 17.sp,
+                color = RefGray,
+                fontSize = if (BuildConfig.TV) 14.sp else 15.sp,
+                lineHeight = if (BuildConfig.TV) 18.sp else 19.sp,
+                fontWeight = FontWeight.Normal,
                 textAlign = TextAlign.End,
                 maxLines = 2,
                 softWrap = false,
-                modifier = Modifier.padding(start = 20.dp),
+                modifier = Modifier.padding(start = if (BuildConfig.TV) 16.dp else 12.dp),
             )
         }
+    }
+}
+
+/** Botão grande dos detalhes, igual à referência: branco (principal) ou cinza escuro. */
+@Composable
+private fun DetailButton(
+    text: String,
+    icon: String,
+    primary: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val fg = if (primary) Color.Black else Color.White
+    Row(
+        modifier.bounceClick(onClick = onClick).clip(RoundedCornerShape(3.dp))
+            .background(if (primary) Color.White else Color(0xFF262626))
+            .padding(vertical = if (BuildConfig.TV) 14.dp else 13.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        LIcon(icon, fg, if (primary) 22.dp else 20.dp, stroke = 2.1f)
+        Text(
+            text, color = fg, fontWeight = FontWeight.Bold,
+            fontSize = if (BuildConfig.TV) 17.sp else 16.5.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 9.dp),
+        )
     }
 }
 
@@ -130,13 +168,13 @@ private fun RemainingRow(frac: Float, label: String, modifier: Modifier = Modifi
 private fun DetailTopBar(onBack: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().background(Color.Black).statusBarsPadding()
-            .height(42.dp).padding(horizontal = 6.dp),
+            .height(42.dp).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier.size(42.dp).clip(CircleShape).clickable(onClick = onBack),
             contentAlignment = Alignment.Center,
-        ) { LIcon("back", Color.White, 22.dp) }
+        ) { LIcon("arrowBack", Color.White, 24.dp, stroke = 2.1f) }
         Spacer(Modifier.weight(1f))
         CastButton(24.dp)
     }
@@ -357,58 +395,74 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                 }
             item {
                 Column(
-                    Modifier.padding(horizontal = if (BuildConfig.TV) 48.dp else 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    Modifier.padding(horizontal = if (BuildConfig.TV) 48.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    // Marca do Netcine em vermelho acima do título, como o logo da referência.
+                    Text(
+                        "NETCINE",
+                        color = Gold,
+                        fontSize = if (BuildConfig.TV) 24.sp else 20.sp,
+                        lineHeight = if (BuildConfig.TV) 28.sp else 22.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.6.sp,
+                    )
                     Text(
                         vm.title(m.name),
-                        fontSize = if (BuildConfig.TV) 36.sp else 26.sp,
-                        lineHeight = if (BuildConfig.TV) 40.sp else 30.sp,
+                        fontSize = if (BuildConfig.TV) 36.sp else 32.sp,
+                        lineHeight = if (BuildConfig.TV) 40.sp else 35.sp,
                         fontWeight = FontWeight.Black,
+                        modifier = Modifier.padding(top = 2.dp),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        seasonYear?.let { Text(it, color = Muted, fontSize = 13.sp) }
+                        seasonYear?.let { Text(it, color = RefGray, fontSize = 15.sp) }
                         m.ageRating?.let {
                             Text(
-                                it, color = Color(0xFFD4D4D8), fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.border(1.dp, Color(0xFF6E6E73), RoundedCornerShape(3.dp)).padding(horizontal = 5.dp, vertical = 1.dp),
+                                it, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clip(RoundedCornerShape(2.dp)).background(Gold)
+                                    .padding(horizontal = 5.dp, vertical = 2.dp),
                             )
                         }
                         if (isSeries && seasons.isNotEmpty()) {
                             // Conta temporadas de verdade: se o add-on mandou só algumas, usa a maior.
                             val numbered = seasons.filter { it > 0 }
                             val seasonCount = numbered.maxOrNull()?.coerceAtLeast(numbered.size) ?: seasons.size
-                            Text(if (seasonCount == 1) "1 temporada" else "$seasonCount temporadas", color = Muted, fontSize = 13.sp)
+                            Text(if (seasonCount == 1) "1 temporada" else "$seasonCount temporadas", color = RefGray, fontSize = 15.sp)
                         }
-                        if (!isSeries) m.runtime?.let { Text(it, color = Muted, fontSize = 13.sp) }
+                        if (!isSeries) m.runtime?.let { Text(it, color = RefGray, fontSize = 15.sp) }
                     }
-                    BigButton(if (t.resume) "Continuar" else "Assistir", "play", true, Modifier.fillMaxWidth()) { playMain() }
+                    DetailButton(
+                        if (t.resume) "Continuar" else "Assistir", "play", true,
+                        Modifier.fillMaxWidth().padding(top = 4.dp),
+                    ) { playMain() }
                     val dlKey = t.video?.id ?: m.id
                     val dlLook = vm.dlLookKey(dlKey)
-                    val dlBase = if (isSeries && t.video != null) "Baixar T${t.video.season}:E${t.video.episode}" else "Baixar"
+                    val mainEp = t.video?.takeIf { isSeries && it.season > 0 && it.episode > 0 }
+                    val dlBase = if (mainEp != null) "Baixar T${mainEp.season}:E${mainEp.episode}" else "Baixar"
                     val dlLabel = when (dlLook.state) {
                         DlState.Pending -> "Preparando download…"
                         DlState.Downloading -> if (dlLook.progress >= 0) "Baixando… ${dlLook.progress}%" else "Baixando…"
                         DlState.Waiting -> "Aguardando Wi-Fi"
-                        DlState.Done -> "Baixado"
+                        DlState.Done -> if (mainEp != null) "T${mainEp.season}:E${mainEp.episode} baixado" else "Baixado"
                         else -> dlBase
                     }
                     val dlIcon = when (dlLook.state) {
-                        DlState.Done -> "check"
+                        DlState.Done -> "downloaded"
                         DlState.Waiting -> "clock"
                         else -> "download"
                     }
-                    BigButton(dlLabel, dlIcon, false, Modifier.fillMaxWidth()) { vm.download(m, t.video) }
+                    DetailButton(dlLabel, dlIcon, false, Modifier.fillMaxWidth()) { vm.download(m, t.video) }
 
                     if (isSeries && t.video != null && t.resume) {
                         val e = t.entry
                         val frac = if (t.isNext) 0f else if (e != null && e.dur > 0) e.pos.toFloat() / e.dur else 0f
                         // Igual à referência: episódio em destaque, barra fina mais longa e
                         // "Tempo / restante: 51m" em duas linhas à direita, sem cartão.
-                        Column(Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             Text(
                                 "T${t.video.season}:E${t.video.episode} \"${vm.title(t.video.title)}\"",
-                                fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 20.sp,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold, fontSize = 17.sp, lineHeight = 22.sp,
                             )
                             RemainingRow(
                                 frac = frac,
@@ -424,7 +478,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                             RemainingRow(
                                 frac = if (e.dur > 0) e.pos.toFloat() / e.dur else 0f,
                                 label = "Tempo\nrestante: ${remainingLabel(e.pos, e.dur)}",
-                                modifier = Modifier.padding(top = 2.dp),
+                                modifier = Modifier.padding(top = 6.dp),
                             )
                         }
                     }
@@ -437,56 +491,65 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                         ?: Synopsis.short(m.description)
                     val synopsis = vm.pt(shortDesc) ?: if (shortDesc.isNullOrBlank()) Synopsis.fallbackTitle(m) else ""
                     if (synopsis.isNotBlank()) Text(
-                        synopsis, color = Color(0xFFD4D4D8), fontSize = 13.5.sp, lineHeight = 19.sp,
+                        synopsis, color = Color.White,
+                        fontSize = if (BuildConfig.TV) 16.sp else 16.5.sp,
+                        lineHeight = if (BuildConfig.TV) 23.sp else 22.sp,
+                        modifier = Modifier.padding(top = 6.dp),
                     )
-                    if (m.cast.isNotEmpty()) {
-                        // Como no print: até 3 nomes e "... mais" (toque expande/recolhe).
-                        val expandable = m.cast.size > 3
-                        val shownCast = if (castExpanded) m.cast else m.cast.take(3)
-                        Text(
-                            buildAnnotatedString {
-                                append("Estrelando: ")
-                                append(shownCast.joinToString(", "))
-                                if (expandable) {
-                                    withStyle(SpanStyle(color = Color(0xFFC7C7CC))) {
-                                        append(if (castExpanded) "... menos" else "... mais")
+                    // Elenco, criação/direção e gêneros ficam juntos, em linhas seguidas.
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        if (m.cast.isNotEmpty()) {
+                            // Como no print: até 3 nomes e "... mais" (toque expande/recolhe).
+                            val expandable = m.cast.size > 3
+                            val shownCast = if (castExpanded) m.cast else m.cast.take(3)
+                            Text(
+                                buildAnnotatedString {
+                                    append("Estrelando: ")
+                                    append(shownCast.joinToString(", "))
+                                    if (expandable) {
+                                        withStyle(SpanStyle(color = Color(0xFFD0D0D0))) {
+                                            append(if (castExpanded) "... menos" else "... mais")
+                                        }
                                     }
-                                }
-                            },
-                            color = Muted, fontSize = 12.5.sp, lineHeight = 18.sp,
-                            modifier = Modifier.clickable(enabled = expandable) { castExpanded = !castExpanded },
+                                },
+                                color = RefGray, fontSize = 14.sp, lineHeight = 19.sp,
+                                modifier = Modifier.clickable(enabled = expandable) { castExpanded = !castExpanded },
+                            )
+                        }
+                        // Só mostra criadores reais já verificados (TVmaze "Creator" ou
+                        // campo explícito do add-on). Em séries nunca usa director/writer
+                        // do add-on: esses campos costumam ser de episódios isolados.
+                        if (isSeries) {
+                            val creators = m.creators.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                            if (creators.isNotEmpty()) {
+                                Text(
+                                    "Criação: " + creators.joinToString(", "),
+                                    color = RefGray, fontSize = 14.sp, lineHeight = 19.sp,
+                                )
+                            }
+                        } else {
+                            // Direção do filme: diretor verificado (Cinemeta/IMDb ou add-on).
+                            // Se só houver "creators"/"creator" no add-on, usa como direção.
+                            val rawDirector = m.director?.takeIf { it.isNotBlank() }
+                                ?: m.creators.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                                    .joinToString(", ").takeIf { it.isNotBlank() }
+                            if (!rawDirector.isNullOrBlank()) {
+                                // Vários diretores vêm separados por vírgula; normaliza espaços
+                                // e repete nomes sem duplicar.
+                                val directors = rawDirector.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(", ")
+                                Text(
+                                    "Direção: " + directors.ifBlank { rawDirector },
+                                    color = RefGray, fontSize = 14.sp, lineHeight = 19.sp,
+                                )
+                            }
+                        }
+                        if (m.genres.isNotEmpty()) Text(
+                            "Gêneros: " + m.genres.joinToString(", ") { genrePt(it) },
+                            color = RefGray, fontSize = 14.sp, lineHeight = 19.sp,
                         )
                     }
-                    // Só mostra criadores reais já verificados (TVmaze "Creator" ou
-                    // campo explícito do add-on). Em séries nunca usa director/writer
-                    // do add-on: esses campos costumam ser de episódios isolados.
-                    if (isSeries) {
-                        val creators = m.creators.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-                        if (creators.isNotEmpty()) {
-                            Text(
-                                "Criação: " + creators.joinToString(", "),
-                                color = Muted, fontSize = 12.5.sp, lineHeight = 18.sp,
-                            )
-                        }
-                    } else {
-                        // Direção do filme: diretor verificado (Cinemeta/IMDb ou add-on).
-                        // Se só houver "creators"/"creator" no add-on, usa como direção.
-                        val rawDirector = m.director?.takeIf { it.isNotBlank() }
-                            ?: m.creators.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-                                .joinToString(", ").takeIf { it.isNotBlank() }
-                        if (!rawDirector.isNullOrBlank()) {
-                            // Vários diretores vêm separados por vírgula; normaliza espaços
-                            // e repete nomes sem duplicar.
-                            val directors = rawDirector.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(", ")
-                            Text(
-                                "Direção: " + directors.ifBlank { rawDirector },
-                                color = Muted, fontSize = 12.5.sp, lineHeight = 18.sp,
-                            )
-                        }
-                    }
-                    if (m.genres.isNotEmpty()) Text("Gêneros: " + m.genres.joinToString(", ") { genrePt(it) }, color = Muted, fontSize = 12.5.sp)
 
-                    Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp).onGloballyPositioned { rowTop[0] = it.positionInRoot().y }, verticalAlignment = Alignment.Top) {
+                    Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 14.dp).onGloballyPositioned { rowTop[0] = it.positionInRoot().y }, verticalAlignment = Alignment.Top) {
                         ActionButton(if (inList) "check" else "plus", "Minha lista", inList, Modifier.weight(1f)) { vm.toggleList(m) }
                         ActionButton("thumb", "Avaliar", rating != 0, Modifier.weight(1f), solid = rating != 0, rotate = if (rating == -1) 180f else 0f) { rateOpen = true }
                         ActionButton("share", "Compartilhe", false, Modifier.weight(1f)) { vm.share(m) }
@@ -498,22 +561,24 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                                 DlState.Pending -> "Preparando\n…"
                                 DlState.Downloading -> "Baixando\n" + if (seasonLook.progress >= 0) "${seasonLook.progress}%" else vm.seasonLabel(m, season)
                                 DlState.Waiting -> "Aguardando\nWi-Fi"
-                                DlState.Done -> "Baixado"
+                                DlState.Done -> "Baixado\n${vm.seasonLabel(m, season)}"
                                 else -> "Baixar\n${vm.seasonLabel(m, season)}"
                             }
-                            val seasonIcon = if (seasonLook.state == DlState.Done) "check" else "download"
+                            val seasonIcon = if (seasonLook.state == DlState.Done) "downloaded" else "download"
                             ActionButton(seasonIcon, seasonText, false, Modifier.weight(1f)) { vm.downloadSeason(m, season) }
                         }
                     }
                 }
             }
             item {
-                // A linha cinza fica exatamente na mesma altura do indicador, para o
-                // traço vermelho "substituir" a linha em cima da aba escolhida.
-                Box(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                    Box(Modifier.fillMaxWidth().height(3.dp).background(Color(0xFF3A3A3A)))
+                // A linha cinza fina fica na mesma altura do traço vermelho da aba escolhida.
+                Box(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    Box(
+                        Modifier.fillMaxWidth().padding(top = 1.dp)
+                            .height(if (BuildConfig.TV) 2.dp else 1.dp).background(Color(0xFF3A3A3A)),
+                    )
                     // As abas rolam para o lado: nenhum nome é cortado nem quebra em duas linhas.
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 4.dp)) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                         if (isSeries) TabLabel("Episódios", tab == 0) { d.tab = 0 }
                         // Coleção só aparece quando existe outra obra do mesmo universo/coleção.
                         if (coll?.isNotEmpty() == true) TabLabel("Coleção", tab == 3) { d.tab = 3 }
@@ -652,10 +717,14 @@ private fun ActionButton(
             },
             label = "actionIcon",
         ) { (ic, so, ro) ->
-            LIcon(ic, Color.White, 26.dp, stroke = if (ic == "thumb") 1.6f else 2f, rotate = ro, solid = so)
+            LIcon(
+                ic, Color.White, 27.dp,
+                stroke = if (ic == "thumb") 1.6f else 2.1f,
+                rotate = ro, solid = so,
+            )
         }
         Text(
-            label, color = Muted, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold,
+            label, color = RefGray, fontSize = 12.5.sp, lineHeight = 15.5.sp, fontWeight = FontWeight.Medium,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
@@ -756,7 +825,8 @@ private fun TabLabel(text: String, on: Boolean, onClick: () -> Unit) {
     Column(
         Modifier.width(IntrinsicSize.Max)
             .onFocusChanged { focused = it.isFocused }
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (BuildConfig.TV) 18.dp else 12.dp),
     ) {
         Box(Modifier.fillMaxWidth().height(3.dp).background(if (on || focused) Gold else Color.Transparent))
         Text(
@@ -764,24 +834,27 @@ private fun TabLabel(text: String, on: Boolean, onClick: () -> Unit) {
             fontSize = if (BuildConfig.TV) 21.sp else 17.sp,
             maxLines = 1, softWrap = false,
             color = if (focused && !on) Gold else Color.White,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+            modifier = Modifier.padding(vertical = 13.dp),
         )
     }
 }
 
 @Composable
 private fun SeasonButton(label: String, enabled: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = if (BuildConfig.TV) 48.dp else 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Row(
-            Modifier.clip(RoundedCornerShape(6.dp)).background(Panel2)
-                .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.clip(RoundedCornerShape(3.dp)).background(Color(0xFF262626))
+                .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(label, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            if (enabled) { Box(Modifier.padding(start = 8.dp)) { LIcon("chev", Color.White, 14.dp) } }
+            Text(label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            if (enabled) { Box(Modifier.padding(start = 8.dp)) { LIcon("chev", Color.White, 16.dp) } }
         }
         Box(Modifier.weight(1f))
-        LIcon("info", Color(0xFF9A9AA0), 22.dp, stroke = 1.6f)
+        LIcon("info", Color(0xFFA0A0A0), 24.dp, stroke = 1.7f)
     }
 }
 
@@ -789,16 +862,17 @@ private fun SeasonButton(label: String, enabled: Boolean, onClick: () -> Unit) {
 @Composable
 private fun TrailerRow(clip: TrailerClip, active: Boolean, fallback: String?, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().bounceClick(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().bounceClick(onClick = onClick)
+            .padding(horizontal = if (BuildConfig.TV) 48.dp else 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(if (BuildConfig.TV) 220.dp else 142.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp))) {
+        Box(Modifier.width(if (BuildConfig.TV) 220.dp else 142.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(4.dp))) {
             Cover(clip.poster, clip.title, Modifier.fillMaxSize(), fallbackUrl = fallback)
             Box(Modifier.align(Alignment.Center)) { PlayCircle(32.dp) }
         }
         Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
-                clip.title, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 19.sp,
+                clip.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 21.sp,
                 maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
             val info = ArrayList<String>()
@@ -828,7 +902,7 @@ private fun EpisodesSkeleton() {
     Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp)) {
         repeat(5) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 9.dp),
+                Modifier.fillMaxWidth().padding(horizontal = if (BuildConfig.TV) 48.dp else 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -904,9 +978,10 @@ private fun EpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
         e.dur > 0 -> e.pos.toFloat() / e.dur
         else -> 0f
     }
+    val side = if (BuildConfig.TV) 48.dp else 12.dp
     Column(Modifier.fillMaxWidth().pressRipple { vm.playVideo(m, v) }) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp),
+            Modifier.fillMaxWidth().padding(start = side, end = 14.dp, top = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.width(if (BuildConfig.TV) 220.dp else 142.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(4.dp))) {
@@ -914,18 +989,25 @@ private fun EpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
                     v.thumbnail ?: m.background, v.title, Modifier.fillMaxSize(),
                     fallbackUrl = Artwork.poster(m.poster), id = v.id, kind = "background",
                 )
-                Box(Modifier.align(Alignment.Center)) { PlayCircle(30.dp) }
-                if (frac > 0f) ProgressLine(frac, Modifier.align(Alignment.BottomCenter))
+                Box(Modifier.align(Alignment.Center)) { PlayCircle(if (BuildConfig.TV) 34.dp else 32.dp) }
+                if (frac > 0f) ProgressLine(
+                    frac, Modifier.align(Alignment.BottomCenter),
+                    height = 2.dp, track = Color(0xFF989898), color = Gold,
+                )
             }
             Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("${if (v.episode > 0) v.episode else n}. ${vm.title(v.title)}", fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "${if (v.episode > 0) v.episode else n}. ${vm.title(v.title)}",
+                    color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp, lineHeight = 21.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
                 // Só a duração real do episódio (nunca a duração média da série).
-                runtimeShort(v.runtime)?.let { Text(it, color = Muted, fontSize = 13.sp) }
+                runtimeShort(v.runtime)?.let { Text(it, color = RefGray, fontSize = 14.5.sp) }
             }
             val dl = vm.dlLookKey(v.id)
             Box(Modifier.bounceClick { vm.download(m, v) }.padding(12.dp)) {
                 when (dl.state) {
-                    DlState.Done -> LIcon("check", Color.White, 24.dp, stroke = 2.2f)
+                    DlState.Done -> LIcon("downloaded", Color.White, 24.dp, stroke = 2.2f)
                     DlState.Waiting -> LIcon("clock", Color(0xFF3B82F6), 24.dp, stroke = 1.8f)
                     DlState.Downloading -> {
                         val frac = if (dl.progress >= 0) dl.progress / 100f else 0.3f
@@ -938,15 +1020,15 @@ private fun EpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
                         )
                     }
                     DlState.Pending -> LIcon("clock", Muted, 24.dp, stroke = 1.8f)
-                    else -> LIcon("download", Color.White, 24.dp, stroke = 1.8f)
+                    else -> LIcon("download", Color.White, 24.dp, stroke = 2f)
                 }
             }
         }
         val shortOv = Synopsis.short(v.overview)
         val overview = vm.pt(shortOv) ?: if (shortOv.isNullOrBlank()) Synopsis.fallbackEpisode(m, v.season, v.episode) else ""
         if (overview.isNotBlank()) Text(
-            overview, color = Color(0xFFB5B5BC), fontSize = 12.5.sp, lineHeight = 18.sp,
-            modifier = Modifier.padding(start = 16.dp, end = 64.dp, top = 6.dp, bottom = 10.dp),
+            overview, color = Color(0xFFC4C4C4), fontSize = 15.sp, lineHeight = 20.sp,
+            modifier = Modifier.padding(start = side, end = if (BuildConfig.TV) 48.dp else 44.dp, top = 8.dp, bottom = 16.dp),
         )
     }
 }
