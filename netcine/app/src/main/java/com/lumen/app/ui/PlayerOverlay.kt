@@ -363,10 +363,10 @@ private fun trackOpts(tracks: Tracks, type: Int, kind: String, originalLang: Str
             val f = g.getTrackFormat(i)
             val ad = type == C.TRACK_TYPE_AUDIO && isAdFormat(f, g.mediaTrackGroup.id)
             val base = langDisplay(f.language) ?: cleanTrackLabel(f.label) ?: "$kind $n"
-            val isOrig = orig != null && primaryLangCode(f.language) == orig
+            val isOrig = type == C.TRACK_TYPE_AUDIO && !ad && orig != null && primaryLangCode(f.language) == orig
             var label = base
-            if (isOrig) label += " (original)"
-            if (ad) label += " (Áudio Descrição)"
+            if (ad) label += " - Audiodescrição"
+            else if (isOrig) label += " [original]"
             // Várias faixas do mesmo idioma: numera para diferenciar sem nomes técnicos.
             val key = label.lowercase(Locale.ROOT)
             val count = (seen[key] ?: 0) + 1
@@ -1885,6 +1885,7 @@ fun PlayerOverlay(
                     exo = exo,
                     adOn = adWanted.value,
                     originalLang = req.originalLanguage,
+                    preferredLang = audioLang,
                     onAdSelected = { onAd ->
                         adWanted.value = onAd
                         onAdChoice(onAd)
@@ -2916,6 +2917,7 @@ private fun BoxScope.LangPanel(
     exo: ExoPlayer,
     adOn: Boolean,
     originalLang: String?,
+    preferredLang: String,
     onAdSelected: (Boolean) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -2924,7 +2926,6 @@ private fun BoxScope.LangPanel(
     val hasAd = audio.any { it.ad }
     // A escolha é guardada por identidade da faixa, não por índice: se a lista de
     // faixas chegar em etapas (HLS/DASH), a seleção do espectador não é perdida.
-    var wantAd by remember { mutableStateOf(adOn) }
     var chosenAudioKey by remember { mutableStateOf<String?>(null) }
     var textPicked by remember { mutableStateOf(false) }
     var chosenTextKey by remember { mutableStateOf<String?>(null) }
@@ -2932,17 +2933,17 @@ private fun BoxScope.LangPanel(
     fun defaultAudioIndex(): Int {
         if (audio.isEmpty()) return -1
         val sel = audio.indexOfFirst { it.selected }
-        return if (wantAd) {
-            when {
-                sel >= 0 && audio[sel].ad -> sel
-                else -> audio.indexOfFirst { it.ad }.let { if (it >= 0) it else if (sel >= 0) sel else 0 }
-            }
-        } else {
-            when {
-                sel >= 0 && !audio[sel].ad -> sel
-                else -> audio.indexOfFirst { !it.ad }.let { if (it >= 0) it else if (sel >= 0) sel else 0 }
-            }
+        if (adOn) {
+            // AD preferida: mesmo idioma escolhido; depois o idioma original da obra.
+            // Sem faixa AD nesses idiomas, fica no áudio normal.
+            val origCode = primaryLangCode(originalLang)
+            val pref = audio.firstOrNull { it.ad && langIs(it.langCode(), preferredLang) }
+                ?: audio.firstOrNull { it.ad && origCode != null && primaryLangCode(it.langCode()) == origCode }
+                ?: audio.firstOrNull { it.ad }
+            if (pref != null) return audio.indexOf(pref)
         }
+        if (sel >= 0 && !audio[sel].ad) return sel
+        return audio.indexOfFirst { !it.ad }.let { if (it >= 0) it else if (sel >= 0) sel else 0 }
     }
     val audioIdx = chosenAudioKey
         ?.let { k -> audio.indexOfFirst { it.stableKey() == k } }
@@ -2950,16 +2951,6 @@ private fun BoxScope.LangPanel(
         ?: defaultAudioIndex()
     val textIdx = if (!textPicked) text.indexOfFirst { it.selected } else {
         chosenTextKey?.let { k -> text.indexOfFirst { it.stableKey() == k } } ?: -1
-    }
-    fun sameLangAd(picked: TrackOpt?): TrackOpt? {
-        val lang = picked?.langCode().orEmpty()
-        return audio.firstOrNull { it.ad && lang.isNotBlank() && it.langCode().equals(lang, true) }
-            ?: audio.firstOrNull { it.ad }
-    }
-    fun sameLangNormal(picked: TrackOpt?): TrackOpt? {
-        val lang = picked?.langCode().orEmpty()
-        return audio.firstOrNull { !it.ad && lang.isNotBlank() && it.langCode().equals(lang, true) }
-            ?: audio.firstOrNull { !it.ad }
     }
     val firstFocus = remember { FocusRequester() }
     if (BuildConfig.TV) {
@@ -2972,20 +2963,14 @@ private fun BoxScope.LangPanel(
     fun apply() {
         var b = exo.trackSelectionParameters.buildUpon()
         val picked = audio.getOrNull(audioIdx)
-        val chosen = when {
-            picked == null -> null
-            !hasAd -> picked
-            !wantAd && picked.ad -> sameLangNormal(picked) ?: picked
-            wantAd && !picked.ad -> sameLangAd(picked) ?: picked
-            else -> picked
+        if (picked != null) {
+            b = b.setOverrideForType(TrackSelectionOverride(picked.group.mediaTrackGroup, picked.index))
         }
-        if (chosen != null) {
-            b = b.setOverrideForType(TrackSelectionOverride(chosen.group.mediaTrackGroup, chosen.index))
-        }
-        // Só sinaliza preferência de AD quando existe faixa AD real nesta fonte;
-        // assim o app nunca promete uma troca de fonte que não existe.
+        // A preferência de AD acompanha a faixa de audiodescrição realmente escolhida.
+        // Só é sinalizada quando a fonte tem uma faixa AD real: sem ela, o app nunca
+        // promete uma troca de fonte que não existe e mantém a preferência anterior.
         if (hasAd) {
-            val chosenAd = wantAd && chosen?.ad == true
+            val chosenAd = picked?.ad == true
             if (chosenAd != adOn) onAdSelected(chosenAd)
         }
         val s = text.getOrNull(textIdx)
@@ -3007,41 +2992,14 @@ private fun BoxScope.LangPanel(
         Row(Modifier.fillMaxSize().padding(start = 40.dp, end = 40.dp, top = 28.dp, bottom = 88.dp), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 Text("Áudio", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(bottom = 12.dp))
-                // Audiodescrição só aparece quando a fonte tem uma faixa AD real.
-                if (hasAd) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .then(if (BuildConfig.TV) Modifier.focusRequester(firstFocus) else Modifier)
-                            .clickable {
-                                if (!wantAd) {
-                                    wantAd = true
-                                    val ad = sameLangAd(audio.getOrNull(audioIdx))
-                                    if (ad != null) chosenAudioKey = ad.stableKey()
-                                } else {
-                                    wantAd = false
-                                    val cur = audio.getOrNull(audioIdx)
-                                    if (cur?.ad == true) {
-                                        sameLangNormal(cur)?.let { chosenAudioKey = it.stableKey() }
-                                    }
-                                }
-                            }.padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.width(40.dp)) { if (wantAd) LIcon("check", Color.White, 26.dp, stroke = 2.4f) }
-                        Text(
-                            "Audiodescrição",
-                            fontSize = 19.sp, fontWeight = FontWeight.Bold,
-                            color = if (wantAd) Color.White else Color(0xFFB0B0B6),
-                        )
-                    }
-                }
                 if (audio.isEmpty()) Text("Faixa única", color = Muted, fontSize = 18.sp)
+                // Cada faixa real vira uma linha; a de audiodescrição aparece como
+                // "<Idioma> - Audiodescrição" e a original como "<Idioma> [original]".
                 audio.forEachIndexed { i, o ->
                     LangRow(
                         o.label, i == audioIdx,
-                        modifier = if (BuildConfig.TV && !hasAd && i == 0) Modifier.focusRequester(firstFocus) else Modifier,
+                        modifier = if (BuildConfig.TV && i == audioIdx) Modifier.focusRequester(firstFocus) else Modifier,
                     ) {
-                        wantAd = o.ad
                         chosenAudioKey = o.stableKey()
                     }
                 }
@@ -3050,7 +3008,7 @@ private fun BoxScope.LangPanel(
                 Text("Legendas", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(bottom = 12.dp))
                 LangRow(
                     "Desligadas", textIdx == -1,
-                    modifier = if (BuildConfig.TV && !hasAd && audio.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier,
+                    modifier = if (BuildConfig.TV && audio.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier,
                 ) { textPicked = true; chosenTextKey = null }
                 text.forEachIndexed { i, o ->
                     LangRow(o.label, i == textIdx) { textPicked = true; chosenTextKey = o.stableKey() }

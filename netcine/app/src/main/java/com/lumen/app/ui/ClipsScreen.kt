@@ -1,5 +1,6 @@
 package com.lumen.app.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -7,6 +8,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -286,6 +292,12 @@ fun ClipsScreen(vm: AppViewModel) {
                 Column(
                     Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start = 17.dp, end = 111.dp, bottom = 82.dp),
                 ) {
+                    var descExpanded by remember(m.id) { mutableStateOf(false) }
+                    var descOverflow by remember(m.id) { mutableStateOf(false) }
+                    val synopsis = vm.synopsis(m)
+                    fun toggleDesc() {
+                        if (synopsis.isNotBlank() && (descExpanded || descOverflow)) descExpanded = !descExpanded
+                    }
                     Text(
                         vm.title(m),
                         color = Color.White,
@@ -305,10 +317,19 @@ fun ClipsScreen(vm: AppViewModel) {
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = Modifier.padding(top = 6.dp).quietClick(
+                            enabled = synopsis.isNotBlank() && (descExpanded || descOverflow),
+                        ) { toggleDesc() },
                     )
-                    vm.synopsis(m).takeIf { it.isNotBlank() }?.let {
-                        ClipsSynopsis(it, m.id, Modifier.padding(top = 7.dp))
+                    if (synopsis.isNotBlank()) {
+                        ClipsSynopsis(
+                            text = synopsis,
+                            expanded = descExpanded,
+                            overflow = descOverflow,
+                            onToggle = { toggleDesc() },
+                            onOverflow = { descOverflow = it },
+                            modifier = Modifier.padding(top = 7.dp),
+                        )
                     }
                     if (current && clip == null && !vm.trailerPending(m)) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 6.dp)) {
@@ -558,19 +579,31 @@ private fun ClipsProgressRow(ctl: TrailerController, resetKey: Any?, clip: Trail
 
 /**
  * Sinopse curta dos Clipes: recolhida em uma linha com "… mais" no fim; tocar
- * no texto ou em "mais" expande tudo, e tocar de novo recolhe.
+ * no texto, em "mais" ou na linha de gêneros expande tudo com uma transição
+ * suave, e tocar de novo recolhe.
  */
 @Composable
-private fun ClipsSynopsis(text: String, resetKey: Any?, modifier: Modifier = Modifier) {
-    var expanded by remember(resetKey, text) { mutableStateOf(false) }
-    var overflow by remember(resetKey, text) { mutableStateOf(false) }
-    Box(
-        modifier.fillMaxWidth()
-            .clipToBounds()
-            .quietClick(enabled = expanded || overflow) { expanded = !expanded },
-    ) {
-        if (expanded) {
-            Column(Modifier.fillMaxWidth()) {
+private fun ClipsSynopsis(
+    text: String,
+    expanded: Boolean,
+    overflow: Boolean,
+    onToggle: () -> Unit,
+    onOverflow: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedContent(
+        targetState = expanded,
+        transitionSpec = {
+            (fadeIn(tween(220)) + slideInVertically(tween(280)) { it / 5 }) togetherWith
+                (fadeOut(tween(140)) + slideOutVertically(tween(200)) { -it / 7 })
+        },
+        label = "clipsSynopsis",
+        modifier = modifier.fillMaxWidth().clipToBounds(),
+    ) { open ->
+        if (open) {
+            Column(
+                Modifier.fillMaxWidth().quietClick { onToggle() },
+            ) {
                 Text(
                     text,
                     color = Color.White,
@@ -586,7 +619,10 @@ private fun ClipsSynopsis(text: String, resetKey: Any?, modifier: Modifier = Mod
                 )
             }
         } else {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            Row(
+                Modifier.fillMaxWidth().quietClick(enabled = overflow) { onToggle() },
+                verticalAlignment = Alignment.Bottom,
+            ) {
                 Text(
                     text,
                     color = Color.White,
@@ -594,7 +630,7 @@ private fun ClipsSynopsis(text: String, resetKey: Any?, modifier: Modifier = Mod
                     lineHeight = 21.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    onTextLayout = { overflow = it.hasVisualOverflow },
+                    onTextLayout = { onOverflow(it.hasVisualOverflow) },
                     modifier = Modifier.weight(1f),
                 )
                 if (overflow) {
