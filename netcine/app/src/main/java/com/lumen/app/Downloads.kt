@@ -521,6 +521,9 @@ class Downloads(private val context: Context) {
     fun completed(): List<DlItem> =
         state.values.filter { it.status == "done" }.sortedByDescending { it.updatedAt }
 
+    /** Existe algum download pronto? Evita filtrar e ordenar tudo só para o pontinho do sino. */
+    fun hasCompleted(): Boolean = state.values.any { it.status == "done" }
+
     private fun statusOrder(s: String): Int = when (s) {
         "downloading" -> 0
         "waiting" -> 1

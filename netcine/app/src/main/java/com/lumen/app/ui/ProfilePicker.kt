@@ -57,6 +57,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -349,17 +350,28 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     var banners by remember {
         mutableStateOf(if (BuildConfig.TV) emptyList() else BannerStore.load(ctx).shuffled(seed))
     }
-    val live = remember(vm.homeRows) { pickBanners(vm.homeRows, System.currentTimeMillis() / 86_400_000L) }
-    LaunchedEffect(banners.isEmpty()) {
-        if (banners.isEmpty()) StartupGate.bannerReady = true
+    // A escolha das capas varre todos os catálogos e normaliza URLs: fica fora da
+    // thread principal para não disputar CPU com a abertura e a primeira capa.
+    val live by produceState<List<Meta>?>(initialValue = null, key1 = vm.homeRows) {
+        value = if (BuildConfig.TV) emptyList() else withContext(Dispatchers.Default) {
+            pickBanners(vm.homeRows, System.currentTimeMillis() / 86_400_000L)
+        }
+    }
+    // Sem nenhuma capa possível (TV ou catálogos sem arte larga), libera a abertura
+    // assim que a escolha termina; com capas, espera a primeira imagem carregar.
+    LaunchedEffect(banners.isEmpty(), live) {
+        val l = live
+        if (banners.isEmpty() && l != null && l.isEmpty()) StartupGate.bannerReady = true
     }
     LaunchedEffect(live) {
-        if (!BuildConfig.TV && live.isNotEmpty()) {
-            BannerStore.save(ctx, live)
+        val l = live
+        if (!BuildConfig.TV && l != null && l.isNotEmpty()) {
             if (banners.isEmpty() && chosen == null) {
-                banners = live.shuffled(seed)
+                banners = l.shuffled(seed)
                 idx = 0
             }
+            // Gravar o JSON das capas é pequeno, mas não precisa rodar na thread da interface.
+            withContext(Dispatchers.IO) { BannerStore.save(ctx, l) }
         }
     }
 
@@ -384,7 +396,9 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         delay(2800)
         while (true) {
             delay(4700)
-            idx = (idx + 1) % banners.size
+            val n = banners.size
+            if (n < 2) break
+            idx = (idx + 1) % n
         }
     }
 
@@ -429,9 +443,9 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                             0f to Color.Black.copy(alpha = 0.5f),
                             panelFrac * 0.32f to Color.Transparent,
                             panelFrac * 0.58f to Color.Transparent,
-                            panelFrac * 0.84f to Color(0xFF0A0702).copy(alpha = 0.72f),
-                            panelFrac to Color(0xFF0A0702).copy(alpha = 0.96f),
-                            1f to Color(0xFF0A0702),
+                            panelFrac * 0.84f to Color.Black.copy(alpha = 0.72f),
+                            panelFrac to Color.Black.copy(alpha = 0.96f),
+                            1f to Color.Black,
                         ),
                     ),
                 )
@@ -454,8 +468,8 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         }
         val totalTiles = if (BuildConfig.TV) tvRow.size else topRow.size + bottomRow.size
         if (!BuildConfig.TV) {
-            // Painel curvo do fundo dos perfis: domo raso (sobe ~14dp no centro) e gradiente
-            // quente quase preto (#26201c -> #382c24), sempre visível, igual à referência.
+            // Painel curvo do fundo dos perfis: domo raso (sobe ~14dp no centro) em preto puro,
+            // sempre visível, igual à referência.
             Canvas(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .height(panelH)
@@ -470,17 +484,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                     lineTo(0f, size.height)
                     close()
                 }
-                drawPath(
-                    path,
-                    Brush.verticalGradient(
-                        0f to Color(0xFF26201C),
-                        0.28f to Color(0xFF2B241E),
-                        0.60f to Color(0xFF302720),
-                        1f to Color(0xFF382C24),
-                        startY = 0f,
-                        endY = size.height,
-                    ),
-                )
+                drawPath(path, Color.Black)
             }
         }
         Column(

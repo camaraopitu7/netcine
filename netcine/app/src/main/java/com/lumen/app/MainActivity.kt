@@ -518,7 +518,7 @@ private fun NetcineNavBar(vm: AppViewModel, modifier: Modifier) {
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .fillMaxWidth()
             .clip(RoundedCornerShape(32.dp))
-            .background(Color(0xFF1B1B1B))
+            .background(Color.Black)
             .padding(horizontal = 4.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,

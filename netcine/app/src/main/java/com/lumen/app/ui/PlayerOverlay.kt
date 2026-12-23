@@ -227,7 +227,7 @@ private fun ScrubPreview(req: PlayRequest, posMs: Long, modifier: Modifier) {
     val prev = remember(req.url) { runCatching { buildPreview(context, req) }.getOrNull() }
     DisposableEffect(prev) { onDispose { runCatching { prev?.release() } } }
     LaunchedEffect(prev, posMs / 700L) { runCatching { prev?.seekTo(posMs) } }
-    Box(modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xFF111114))) {
+    Box(modifier.clip(RoundedCornerShape(4.dp)).background(Color.Black)) {
         if (prev != null) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
@@ -2386,7 +2386,7 @@ private fun BoxScope.EpisodesPanel(
     val side = if (BuildConfig.TV) 54.dp else 22.dp
     Box(
         Modifier.fillMaxSize()
-            .background(Color(0xFF050505))
+            .background(Color.Black)
             .pointerInput(Unit) { detectTapGestures(onTap = {}) }
             .windowInsetsPadding(WindowInsets.displayCutout),
     ) {

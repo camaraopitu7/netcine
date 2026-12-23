@@ -69,6 +69,7 @@ data class NotifItem(
 
 private const val LOCAL_PROFILE = "perfil"
 private const val GB = 1024f * 1024f * 1024f
+private val SEARCH_SPACES = Regex("\\s+")
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = Repository(app)
@@ -87,9 +88,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!v) viewModelScope.launch(safeHandler) { resumeWaiting() }
     }
     fun changeNotifications(v: Boolean) { notificationsOn = v; appSettings.notifications = v }
-
-    private fun plain(t: String): String =
-        java.text.Normalizer.normalize(t.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
 
     /** Outros títulos da mesma coleção/franquia (universo real pelo Wikidata, sem nomes parecidos). */
     private val collectionCache = ConcurrentHashMap<String, List<Meta>>()
@@ -2311,7 +2309,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Guarda no perfil as buscas que deram certo: elas viram sinal de gosto nas recomendações. */
     private fun recordSearch(q: String) {
-        val term = q.trim().replace(Regex("\\s+"), " ").take(60)
+        val term = q.trim().replace(SEARCH_SPACES, " ").take(60)
         if (term.length < 2) return
         val u = user ?: return
         val seeds = results.filter { !ContentFilter.isGame(it.id, it.name) }.take(6)
@@ -3577,9 +3575,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openNotifications() { notifOpen = true }
 
-    /** Existe alguma novidade para mostrar no sino? */
-    fun hasNotifications(): Boolean =
-        downloads.completed().isNotEmpty() || continueList().isNotEmpty()
+    /** Existe alguma novidade para mostrar no sino? Sem ordenar listas inteiras a cada recomposição. */
+    fun hasNotifications(): Boolean {
+        if (downloads.hasCompleted()) return true
+        val u = user ?: return false
+        return u.history.values.any { !it.done && it.dur > 0 && it.pos > 15_000 && !Artwork.isLive(it.id, it.type) }
+    }
 
     /** Avisos reais, montados do que aconteceu no aplicativo (downloads prontos, o que assistir...). */
     fun notificationList(): List<NotifItem> {
@@ -3605,8 +3606,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     whenMs = e.t, thumb = e.background ?: e.poster, id = e.id, meta = e.toMeta(), stacked = true,
                 )
             }
-        if (smartForYou && smartUpdatedAt > 0L && smartItems().isNotEmpty()) {
-            val s = smartItems().first()
+        val smart = if (smartForYou && smartUpdatedAt > 0L) smartItems() else emptyList()
+        if (smart.isNotEmpty()) {
+            val s = smart.first()
             out += NotifItem(
                 title = "Downloads para você", text = "Baixamos títulos para você assistir sem internet.",
                 whenMs = smartUpdatedAt, thumb = s.background ?: s.poster, id = s.id, meta = s.toMeta(), stacked = true,

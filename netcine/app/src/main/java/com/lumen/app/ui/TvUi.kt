@@ -886,7 +886,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
         trailerTouch++
     }
 
-    Box(Modifier.fillMaxSize().background(Color(0xFF141414))) {
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
         LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 48.dp)) {
             item {
                 Box(Modifier.fillMaxWidth().height(400.dp).background(Color.Black).clipToBounds()) {
@@ -941,7 +941,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                             )
                         }
                     }
-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color(0xFF141414))))
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black))))
                     Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.6f), 0.6f to Color.Transparent)))
                     Column(
                         Modifier.align(Alignment.BottomStart).padding(start = TV_SIDE.dp, bottom = 22.dp).fillMaxWidth(0.6f),

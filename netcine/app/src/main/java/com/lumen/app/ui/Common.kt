@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -127,8 +128,8 @@ fun Cover(
     // O degradê de fundo é montado uma vez por título (antes era refeito a cada recomposição).
     val bg = remember(name, fit, plainDark) {
         when {
-            plainDark -> Brush.linearGradient(listOf(Color(0xFF17171D), Color(0xFF050506)))
-            fit -> Brush.linearGradient(listOf(Color(0xFF23232B), Color(0xFF0E0E12)))
+            plainDark -> SolidColor(Color.Black)
+            fit -> SolidColor(Color.Black)
             else -> Brush.linearGradient(listOf(hueColor(name, 0.35f), hueColor(name + "x", 0.10f)))
         }
     }
@@ -210,7 +211,7 @@ private fun ChannelPlaceholder(name: String) {
     val subtitle = if (isSbt) name.substring(3).trim().ifBlank { "Brasil" } else name
     Box(
         Modifier.fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color(0xFF17171D), Color(0xFF050506)))),
+            .background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(3.dp).background(Gold))
