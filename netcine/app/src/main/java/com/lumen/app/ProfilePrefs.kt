@@ -13,6 +13,16 @@ import androidx.compose.runtime.setValue
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Um ícone usado recentemente por um perfil, para a seção "Histórico" do seletor. */
+data class AvatarHistoryItem(
+    val spec: String,
+    val label: String,
+    val title: String? = null,
+    val colorArgb: Int = 0,
+)
 
 /**
  * Ajustes de cada perfil, guardados neste aparelho (avatar, foto da galeria, PIN e opções de
@@ -44,9 +54,46 @@ object ProfilePrefs {
         e.apply()
     }
 
-    // ---------------------------------------------------------------- avatar
+    // ---------------------------------------------------------------- histórico de ícones
 
-    /** "p0".."p15" (ícones prontos), "photo" (foto da galeria) ou null (padrão do nome). */
+    /** Ícones usados recentemente neste perfil (mais novo primeiro). */
+    fun avatarHistory(name: String?): List<AvatarHistoryItem> {
+        if (name == null) return emptyList()
+        val raw = str(name, "history") ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val out = ArrayList<AvatarHistoryItem>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val spec = o.optString("spec").takeIf { it.isNotBlank() } ?: continue
+                val label = o.optString("label").takeIf { it.isNotBlank() } ?: "Ícone"
+                val title = o.optString("title").takeIf { it.isNotBlank() }
+                out += AvatarHistoryItem(spec, label, title, o.optInt("color", 0))
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun setAvatarHistory(name: String, items: List<AvatarHistoryItem>) {
+        val clean = items.filter { it.spec.isNotBlank() }.distinctBy { it.spec }.take(12)
+        val arr = JSONArray()
+        clean.forEach { item ->
+            val o = JSONObject().put("spec", item.spec).put("label", item.label).put("color", item.colorArgb)
+            if (!item.title.isNullOrBlank()) o.put("title", item.title)
+            arr.put(o)
+        }
+        put(name, "history", if (clean.isEmpty()) null else arr.toString())
+    }
+
+    fun recordAvatarHistory(name: String, item: AvatarHistoryItem) {
+        if (item.spec.isBlank()) return
+        val next = (listOf(item) + avatarHistory(name).filter { it.spec != item.spec }).take(12)
+        setAvatarHistory(name, next)
+    }
+
+    /** Cor "pN".."p15" (ícones prontos), "photo" (foto da galeria), "icon|<url>" ou null. */
     fun avatar(name: String): String? = str(name, "avatar")
 
     fun setAvatar(name: String, spec: String?) {

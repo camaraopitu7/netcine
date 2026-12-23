@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -126,6 +127,81 @@ fun ProfileAvatar(
     ProfileAvatar(vm.user?.name ?: "?", size, modifier, selected, corner)
 }
 
+/**
+ * Desenha qualquer avatar pelo spec salvo: carinha clássica ("pN"), foto da galeria ("photo",
+ * com [photoModel]), personagem remoto ("icon|<url>") ou a carinha padrão do nome.
+ * Usado no avatar do perfil e nas fileiras do seletor de ícones.
+ */
+@Composable
+fun AvatarSpecArt(
+    spec: String?,
+    size: Dp,
+    corner: Float = 0.24f,
+    modifier: Modifier = Modifier,
+    photoModel: Any? = null,
+    photoCacheKey: String? = null,
+    seed: String = "",
+) {
+    val shape = RoundedCornerShape(size * corner)
+    if (spec != null && spec.startsWith("icon|")) {
+        val url = spec.removePrefix("icon|").trim()
+        if (url.isNotEmpty()) {
+            var failed by remember(url, seed) { mutableStateOf(false) }
+            val (light, dark) = profileColors("$seed|$url")
+            Box(
+                modifier
+                    .size(size)
+                    .clip(shape)
+                    .background(Brush.verticalGradient(listOf(light, dark))),
+            ) {
+                if (!failed) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(LocalContext.current)
+                            .data(url)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = seed.takeIf { it.isNotBlank() },
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
+                        onError = { failed = true },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Canvas(Modifier.fillMaxSize()) { drawFace(1) }
+                }
+            }
+            return
+        }
+    }
+    if (spec == "photo" && photoModel != null) {
+        var failed by remember(photoCacheKey, photoModel.toString()) { mutableStateOf(false) }
+        if (!failed) {
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(photoModel)
+                    .memoryCacheKey(photoCacheKey ?: photoModel.toString())
+                    .build(),
+                contentDescription = seed.takeIf { it.isNotBlank() },
+                contentScale = ContentScale.Crop,
+                onError = { failed = true },
+                modifier = modifier.size(size).clip(shape),
+            )
+            return
+        }
+    }
+    val preset = if (spec != null && spec.startsWith("p")) {
+        spec.drop(1).toIntOrNull()?.let { AVATAR_PRESETS.getOrNull(it) }
+    } else null
+    val (light, dark) = if (preset != null) preset.top to preset.bottom
+    else profileColors(seed.ifBlank { spec ?: "?" })
+    Box(
+        modifier
+            .size(size)
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(light, dark))),
+    ) { Canvas(Modifier.fillMaxSize()) { drawFace(preset?.face ?: 0) } }
+}
+
 /** Avatar quadrado arredondado: ícone escolhido, foto da galeria ou a carinha padrão. */
 @Composable
 fun ProfileAvatar(
@@ -138,28 +214,18 @@ fun ProfileAvatar(
     val ver = ProfilePrefs.version // lê para redesenhar quando o avatar muda
     val spec = remember(name, ver) { ProfilePrefs.avatar(name) }
     val photo = remember(name, ver, spec) { if (spec == "photo") ProfilePrefs.photoFile(name) else null }
-    var photoFailed by remember(name, ver, spec, photo?.path) { mutableStateOf(false) }
     val shape = RoundedCornerShape(size * corner)
-    if (photo != null && !photoFailed) {
-        AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
-                .data(photo)
-                .memoryCacheKey(photo.path + "@" + photo.lastModified())
-                .build(),
-            contentDescription = name,
-            contentScale = ContentScale.Crop,
-            onError = { photoFailed = true },
-            modifier = modifier.size(size).clip(shape),
+    Box(modifier.size(size).clip(shape)) {
+        AvatarSpecArt(
+            spec = spec,
+            size = size,
+            corner = corner,
+            photoModel = photo,
+            photoCacheKey = photo?.let { it.path + "@" + it.lastModified() },
+            seed = name,
         )
-        return
+        if (selected) {
+            Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.14f)))
+        }
     }
-    val preset = spec?.removePrefix("p")?.toIntOrNull()?.let { AVATAR_PRESETS.getOrNull(it) }
-    val (light, dark) = if (preset != null) preset.top to preset.bottom else profileColors(name)
-    Box(
-        modifier
-            .size(size)
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(light, dark)))
-            .then(if (selected) Modifier.background(Color.White.copy(alpha = 0.14f)) else Modifier),
-    ) { Canvas(Modifier.fillMaxSize()) { drawFace(preset?.face ?: 0) } }
 }

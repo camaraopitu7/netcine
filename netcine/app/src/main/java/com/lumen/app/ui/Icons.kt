@@ -60,6 +60,8 @@ private val GLYPHS: Map<String, List<Glyph>> = mapOf(
         Glyph("M7 12h4"), Glyph("M13 12h4"), Glyph("M7 15.5h6"),
     ),
     "edit" to listOf(Glyph("M4 20h4L20 8l-4-4L4 16z"), Glyph("M14.5 5.5l4 4")),
+    // Lápis de contorno da folha Perfil, igual à referência (sem sublinhado).
+    "pencil" to listOf(Glyph("M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"), Glyph("M15 5l4 4")),
     "help" to listOf(Glyph(circle(12f, 12f, 9f)), Glyph("M9.4 9.2a2.7 2.7 0 1 1 4.3 2.2c-.9.7-1.7 1.3-1.7 2.7"), Glyph("M12 17.4h.01")),
     "logout" to listOf(Glyph("M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"), Glyph("M15 3h6v6"), Glyph("M21 3l-10 10")),
     "trash" to listOf(Glyph("M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14")),

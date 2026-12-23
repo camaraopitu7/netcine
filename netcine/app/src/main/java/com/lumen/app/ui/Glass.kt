@@ -12,63 +12,62 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.hazeBlur
-import dev.chrisbanes.haze.blur.materials.HazeMaterials
-import dev.chrisbanes.haze.glass.hazeGlass
 
 /**
- * Vidro líquido de verdade, com o fundo desfocado de trás.
+ * Vidro líquido sutil com desfoque real do fundo (Haze Blur).
  *
- * - Android 13+ (API 33): efeito Glass do Haze (refração e desfoque).
- * - Android 12 (API 31/32): desfoque real do fundo.
- * - Abaixo disso o Haze desenha um vidro fosco simples, sem desfoque.
+ * O Haze Blur usa o RenderEffect do Android 12+ (API 31): o que está atrás da barra
+ * aparece desfocado e um pouco translúcido, sem ficar copiando o texto nítido.
+ * Em aparelhos mais antigos o desfoque não existe, então fica só o tom translúcido.
  *
  * O fundo vem de `Modifier.hazeSource(state)` aplicado ao conteúdo que fica atrás.
  * Todo o uso do Haze fica neste arquivo, então qualquer ajuste de versão é feito só aqui.
  */
-@Composable
-fun Modifier.liquidGlass(state: HazeState, shape: Shape): Modifier {
-    val rim = Brush.verticalGradient(
-        listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.08f)),
-    )
-    return if (Build.VERSION.SDK_INT >= 33) {
-        this
-            .clip(shape)
-            .hazeGlass(input = HazeInput.Sources(state))
-            .border(1.dp, rim, shape)
-    } else {
-        this
-            .clip(shape)
-            .hazeBlur(input = HazeInput.Sources(state), style = HazeMaterials.thin())
-            .border(1.dp, rim, shape)
-    }
+private val BlurStyle = HazeBlurStyle {
+    blurEnabled(true)
+    blurRadius(18.dp)
+    noiseFactor(0.035f)
+    backgroundColor(Color.Transparent)
+    colorEffects(emptyList())
 }
 
+@Composable
+private fun Modifier.glassBlur(state: HazeState, shape: Shape): Modifier =
+    if (Build.VERSION.SDK_INT >= 31) {
+        this.clip(shape).hazeBlur(input = HazeInput.Sources(state), style = BlurStyle)
+    } else {
+        this.clip(shape)
+    }
+
 /**
- * Mesmo vidro líquido, agora com uma tonalização translúcida por cima do desfoque.
- * O desfoque continua sendo o do Haze; a cor entra como uma camada semitransparente
- * para a barra ficar legível sobre qualquer capa sem perder o brilho de vidro.
+ * Vidro líquido com tonalização translúcida por cima do desfoque.
+ * A cor entra como uma camada semitransparente para a barra ficar legível sobre qualquer
+ * capa sem perder o brilho de vidro nem esconder o fundo desfocado.
  */
 @Composable
 fun Modifier.liquidGlass(state: HazeState, shape: Shape, tint: Brush): Modifier {
     val rim = Brush.verticalGradient(
         listOf(
-            Color.White.copy(alpha = 0.20f),
-            Color.White.copy(alpha = 0.07f),
-            Color.White.copy(alpha = 0.10f),
+            Color.White.copy(alpha = 0.22f),
+            Color.White.copy(alpha = 0.08f),
+            Color.White.copy(alpha = 0.12f),
         ),
     )
-    return if (Build.VERSION.SDK_INT >= 33) {
-        this
-            .clip(shape)
-            .hazeGlass(input = HazeInput.Sources(state))
-            .background(tint, shape)
-            .border(1.dp, rim, shape)
-    } else {
-        this
-            .clip(shape)
-            .hazeBlur(input = HazeInput.Sources(state), style = HazeMaterials.thin())
-            .background(tint, shape)
-            .border(1.dp, rim, shape)
-    }
+    return this
+        .glassBlur(state, shape)
+        .background(tint, shape)
+        .border(1.dp, rim, shape)
+}
+
+/** Mesmo vidro, sem tonalização própria (usado quando o chamador desenha o tom por cima). */
+@Composable
+fun Modifier.liquidGlass(state: HazeState, shape: Shape): Modifier {
+    val rim = Brush.verticalGradient(
+        listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.08f)),
+    )
+    return this
+        .glassBlur(state, shape)
+        .border(1.dp, rim, shape)
 }

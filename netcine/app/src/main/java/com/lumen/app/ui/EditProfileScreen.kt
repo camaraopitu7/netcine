@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumen.app.AppViewModel
+import com.lumen.app.AvatarHistoryItem
 import com.lumen.app.ProfilePrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -145,6 +146,7 @@ private fun EditProfileScreenContent(
     // Modo criar: avatar escolhido localmente até salvar.
     var pendingAvatar by remember { mutableStateOf("p" + kotlin.random.Random.nextInt(AVATAR_PRESETS.size)) }
     var pendingPhotoUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pendingHistory by remember { mutableStateOf<AvatarHistoryItem?>(null) }
 
     var dlg by remember { mutableStateOf<String?>(null) } // "gameid", "parental", "display", "lang", "subs", "delete"
     var pinInput by remember { mutableStateOf("") }
@@ -171,12 +173,18 @@ private fun EditProfileScreenContent(
             if (uri != null) {
                 scope.launch {
                     val saved = withContext(Dispatchers.IO) { ProfilePrefs.savePhoto(ctx, n, uri) }
-                    if (!saved) ProfilePrefs.setAvatar(n, pendingAvatar)
+                    if (saved) {
+                        ProfilePrefs.recordAvatarHistory(n, AvatarHistoryItem("photo", "Galeria"))
+                    } else {
+                        ProfilePrefs.setAvatar(n, pendingAvatar)
+                        ProfilePrefs.recordAvatarHistory(n, pendingHistory ?: AvatarHistoryItem(pendingAvatar, "Clássico"))
+                    }
                     onCreated(n)
                     onBack()
                 }
             } else {
                 ProfilePrefs.setAvatar(n, pendingAvatar)
+                ProfilePrefs.recordAvatarHistory(n, pendingHistory ?: AvatarHistoryItem(pendingAvatar, "Clássico"))
                 onCreated(n)
                 onBack()
             }
@@ -235,10 +243,14 @@ private fun EditProfileScreenContent(
         if (uri != null) {
             if (create) {
                 pendingPhotoUri = uri
+                pendingHistory = AvatarHistoryItem("photo", "Galeria")
                 page = "main"
             } else scope.launch {
                 val ok = withContext(Dispatchers.IO) { ProfilePrefs.savePhoto(ctx, name, uri) }
-                if (ok) page = "main" else vm.toast("Não consegui usar essa foto.")
+                if (ok) {
+                    ProfilePrefs.recordAvatarHistory(name, AvatarHistoryItem("photo", "Galeria"))
+                    page = "main"
+                } else vm.toast("Não consegui usar essa foto.")
             }
         }
     }
@@ -266,51 +278,33 @@ private fun EditProfileScreenContent(
                 onDigits = ::onPinDigits,
             )
         } else if (page == "avatar") {
-            val firstAvatarFocus = remember { FocusRequester() }
-            if (com.lumen.app.BuildConfig.TV) {
-                LaunchedEffect(Unit) {
-                    delay(80)
-                    runCatching { firstAvatarFocus.requestFocus() }
-                }
+            val hasPendingPhoto = create && pendingPhotoUri != null
+            val currentSpec = if (create) (if (hasPendingPhoto) "photo" else pendingAvatar) else ProfilePrefs.avatar(name)
+            val history = remember(name, page, ProfilePrefs.version) {
+                if (create) emptyList() else ProfilePrefs.avatarHistory(name)
             }
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-                TopBar("Escolha um ícone") { page = "main" }
-                Spacer(Modifier.height(8.dp))
-                val cells: List<Int> = listOf(-1) + AVATAR_PRESETS.indices.toList()
-                val current = if (create) (if (pendingPhotoUri != null) "photo" else pendingAvatar) else ProfilePrefs.avatar(name)
-                cells.chunked(4).forEach { row ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        row.forEach { i ->
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                if (i == -1) {
-                                    Box(
-                                        Modifier.size(76.dp)
-                                            .then(if (com.lumen.app.BuildConfig.TV) Modifier.focusRequester(firstAvatarFocus) else Modifier)
-                                            .clip(RoundedCornerShape(10.dp)).background(Color(0xFF2A2A2A))
-                                            .then(if (current == "photo") Modifier.border(3.dp, Color.White, RoundedCornerShape(10.dp)) else Modifier)
-                                            .clickable { pick.launch("image/*") },
-                                        contentAlignment = Alignment.Center,
-                                    ) { LIcon("plus", Color.White, 30.dp) }
-                                    Text("Galeria", color = SubText, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
-                                } else {
-                                    val pr = AVATAR_PRESETS[i]
-                                    val sel = current == "p$i"
-                                    Box(
-                                        Modifier.then(if (sel) Modifier.border(3.dp, Color.White, RoundedCornerShape(10.dp)) else Modifier)
-                                            .padding(if (sel) 0.dp else 0.dp)
-                                            .clickable {
-                                                if (create) { pendingAvatar = "p$i"; pendingPhotoUri = null; page = "main" }
-                                                else { ProfilePrefs.setAvatar(name, "p$i"); page = "main" }
-                                            },
-                                    ) { AvatarArt(pr.top, pr.bottom, pr.face, 76.dp, corner = 0.13f) }
-                                    Spacer(Modifier.height(18.dp))
-                                }
-                            }
-                        }
-                        repeat(4 - row.size) { Spacer(Modifier.width(76.dp)) }
+            val photoModel: Any? = if (create) pendingPhotoUri else ProfilePrefs.photoFile(name)
+            IconPickerScreen(
+                vm = vm,
+                profileName = name,
+                create = create,
+                currentSpec = currentSpec,
+                history = history,
+                photoModel = photoModel,
+                onPicked = { item ->
+                    if (create) {
+                        pendingAvatar = item.spec
+                        pendingPhotoUri = null
+                        pendingHistory = item
+                    } else {
+                        ProfilePrefs.setAvatar(name, item.spec)
+                        ProfilePrefs.recordAvatarHistory(name, item)
                     }
-                }
-            }
+                    page = "main"
+                },
+                onGallery = { pick.launch("image/*") },
+                onBack = { page = "main" },
+            )
         } else if (com.lumen.app.BuildConfig.TV) {
             // Televisão: formulário no estilo da Netflix de TV, tudo na tela de uma vez.
             TvProfileForm(
@@ -327,9 +321,12 @@ private fun EditProfileScreenContent(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         } else {
-                            val key = pendingAvatar.removePrefix("p").toIntOrNull() ?: 0
-                            val pr = AVATAR_PRESETS[key.coerceIn(0, AVATAR_PRESETS.lastIndex)]
-                            AvatarArt(pr.top, pr.bottom, pr.face, 84.dp, corner = 0.02f)
+                            AvatarSpecArt(
+                                spec = pendingAvatar,
+                                size = 84.dp,
+                                corner = 0.02f,
+                                seed = nameInput.ifBlank { name },
+                            )
                         }
                     } else {
                         ProfileAvatar(name, 104.dp, corner = 0.02f)
@@ -373,9 +370,12 @@ private fun EditProfileScreenContent(
                                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape((118.dp.value * 0.07f).dp)),
                             )
                         } else {
-                            val key = pendingAvatar.removePrefix("p").toIntOrNull() ?: 0
-                            val pr = AVATAR_PRESETS[key.coerceIn(0, AVATAR_PRESETS.lastIndex)]
-                            AvatarArt(pr.top, pr.bottom, pr.face, 118.dp, corner = 0.07f)
+                            AvatarSpecArt(
+                                spec = pendingAvatar,
+                                size = 118.dp,
+                                corner = 0.07f,
+                                seed = nameInput.ifBlank { name },
+                            )
                         }
                     } else {
                         ProfileAvatar(name, 118.dp, corner = 0.07f)

@@ -526,7 +526,8 @@ private fun NetcineNavBar(vm: AppViewModel, haze: HazeState, modifier: Modifier)
     // Tom de carvão translúcido (perto do #2D2D2D da referência) por cima do desfoque:
     // deixa passar um pouco da cor do conteúdo sem perder a legibilidade.
     val tint = remember {
-        Brush.verticalGradient(listOf(Color(0xE0313131), Color(0xE0262626)))
+        // Mais translúcido que antes: o desfoque do Haze aparece de leve atrás do vidro.
+        Brush.verticalGradient(listOf(Color(0x9C313131), Color(0x96262626)))
     }
     Box(
         modifier

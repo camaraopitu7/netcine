@@ -410,6 +410,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         Translator.init(app)
         TrailerSources.init(app)
         ProfilePrefs.init(app)
+        IconCast.init(app)
         TrailerSound.init(app)
         reload()
         watchNetwork()
@@ -1527,6 +1528,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Autorização central de PIN: qualquer ação protegida passa por aqui. */
     fun profileUnlocked(name: String, pin: String?): Boolean =
         !ProfilePrefs.hasPin(name) || (pin != null && ProfilePrefs.checkPin(name, pin))
+
+    /**
+     * Dados de um perfil específico, mesmo quando ele não é o perfil ativo. É o que
+     * deixa o seletor de ícones de qualquer perfil usar o gosto e o histórico dele.
+     */
+    suspend fun userDataOf(name: String): UserData? {
+        val current = user
+        if (current != null && current.name.equals(name.trim(), ignoreCase = true)) return current
+        return withContext(Dispatchers.IO) {
+            runCatching { users.load(ProfilePrefs.normalizeName(name)) }.getOrNull()
+        }
+    }
+
+    /** Mais títulos de séries dos catálogos dos add-ons, para o seletor de ícones continuar rolando. */
+    suspend fun moreIconTitles(skip: Int): List<Meta> {
+        val list = addons
+        return withContext(Dispatchers.IO) {
+            val refs = runCatching { repo.homeCatalogs(list) }.getOrDefault(emptyList())
+                .filter { it.catalog.type == "series" }
+                .take(4)
+            if (refs.isEmpty()) return@withContext emptyList()
+            val parts = coroutineScope {
+                refs.map { ref ->
+                    async { runCatching { repo.fetchCatalog(ref, skip = skip) }.getOrDefault(emptyList()) }
+                }.awaitAll()
+            }
+            dedupeMetas(parts.flatten())
+        }
+    }
 
     private fun requirePin(name: String, pin: String?): Boolean {
         if (profileUnlocked(name, pin)) return true
