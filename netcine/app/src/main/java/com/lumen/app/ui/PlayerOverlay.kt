@@ -2386,7 +2386,7 @@ private fun BoxScope.EpisodesPanel(
     val side = if (BuildConfig.TV) 54.dp else 22.dp
     Box(
         Modifier.fillMaxSize()
-            .background(Color(0xFF050505))
+            .background(Color.Black)
             .pointerInput(Unit) { detectTapGestures(onTap = {}) }
             .windowInsetsPadding(WindowInsets.displayCutout),
     ) {

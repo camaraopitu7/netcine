@@ -167,7 +167,7 @@ fun PosterCard(
             .bounceClick(onClick = onClick)
             .aspectRatio(if (landscape) 16f / 9f else 2f / 3f)
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF17171C)),
+            .background(Color.Black),
     ) {
         Cover(
             meta.poster ?: meta.background, title, Modifier.fillMaxSize(),

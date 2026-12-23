@@ -102,8 +102,6 @@ android {
     }
 }
 
-kotlin { compilerOptions { freeCompilerArgs.add("-opt-in=dev.chrisbanes.haze.ExperimentalHazeApi") } }
-
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.10.01"))
     implementation("androidx.compose.ui:ui")
@@ -129,10 +127,4 @@ dependencies {
 
     // Google Cast: transmitir o vídeo para a TV (Chromecast e TVs com Google Cast).
     implementation("com.google.android.gms:play-services-cast-framework:21.5.0")
-
-    // Vidro com desfoque real do fundo (Haze). Todos os módulos na mesma versão.
-    implementation("dev.chrisbanes.haze:haze:2.2.0")
-    implementation("dev.chrisbanes.haze:haze-blur:2.2.0")
-    implementation("dev.chrisbanes.haze:haze-blur-materials:2.2.0")
-    implementation("dev.chrisbanes.haze:haze-glass:2.2.0")
 }

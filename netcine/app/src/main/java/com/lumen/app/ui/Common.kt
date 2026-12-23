@@ -127,8 +127,8 @@ fun Cover(
     // O degradê de fundo é montado uma vez por título (antes era refeito a cada recomposição).
     val bg = remember(name, fit, plainDark) {
         when {
-            plainDark -> Brush.linearGradient(listOf(Color(0xFF17171D), Color(0xFF050506)))
-            fit -> Brush.linearGradient(listOf(Color(0xFF23232B), Color(0xFF0E0E12)))
+            plainDark -> Brush.linearGradient(listOf(Color(0xFF0B0B0B), Color.Black))
+            fit -> Brush.linearGradient(listOf(Color(0xFF121212), Color.Black))
             else -> Brush.linearGradient(listOf(hueColor(name, 0.35f), hueColor(name + "x", 0.10f)))
         }
     }
@@ -210,7 +210,7 @@ private fun ChannelPlaceholder(name: String) {
     val subtitle = if (isSbt) name.substring(3).trim().ifBlank { "Brasil" } else name
     Box(
         Modifier.fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color(0xFF17171D), Color(0xFF050506)))),
+            .background(Brush.verticalGradient(listOf(Color(0xFF0B0B0B), Color.Black))),
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(3.dp).background(Gold))

@@ -12,6 +12,11 @@ on:
       - 'release-notes/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
+    inputs:
+      publicar:
+        description: "Publicar para todos (desmarcado = só teste interno, em rascunho)"
+        type: boolean
+        default: false
 
 jobs:
   rust:
@@ -114,13 +119,13 @@ jobs:
           path: netcine/logs/
           if-no-files-found: ignore
 
-  # Publica sozinho: assim que a compilação termina com sucesso na branch main,
-  # os APKs viram um lançamento no GitHub Releases com o nome oficial.
-  # As versões vêm de netcine/gradle.properties e as notas de release-notes/<tag>.md.
+  # Disponibiliza os APKs: lançamento público (quando pedido) ou rascunho de
+  # teste interno. O rascunho só aparece para quem tem acesso ao repositório e
+  # não é visto pelo aplicativo de quem já usa a versão publicada.
   publish:
-    name: Publicar lançamento
+    name: Disponibilizar (teste interno ou publicação)
     needs: [rust, build]
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && needs.build.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -156,6 +161,7 @@ jobs:
       - name: Publicar no GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUBLICAR: ${{ inputs.publicar }}
         run: |
           set -euo pipefail
           TAG="${{ steps.version.outputs.tag }}"
@@ -166,10 +172,28 @@ jobs:
           else
             NOTES_ARG=(--generate-notes)
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "$NAME" "${NOTES_ARG[@]}"
+          if [ "$PUBLICAR" = "true" ]; then
+            # Lançamento público: sai do rascunho (se existir) e fica visível para todos.
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --title "$NAME" --draft=false "${NOTES_ARG[@]}"
+            else
+              gh release create "$TAG" --target "$GITHUB_SHA" --title "$NAME" "${NOTES_ARG[@]}"
+            fi
+            gh release upload "$TAG" release/*.apk --clobber
           else
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "$NAME" "${NOTES_ARG[@]}"
+            # Teste interno: fica como rascunho, visível só para o dono do repositório.
+            # O aplicativo instalado não enxerga rascunhos, então ninguém é atualizado.
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              if [ "$(gh release view "$TAG" --json isDraft -q .isDraft)" = "true" ]; then
+                gh release edit "$TAG" --title "$NAME (teste interno)" --draft "${NOTES_ARG[@]}"
+                gh release upload "$TAG" release/*.apk --clobber
+              else
+                # Já existe lançamento público desta versão: não mexe nele.
+                echo "Já existe lançamento público com esta versão; nada foi alterado."
+              fi
+            else
+              gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$NAME (teste interno)" "${NOTES_ARG[@]}"
+              gh release upload "$TAG" release/*.apk --clobber
+            fi
           fi
-          gh release upload "$TAG" release/*.apk --clobber
-          gh release view "$TAG" --json url,assets --jq '"Publicado: " + .url + "\n" + ([.assets[].name] | join(", "))'
+          gh release view "$TAG" --json url,assets,isDraft --jq '"Disponível: " + .url + "\n" + ([.assets[].name] | join(", ")) + (if .isDraft then "\n(teste interno: rascunho)" else "\n(público)" end)' || true
