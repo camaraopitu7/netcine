@@ -147,6 +147,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var clipFeed by mutableStateOf<List<Meta>>(emptyList()); private set
     var clipsLoading by mutableStateOf(false); private set
     private var clipsJob: Job? = null
+    private var clipsDeferred = false
     private var clipSeq = 0L
 
     // Teclado automático da aba Buscar (primeira abertura ou volta pelo "voltar").
@@ -1340,6 +1341,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun quickTrailerList(m: Meta): List<TrailerClip> = coroutineScope {
         if (Artwork.isChannel(m) || m.name.isBlank()) return@coroutineScope emptyList()
+        // Buscas de trailer em segundo plano não competem com o vídeo principal abrindo.
+        awaitPlaybackIdle()
         val key = trailerKey(m)
         val failed = trailerFailedIds[key]
         fun ok(c: TrailerClip) = c.id.isNotBlank() && failed?.contains(c.id) != true
@@ -1362,6 +1365,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // A localização do título roda em paralelo, mas não segura o caminho feliz.
         val aliasJob = async { aliasesFor(m, year) }
         val baseRaw = baseJob.await()
+        awaitPlaybackIdle()
         // Se as buscas pelo próprio nome já trouxeram um trailer dublado relevante,
         // começa já: não espera a localização do título nem as buscas extras.
         val baseRanked = rankedRelevant(baseRaw, known.ifEmpty { listOf(m.name) }, year, isSeries, ::ok)
@@ -1379,6 +1383,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val first = baseRaw + aliasRaw
         var list = rankedRelevant(first, aliases, year, isSeries, ::ok)
         if (list.none { isDubbed(it) }) {
+            awaitPlaybackIdle()
             // Ainda sem dublado: busca por cenas/clássicos e pelo último alias.
             val moreQueries = (dubQueries(m.name, extra = true) + aliasNames.drop(2).flatMap { dubQueries(it) })
                 .distinct().filterNot { it in baseQueries || it in aliasQueries }.take(8)
@@ -1864,6 +1869,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         clearStreamCaches()
         recsJob?.cancel()
         clipsJob?.cancel()
+        clipsDeferred = false
         clipsLoading = false
         recs = emptyList()
         clipFeed = emptyList()
@@ -2406,6 +2412,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun refreshClipFeed(ranked: List<Meta>, u: UserData) {
         clipsJob?.cancel()
+        clipsDeferred = false
         val seq = ++clipSeq
         clipsLoading = true
         clipsJob = viewModelScope.launch(safeHandler) {
@@ -2524,10 +2531,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 homeLoading = false
                 refreshRecs(250, force = false)
             }
-            val fresh = repo.loadAddons()
+            // Confere os manifests sem segurar os catálogos: a tela já usa o que
+            // está guardado no aparelho e as linhas frescas começam em paralelo.
+            val manifests = async { runCatching { repo.loadAddons() }.getOrDefault(addons) }
+            val cachedRefs = repo.homeCatalogs(addons)
+            val earlyHome = if (cachedRefs.isNotEmpty()) launch { loadHome() } else null
+            val fresh = manifests.await()
+            val beforeRefs = repo.homeCatalogs(addons).map { it.addon.transportUrl to it.catalog }
             addons = fresh
+            val refsChanged = repo.homeCatalogs(fresh).map { it.addon.transportUrl to it.catalog } != beforeRefs
             if (query.isNotBlank()) onQuery(query)
-            loadHome()
+            if (earlyHome == null) {
+                loadHome()
+            } else if (refsChanged) {
+                // Os catálogos que estavam tocando eram dos add-ons antigos: reinicia com os novos.
+                earlyHome.cancel()
+                earlyHome.join()
+                loadHome()
+            } else {
+                earlyHome.join()
+            }
         }
     }
 
@@ -2792,6 +2815,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * o vídeo exato, usa o id do link para ainda procurar as fontes.
      */
     private fun playClipLink(link: ClipLink) {
+        deferClipsForPlayback()
         playJob?.cancel()
         playToken++
         playJob = viewModelScope.launch(safeHandler) {
@@ -3565,6 +3589,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** O player está abrindo ou tocando? Downloads automáticos esperam ele terminar. */
     private fun playbackBusy(): Boolean = preparing || playing != null
 
+    /** Só continua depois que o player principal sai da frente (rede livre para o vídeo). */
+    private suspend fun awaitPlaybackIdle() {
+        while (playbackBusy()) delay(200)
+    }
+
     private suspend fun resumeWaiting(force: Boolean = false) {
         if (!canResumeWaiting(force)) return
         val busy = playbackBusy()
@@ -4110,6 +4139,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Toca direto: continua de onde parou, ou começa do primeiro episódio. */
     fun quickPlay(m: Meta) {
+        deferClipsForPlayback()
         playJob?.cancel()
         metaMergeJob?.cancel()
         metaMergeJob = null
@@ -4198,6 +4228,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playVideo(m: Meta, video: Video?) {
+        deferClipsForPlayback()
         activeClip = null
         playJob?.cancel()
         playToken++
@@ -4219,6 +4250,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val m = curMeta ?: return
         val v = m.videos.firstOrNull { it.id == videoId } ?: return
         playVideo(m, v)
+    }
+
+    /**
+     * Enquanto o player principal prepara ou toca, a curadoria dos Clipes para:
+     * ela dispara várias buscas de trailers ao mesmo tempo e disputava rede e
+     * CPU com a abertura do vídeo. Volta sozinha quando o player fecha.
+     */
+    private fun deferClipsForPlayback() {
+        val job = clipsJob
+        if (job != null && job.isActive) {
+            clipsDeferred = true
+            job.cancel()
+            clipsJob = null
+            clipsLoading = false
+        }
     }
 
     /** Aquece fontes e legendas de um episódio que a pessoa está olhando no painel. */
@@ -4622,7 +4668,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (playbackBusy()) return
         if (recsAfterPlay) {
             recsAfterPlay = false
+            clipsDeferred = false
             refreshRecs(0, force = true)
+        } else if (clipsDeferred) {
+            // A curadoria dos Clipes tinha parado para o player abrir rápido: retoma agora.
+            clipsDeferred = false
+            val cur = user
+            if (cur != null && recs.isNotEmpty()) refreshClipFeed(recs, cur)
         }
         flushPendingTranslations()
         kickSmart()

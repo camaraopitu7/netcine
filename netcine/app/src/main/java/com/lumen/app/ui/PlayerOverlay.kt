@@ -204,7 +204,10 @@ private fun buildPreview(context: Context, req: PlayRequest): ExoPlayer {
     val load = DefaultLoadControl.Builder().setBufferDurationsMs(1_000, 4_000, 300, 500).build()
     return ExoPlayer.Builder(context)
         .setLoadControl(load)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(mediaFactory(context, req)))
+        .setMediaSourceFactory(
+            DefaultMediaSourceFactory(mediaFactory(context, req))
+                .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(1)),
+        )
         .build()
         .apply {
             setSeekParameters(SeekParameters.CLOSEST_SYNC)

@@ -34,8 +34,10 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.lumen.app.Http
@@ -177,11 +179,12 @@ fun TrailerPlayer(
         // Começa a tocar com pouco buffer (primeiro quadro mais rápido) e mantém
         // uma reserva maior depois, para o clipe não engasgar no meio.
         val load = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(4_000, 20_000, 350, 900)
+            .setBufferDurationsMs(4_000, 20_000, 250, 500)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         ExoPlayer.Builder(context)
             .setLoadControl(load)
+            .setSeekParameters(SeekParameters.CLOSEST_SYNC)
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
                 true,
@@ -190,8 +193,11 @@ fun TrailerPlayer(
             .apply {
                 val dsf = DefaultDataSource.Factory(context, http)
                 val item = MediaItem.fromUri(s.url)
-                if (s.hls) setMediaSource(HlsMediaSource.Factory(dsf).createMediaSource(item))
-                else setMediaSource(ProgressiveMediaSource.Factory(dsf).createMediaSource(item))
+                // Uma falha de rede não fica repetindo com espera longa: o clipe
+                // passa para a próxima fonte em vez de travar a tela.
+                val policy = DefaultLoadErrorHandlingPolicy(1)
+                if (s.hls) setMediaSource(HlsMediaSource.Factory(dsf).setLoadErrorHandlingPolicy(policy).createMediaSource(item))
+                else setMediaSource(ProgressiveMediaSource.Factory(dsf).setLoadErrorHandlingPolicy(policy).createMediaSource(item))
                 repeatMode = Player.REPEAT_MODE_ONE
                 volume = 0f
                 // Já nasce tocando quando o clipe está no topo e o app em foco:

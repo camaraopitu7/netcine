@@ -274,12 +274,6 @@ fun ClipsScreen(vm: AppViewModel) {
                         ),
                     ),
                 )
-                // Clipe pausado: escurece um pouco e mostra o símbolo de pausa no centro.
-                if (userPaused && current) {
-                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.26f)), contentAlignment = Alignment.Center) {
-                        LIcon("pause", Color.White, 64.dp, stroke = 1.8f)
-                    }
-                }
                 // Sem trailer para este título: passa sozinho para o próximo, sem parar a pessoa numa tela vazia.
                 if (current && clip == null && !vm.trailerPending(m)) {
                     LaunchedEffect(m.id) {
