@@ -45,6 +45,7 @@ import com.lumen.app.R
 import com.lumen.app.TrailerClip
 import com.lumen.app.TrailerSources
 import kotlinx.coroutines.delay
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Liga a barra de progresso e os controles do trailer ao player que está tocando.
@@ -115,10 +116,32 @@ fun TrailerPlayer(
     val failedCb by rememberUpdatedState(onFailed)
     var stream by remember(clip.id) { mutableStateOf(TrailerSources.cached(clip.id)) }
     var failed by remember(clip.id) { mutableStateOf(false) }
+    var attempt by remember(clip.id) { mutableStateOf(0) }
+    var retries by remember(clip.id) { mutableStateOf(0) }
+    val faultLock = remember(stream, attempt) { AtomicBoolean(false) }
 
-    LaunchedEffect(clip.id) {
+    // Falha passageira (link expirado, rede oscilando, quadro travado) ganha uma
+    // nova tentativa com endereço novo antes de pular o clipe; assim um erro
+    // momentâneo não apaga o trailer do título.
+    fun handleFault() {
+        if (!faultLock.compareAndSet(false, true)) return
+        if (retries < 1) {
+            retries += 1
+            TrailerSources.reset(clip.id)
+            stream = null
+            attempt += 1
+        } else if (!failed) {
+            failed = true
+            TrailerSources.forget(clip.id)
+            failedCb?.invoke()
+        }
+    }
+
+    LaunchedEffect(clip.id, attempt) {
         if (stream == null && !failed) {
-            val r = TrailerSources.resolve(clip)
+            // Em primeiro plano ignora o bloqueio curto deixado por uma tentativa
+            // de aquecimento em segundo plano que falhou.
+            val r = TrailerSources.resolve(clip, force = true)
             if (r != null) {
                 stream = r
             } else {
@@ -172,6 +195,7 @@ fun TrailerPlayer(
         onDispose { if (screenActive) ScreenOn.release(screenToken) }
     }
 
+    val active = playing && lifeOn
     val exo = remember(s, clip.id) {
         val headers = HashMap(s.headers)
         if (headers.keys.none { it.equals("User-Agent", true) }) headers["User-Agent"] = Http.PLAYER_UA
@@ -199,11 +223,13 @@ fun TrailerPlayer(
                 if (s.hls) setMediaSource(HlsMediaSource.Factory(dsf).setLoadErrorHandlingPolicy(policy).createMediaSource(item))
                 else setMediaSource(ProgressiveMediaSource.Factory(dsf).setLoadErrorHandlingPolicy(policy).createMediaSource(item))
                 repeatMode = Player.REPEAT_MODE_ONE
-                volume = 0f
+                volume = if (sound) 1f else 0f
                 // Já nasce tocando quando o clipe está no topo e o app em foco:
                 // evita um quadro de atraso esperando o efeito de reprodução.
-                playWhenReady = playing && lifeOn
-                prepare()
+                // O prepare só acontece depois de o listener ser ligado, para o
+                // primeiro quadro nunca escapar do onRenderedFirstFrame (o que
+                // deixava a capa congelada por cima do vídeo).
+                playWhenReady = active
             }
     }
 
@@ -214,15 +240,12 @@ fun TrailerPlayer(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                TrailerSources.forget(clip.id)
-                if (!failed) {
-                    failed = true
-                    failedCb?.invoke()
-                }
+                handleFault()
             }
         }
         exo.addListener(l)
         controller?.attach(exo)
+        exo.prepare()
         onDispose {
             controller?.detach(exo)
             exo.removeListener(l)
@@ -230,28 +253,34 @@ fun TrailerPlayer(
         }
     }
 
-    val active = playing && lifeOn
     LaunchedEffect(exo, active) {
         if (exo.playWhenReady != active) exo.playWhenReady = active
     }
-    // Se o clipe travar no buffer (rede instável), avisa para pular ao próximo
-    // em vez de deixar a tela parada na mesma cena.
+    // Se o clipe travar no buffer ou ficar parado no mesmo quadro (rede instável
+    // ou decoder preso), tenta de novo e depois avisa para pular ao próximo em
+    // vez de deixar a tela congelada na mesma cena.
     LaunchedEffect(exo, active, clip.id) {
         var stalled = 0L
+        var lastPos = exo.currentPosition
         while (true) {
             delay(1_000)
-            if (active && exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING) {
-                stalled += 1_000L
-                if (stalled >= 7_000L) {
-                    TrailerSources.forget(clip.id)
-                    if (!failed) {
-                        failed = true
-                        failedCb?.invoke()
+            if (active && exo.playWhenReady) {
+                val pos = exo.currentPosition
+                val buffering = exo.playbackState == Player.STATE_BUFFERING
+                val frozen = exo.playbackState == Player.STATE_READY && exo.isPlaying && pos == lastPos
+                if (buffering || frozen) {
+                    stalled += 1_000L
+                    if (stalled >= 7_000L) {
+                        handleFault()
+                        break
                     }
-                    break
+                } else {
+                    stalled = 0L
                 }
+                lastPos = pos
             } else {
                 stalled = 0L
+                lastPos = exo.currentPosition
             }
         }
     }

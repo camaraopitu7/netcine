@@ -365,6 +365,13 @@ object AddonApi {
         }
         videos.sortWith(compareBy<Video>({ it.season }, { it.episode }))
 
+        val votes = run {
+            val ratings = o.optJSONObject("app_extras")?.optJSONObject("ratings")
+            val imdb = ratings?.optJSONObject("imdb")?.optLong("votes", 0L) ?: 0L
+            val tmdb = ratings?.optJSONObject("tmdb")?.optLong("votes", 0L) ?: 0L
+            maxOf(imdb, tmdb, o.optLong("votes", 0L))
+        }.coerceAtLeast(0L)
+
         val parsed = Meta(
             id = id,
             type = o.str("type") ?: defaultType,
@@ -374,7 +381,8 @@ object AddonApi {
             logo = o.str("logo"),
             description = o.str("description"),
             releaseInfo = o.str("releaseInfo") ?: o.str("year"),
-            rating = o.str("imdbRating"),
+            rating = o.str("imdbRating") ?: o.str("rating"),
+            votes = votes,
             runtime = o.str("runtime"),
             genres = run {
                 val arr = o.optJSONArray("genres") ?: o.optJSONArray("genre")

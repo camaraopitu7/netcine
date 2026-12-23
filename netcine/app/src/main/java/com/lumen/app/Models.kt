@@ -79,6 +79,8 @@ data class Meta(
     val description: String? = null,
     val releaseInfo: String? = null,
     val rating: String? = null,
+    /** Quantidade de avaliações (IMDb/TMDB) quando o add-on informa; sinal de popularidade. */
+    val votes: Long = 0L,
     val runtime: String? = null,
     val genres: List<String> = emptyList(),
     val videos: List<Video> = emptyList(),

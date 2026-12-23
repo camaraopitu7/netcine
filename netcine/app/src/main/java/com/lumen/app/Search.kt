@@ -1,6 +1,7 @@
 package com.lumen.app
 
 import kotlin.math.abs
+import kotlin.math.ln
 import kotlin.math.min
 import kotlin.math.sqrt
 
@@ -117,6 +118,14 @@ object SearchRank {
 
     private data class TitleMatch(val tier: Int, val relevance: Double)
 
+    private data class Scored(
+        val m: Meta,
+        val tier: Int,
+        val rel: Double,
+        val tie: Double,
+        val pop: Double,
+    )
+
     /**
      * Classifica o quanto o título combina com a busca, em faixas que não se invertem:
      * 0 nome exato, 1 começa pelo texto, 2 contém o texto, 3 palavras fortes,
@@ -160,9 +169,46 @@ object SearchRank {
     }
 
     /**
-     * Ordena pelo quão perto o título está do texto digitado; nota, gosto e ordem
-     * original só desempatam dentro da mesma faixa. Títulos apenas semelhantes
-     * entram depois dos melhores, sem nunca passar na frente deles.
+     * Popularidade (quantidade de votos IMDb/TMDB) pesa de forma forte nos nomes
+     * que realmente combinam com a busca: um filme popular pode passar à frente de
+     * um homônimo exato pouco conhecido (ex.: "O Espetacular Homem-Aranha" 2012/2014
+     * na frente da série animada de 2008), sem nunca deixar um resultado de nome
+     * fraco subir na frente dos bons.
+     */
+    private fun popularityBoost(votes: Long): Double =
+        if (votes <= 0L) 0.0 else min(110.0, ln(1.0 + votes.toDouble()) * 7.5)
+
+    /**
+     * Homônimo exato sem nenhum dado próprio (sem votos e sem nota) ao lado de uma
+     * obra popular do mesmo nome e tipo costuma ser ficha duplicada/errada de
+     * catálogo (ex.: "O Espetacular Homem-Aranha" 2025 sem nota nem votos ao lado
+     * do filme de 2012). Não funde as obras: só tira a ficha fraca da lista. Obras
+     * com nota/votos continuam separadas normalmente.
+     */
+    internal fun suppressUnbackedHomonyms(list: List<Meta>): List<Meta> {
+        if (list.size <= 1) return list
+        val keyed = list.map { it to (canonicalTitleName(it) to metaTypeKey(it)) }
+        val bestVotes = HashMap<Pair<String, String>, Long>()
+        for ((m, key) in keyed) {
+            if (m.votes > 0L) {
+                val old = bestVotes[key] ?: 0L
+                if (m.votes > old) bestVotes[key] = m.votes
+            }
+        }
+        val out = ArrayList<Meta>(list.size)
+        for ((m, key) in keyed) {
+            val unbacked = m.votes <= 0L && m.rating.isNullOrBlank()
+            if (unbacked && (bestVotes[key] ?: 0L) >= 500L) continue
+            out += m
+        }
+        return out
+    }
+
+    /**
+     * Ordena pelo quão perto o título está do texto digitado. Nos nomes que
+     * combinam de verdade (exato, começa ou contém), votos/popularidade somam à
+     * relevância; nota, gosto e ordem original desempatam. Títulos apenas
+     * semelhantes entram depois dos melhores, sem nunca passar na frente deles.
      */
     fun rank(
         list: List<Meta>,
@@ -176,7 +222,6 @@ object SearchRank {
         if (qn.isEmpty()) return pool.take(limit)
         val qts = qn.split(' ')
         val aff = if (u != null) Recs.affinity(u) else emptyMap()
-        data class Scored(val m: Meta, val tier: Int, val rel: Double, val tie: Double)
         val scored = pool.mapIndexedNotNull { i, m ->
             val mt = matchOf(m, qn, qts) ?: return@mapIndexedNotNull null
             val rating = m.rating?.toDoubleOrNull() ?: 5.0
@@ -186,14 +231,21 @@ object SearchRank {
             }
             if (u != null && u.ratingFor(m) == -1) tie -= 1.5
             tie -= i * 0.0005
-            Scored(m, mt.tier, mt.relevance, tie)
+            Scored(m, mt.tier, mt.relevance, tie, popularityBoost(m.votes))
         }
         if (scored.isEmpty()) return pool.take(limit)
-        return scored.sortedWith(
+        val strong = scored.filter { it.tier <= 2 }.sortedWith(
+            compareByDescending<Scored> { it.rel + it.pop + it.tie * 0.6 }
+                .thenBy { it.tier }
+                .thenByDescending { it.rel }
+                .thenByDescending { it.tie },
+        )
+        val weak = scored.filter { it.tier > 2 }.sortedWith(
             compareBy<Scored> { it.tier }
                 .thenByDescending { it.rel }
                 .thenByDescending { it.tie },
-        ).map { it.m }.take(limit)
+        )
+        return suppressUnbackedHomonyms((strong + weak).map { it.m }).take(limit)
     }
 
     /** Resultados instantâneos, só com o que o app já carregou (sem rede). */

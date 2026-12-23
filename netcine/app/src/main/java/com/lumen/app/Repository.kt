@@ -344,6 +344,7 @@ class Repository(private val context: Context) {
         put("description", m.description ?: JSONObject.NULL)
         put("releaseInfo", m.releaseInfo ?: JSONObject.NULL)
         put("rating", m.rating ?: JSONObject.NULL)
+        put("votes", m.votes)
         put("runtime", m.runtime ?: JSONObject.NULL)
         put("genres", JSONArray(m.genres))
         put("cast", JSONArray(m.cast))
@@ -537,6 +538,7 @@ class Repository(private val context: Context) {
             description = bestDescription(listOf(base.description) + other.map { it.description }),
             releaseInfo = base.releaseInfo ?: other.firstNotNullOfOrNull { it.releaseInfo },
             rating = base.rating ?: other.firstNotNullOfOrNull { it.rating },
+            votes = maxOf(base.votes, other.maxOfOrNull { it.votes } ?: 0L),
             runtime = base.runtime ?: other.firstNotNullOfOrNull { it.runtime },
             genres = base.genres.ifEmpty { other.firstNotNullOfOrNull { it.genres.takeIf { g -> g.isNotEmpty() } } ?: emptyList() },
             cast = base.cast.ifEmpty { other.firstNotNullOfOrNull { it.cast.takeIf { c -> c.isNotEmpty() } } ?: emptyList() },
@@ -599,6 +601,7 @@ class Repository(private val context: Context) {
             description = bestDescription(listOf(a.description, b.description)) ?: rich.description ?: poor.description,
             releaseInfo = rich.releaseInfo ?: poor.releaseInfo,
             rating = rich.rating ?: poor.rating,
+            votes = maxOf(rich.votes, poor.votes),
             runtime = rich.runtime ?: poor.runtime,
             genres = (rich.genres + poor.genres).distinct(),
             videos = mergeVideoLists(rich.videos, poor.videos),

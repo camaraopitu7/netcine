@@ -12,7 +12,7 @@ internal fun titleYear(m: Meta): String? =
 /** Id do IMDb embutido no id do título (tt1234567 ou tt1234567:2:5), em minúsculas. */
 internal fun metaImdbId(m: Meta): String? = Artwork.imdbId(m.id)?.lowercase()
 
-private fun metaTypeKey(m: Meta): String {
+internal fun metaTypeKey(m: Meta): String {
     val t = m.type.trim().lowercase()
     return when (t) {
         "series", "tv", "show", "tvshow", "tv show", "serie" -> "series"
@@ -233,6 +233,7 @@ internal fun combineMeta(a: Meta, b: Meta): Meta {
         description = bestDescription(listOf(a.description, b.description)) ?: best.description ?: other.description,
         releaseInfo = release,
         rating = rating,
+        votes = maxOf(a.votes, b.votes),
         runtime = best.runtime ?: other.runtime,
         genres = genres,
         videos = mergeVideoLists(best.videos, other.videos),

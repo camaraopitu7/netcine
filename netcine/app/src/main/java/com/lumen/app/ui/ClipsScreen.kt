@@ -261,6 +261,22 @@ fun ClipsScreen(vm: AppViewModel) {
                             modifier = Modifier.align(Alignment.Center).size(28.dp),
                         )
                     }
+                    // Clipe pausado: escurece de leve o quadro e mostra o triângulo de
+                    // play branco, sem consumir o toque que retoma a reprodução.
+                    if (userPaused && current && !covered) {
+                        BoxWithConstraints(Modifier.fillMaxSize()) {
+                            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.12f)))
+                            LIcon(
+                                "play",
+                                Color.White,
+                                56.dp,
+                                stroke = 2f,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .offset(x = (-5).dp, y = maxHeight * 0.40f - 28.dp),
+                            )
+                        }
+                    }
                 }
                 // Leve escurecida nas bordas para os textos ficarem legíveis sem
                 // esconder o vídeo.

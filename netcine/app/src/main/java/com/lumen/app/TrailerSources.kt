@@ -76,6 +76,10 @@ object TrailerSources {
     private val cache = ConcurrentHashMap<String, TrailerStream>()
     private val failedAt = ConcurrentHashMap<String, Long>()
     private val inflight = ConcurrentHashMap<String, CompletableDeferred<TrailerStream?>>()
+    // Falha recente evita repetir à toa em segundo plano, mas dura pouco: um
+    // timeout de rede não pode condenar um trailer válido por vários minutos.
+    private const val FAILED_TTL_MS = 20_000L
+    private const val RESOLVE_TIMEOUT_MS = 8_000L
     private val filmstripCache = LruCache<String, Bitmap>(6)
     private val filmstripFailed = ConcurrentHashMap<String, Long>()
 
@@ -513,7 +517,7 @@ object TrailerSources {
      * original em [TrailerClip.title]/[TrailerClip.sourceTitle]; o ViewModel
      * aplica os rótulos ("Trailer oficial", "Temporada 2"...).
      */
-    suspend fun searchDailymotion(query: String, limit: Int = 8): List<TrailerClip> {
+    suspend fun searchDailymotion(query: String, limit: Int = 8): List<TrailerClip>? {
         val count = limit.coerceIn(1, 20)
         val key = query.trim().lowercase() + "|" + count
         val now = System.currentTimeMillis()
@@ -521,7 +525,9 @@ object TrailerSources {
             val ttl = if (c.list.isEmpty()) 3 * 60_000L else 20 * 60_000L
             if (now - c.at < ttl) return c.list
         }
-        val out = searchGate.withPermit {
+        // Falha de rede/timeout devolve null (não é cacheada como busca vazia):
+        // antes uma oscilação virava "sem trailer" por minutos.
+        val out: List<TrailerClip> = searchGate.withPermit {
             withContext(Dispatchers.IO) {
                 val url = "https://api.dailymotion.com/videos?search=${Uri.encode(query)}" +
                     "&fields=id,title,description,duration,thumbnail_720_url,language,owner.screenname,owner.verified,views_total&limit=$count&sort=relevance"
@@ -530,9 +536,9 @@ object TrailerSources {
                     .header("User-Agent", Http.PLAYER_UA)
                     .header("Accept", "application/json")
                     .build()
-                val reply = get(req) ?: return@withContext emptyList()
+                val reply = get(req) ?: return@withContext null
                 val arr = runCatching { JSONObject(reply.body).optJSONArray("list") }.getOrNull()
-                    ?: return@withContext emptyList()
+                    ?: return@withContext null
                 val list = ArrayList<TrailerClip>(arr.length())
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
@@ -569,8 +575,8 @@ object TrailerSources {
                 }
                 list
             }
-        }
-        queryCache[key] = CachedQuery(now, out)
+        } ?: return null
+        queryCache[key] = CachedQuery(System.currentTimeMillis(), out)
         if (queryCache.size > 400) {
             val cutoff = now - 30 * 60_000L
             queryCache.keys.toList().forEach { k ->
@@ -663,11 +669,11 @@ object TrailerSources {
     }
 
     /** Resolve o endereço tocável de um clipe (HLS do Dailymotion ou MP4 do Archive). */
-    suspend fun resolve(clip: TrailerClip): TrailerStream? {
+    suspend fun resolve(clip: TrailerClip, force: Boolean = false): TrailerStream? {
         while (true) {
             cached(clip.id)?.let { return it }
             val bad = failedAt[clip.id]
-            if (bad != null && System.currentTimeMillis() - bad < 5 * 60_000L) return null
+            if (!force && bad != null && System.currentTimeMillis() - bad < FAILED_TTL_MS) return null
             val mine = CompletableDeferred<TrailerStream?>()
             val prev = inflight.putIfAbsent(clip.id, mine)
             if (prev != null) {
@@ -679,7 +685,7 @@ object TrailerSources {
             }
             var result: TrailerStream? = null
             try {
-                val found = withTimeoutOrNull(7_000) {
+                val found = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
                     withContext(Dispatchers.IO) {
                         when {
                             clip.id.startsWith("dm:") -> resolveDailymotion(clip.id.removePrefix("dm:"))

@@ -80,6 +80,7 @@ import com.lumen.app.Artwork
 import com.lumen.app.BuildConfig
 import com.lumen.app.Meta
 import com.lumen.app.Recs
+import com.lumen.app.SearchRank
 import com.lumen.app.dedupeMetas
 import com.lumen.app.genrePt
 import com.lumen.app.metaKey
@@ -104,7 +105,10 @@ private fun buildRows(results: List<Meta>, pool: List<Meta>): List<SearchRow> {
     // A lista completa é canônica: os primeiros `ranked.size` itens são as
     // versões juntadas dos resultados. Assim as chaves de exclusão são sempre
     // calculadas sobre o mesmo registro que será exibido nas fileiras.
-    val all = dedupeMetas(ranked + pool).distinctBy { metaKey(it) }
+    val all = SearchRank.suppressUnbackedHomonyms(
+        dedupeMetas(ranked + pool).distinctBy { metaKey(it) },
+    )
+    if (all.isEmpty()) return emptyList()
     val topCount = minOf(12, ranked.size, all.size)
     val top = all.take(topCount)
     val rows = ArrayList<SearchRow>()
@@ -162,7 +166,9 @@ private fun buildRows(results: List<Meta>, pool: List<Meta>): List<SearchRow> {
 
 /** Plano B: se a montagem das fileiras falhar, os resultados ainda aparecem numa lista só. */
 private fun fallbackRows(results: List<Meta>): List<SearchRow> {
-    val list = runCatching { dedupeMetas(results) }.getOrDefault(results)
+    val list = runCatching {
+        SearchRank.suppressUnbackedHomonyms(dedupeMetas(results))
+    }.getOrDefault(results)
         .distinctBy { metaKey(it) }.take(40)
     return if (list.isEmpty()) emptyList() else listOf(SearchRow("Resultados", list))
 }
