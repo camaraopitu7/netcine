@@ -27,8 +27,8 @@ import dev.chrisbanes.haze.blur.hazeBlur
  */
 private val BlurStyle = HazeBlurStyle {
     blurEnabled(true)
-    blurRadius(26.dp)
-    noiseFactor(0.03f)
+    blurRadius(36.dp)
+    noiseFactor(0.055f)
     backgroundColor(Color.Transparent)
     colorEffects(emptyList())
 }

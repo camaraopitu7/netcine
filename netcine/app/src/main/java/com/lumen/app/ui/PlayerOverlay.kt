@@ -315,14 +315,38 @@ private fun TrackOpt.langCode(): String = group.getTrackFormat(index).language.o
 private fun sameTrack(a: TrackOpt, b: TrackOpt): Boolean =
     a.index == b.index && a.group.mediaTrackGroup === b.group.mediaTrackGroup
 
-private fun langName(code: String?, fallback: String): String {
-    if (code.isNullOrBlank() || code == "und") return fallback
-    val n = Locale(code).getDisplayLanguage(Locale("pt", "BR"))
-    return if (n.isBlank()) fallback else n.replaceFirstChar { it.uppercase() }
+/** Nome legível do idioma da faixa; null quando o código não identifica um idioma. */
+private fun langDisplay(code: String?): String? {
+    if (code.isNullOrBlank()) return null
+    val tag = code.trim().replace('_', '-')
+    val lower = tag.lowercase(Locale.ROOT)
+    if (lower in setOf("und", "mul", "zxx", "mis", "unknown")) return null
+    val loc = runCatching { Locale.forLanguageTag(tag) }.getOrNull() ?: return null
+    val n = loc.getDisplayLanguage(Locale("pt", "BR")).trim()
+    if (n.isBlank() || n.equals(lower, ignoreCase = true)) return null
+    // Idioma que o Android não conhece devolve o próprio código (ex.: "xx"): descarta.
+    if (Regex("^[a-z]{2,3}(?:[-_][a-z]{2,4})?$").matches(n.lowercase(Locale.ROOT))) return null
+    return n.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale("pt", "BR")) else it.toString() }
+}
+
+/** Rótulo da fonte apenas quando é texto humano — evita nomes técnicos/códigos estranhos. */
+private fun cleanTrackLabel(label: String?): String? {
+    val t = label?.trim().orEmpty()
+    if (t.isEmpty() || t.length > 40) return null
+    val low = t.lowercase(Locale.ROOT)
+    if (low in setOf(
+            "und", "unknown", "none", "null", "default", "auto", "original", "forced",
+            "audio", "audio track", "subtitle", "subtitles", "text", "track", "cc", "sdh",
+        ) || low.startsWith("http") || t.contains("://") || t.contains('/') || t.contains('\\')
+    ) return null
+    if (Regex("^(?:[a-z]{2,3}(?:[-_][a-z]{2,4})?|[a-z]{2,3}[ _-]?\\d+|track[ _-]?\\d+|audio[ _-]?\\d+|sub(?:title)?[ _-]?\\d+|ch\\d+|stream\\d+)$").matches(low)) return null
+    if (Regex("^[\\p{Punct}\\p{S}\\s]+$").matches(t)) return null
+    return t.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale("pt", "BR")) else it.toString() }
 }
 
 private fun trackOpts(tracks: Tracks, type: Int, kind: String): List<TrackOpt> {
     val out = ArrayList<TrackOpt>()
+    val seen = HashMap<String, Int>()
     var n = 0
     for (g in tracks.groups) {
         if (g.type != type) continue
@@ -330,9 +354,15 @@ private fun trackOpts(tracks: Tracks, type: Int, kind: String): List<TrackOpt> {
             if (!g.isTrackSupported(i)) continue
             n++
             val f = g.getTrackFormat(i)
-            var label = langName(f.language, "$kind $n")
             val ad = type == C.TRACK_TYPE_AUDIO && isAdFormat(f)
+            val base = langDisplay(f.language) ?: cleanTrackLabel(f.label) ?: "$kind $n"
+            var label = base
             if (ad) label += " (Áudio Descrição)"
+            // Várias faixas do mesmo idioma: numera para diferenciar sem nomes técnicos.
+            val key = label.lowercase(Locale.ROOT)
+            val count = (seen[key] ?: 0) + 1
+            seen[key] = count
+            if (count > 1) label = "$label ($count)"
             out += TrackOpt(g, i, label, g.isTrackSelected(i), ad)
         }
     }

@@ -36,6 +36,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.lumen.app.Http
 import com.lumen.app.R
@@ -60,7 +61,10 @@ class TrailerController {
     }
 
     internal fun detach(player: ExoPlayer) {
-        if (exo === player) exo = null
+        if (exo === player) {
+            exo = null
+            reset()
+        }
     }
 
     internal fun sync(position: Long, duration: Long) {
@@ -70,7 +74,10 @@ class TrailerController {
 
     fun seekTo(ms: Long) {
         val p = exo ?: return
-        val target = ms.coerceAtLeast(0L).let { if (durationMs > 0L) it.coerceAtMost(durationMs) else it }
+        // Um tico antes do fim para o clipe em repetição não voltar ao começo
+        // bem quando a pessoa arrasta até o último segundo.
+        val max = if (durationMs > 0L) (durationMs - 150L).coerceAtLeast(0L) else Long.MAX_VALUE
+        val target = ms.coerceAtLeast(0L).coerceAtMost(max)
         p.seekTo(target)
         positionMs = target
     }
@@ -96,6 +103,8 @@ fun TrailerPlayer(
     modifier: Modifier,
     playing: Boolean = true,
     controller: TrailerController? = null,
+    /** Preenche o espaço todo cortando as sobras (vertical cheio dos Clipes). */
+    zoom: Boolean = false,
     onShown: () -> Unit = {},
     onFailed: (() -> Unit)? = null,
 ) {
@@ -266,9 +275,14 @@ fun TrailerPlayer(
                 // nada de retângulo preto ou tela de erro no lugar do trailer.
                 setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                if (zoom) resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
             }
         },
-        update = { v -> if (v.player !== exo) v.player = exo },
+        update = { v ->
+            if (v.player !== exo) v.player = exo
+            val mode = if (zoom) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+            if (v.resizeMode != mode) v.resizeMode = mode
+        },
         onRelease = { v -> v.player = null },
     )
 }

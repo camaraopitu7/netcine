@@ -8,12 +8,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 /**
- * Som dos trailers, compartilhado por todos os títulos durante a sessão: se a
- * pessoa liga o som em um trailer, os títulos seguintes já abrem com som, sem
- * precisar ligar de novo a cada troca. Ao sair do aplicativo o estado em memória
- * é desligado (e não fica guardado no aparelho), então ao abrir de novo os
- * trailers voltam no mudo até a pessoa ativar manualmente. Mexer no volume do
- * aparelho também liga.
+ * Som dos trailers durante a sessão: fica compartilhado entre os títulos e ligado
+ * enquanto o app continua aberto (inclusive em segundo plano). Ao voltar para o
+ * app, o trailer retoma do mesmo ponto com o som que a pessoa deixou. Quando o app
+ * é fechado de verdade, o estado em memória volta a ficar desligado (e um processo
+ * novo já começa no mudo), então os trailers voltam mudos até a pessoa ativar
+ * manualmente. Mexer no volume do aparelho também liga.
  */
 object TrailerSound {
     private var prefs: SharedPreferences? = null
@@ -42,7 +42,7 @@ object TrailerSound {
 
     fun toggle() = change(!enabled)
 
-    /** Ao sair do aplicativo: o próximo trailer (mesmo ao reabrir) começa no mudo. */
+    /** Ao fechar o aplicativo de verdade: o próximo trailer começa no mudo. */
     fun reset() {
         if (enabled) enabled = false
     }

@@ -273,7 +273,7 @@ private fun DownloadsMain(vm: AppViewModel, onBack: () -> Unit) {
                 Box(
                     Modifier.padding(start = 24.dp, end = 24.dp, top = 22.dp).fillMaxWidth().height(54.dp)
                         .clip(RoundedCornerShape(4.dp)).background(DlBlue)
-                        .clickable { vm.dlSub = if (vm.smartConfigured()) "smart" else "start" },
+                        .clickable { vm.dlSub = "start" },
                     contentAlignment = Alignment.Center,
                 ) { Text("Configurar", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Color.White) }
             }

@@ -156,15 +156,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        // O som do trailer vale só enquanto o app está em uso; ao sair e abrir de
-        // novo, os trailers voltam no mudo até a pessoa ligar manualmente.
-        TrailerSound.reset()
+        // O som do trailer continua valendo enquanto o app fica aberto em segundo
+        // plano; só é desligado no fechamento real (onDestroy com isFinishing).
         UpdateRuntime.appResumed = false
         vm.flushPush()
         // Ao sair do app, tenta instalar em segundo plano a atualização já baixada.
         if (AppUpdateChecker.autoUpdateEnabled(this) && !UpdateRuntime.dialogActive) {
             AutoUpdate.scheduleSoon(this, 1500L)
         }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) TrailerSound.reset()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -538,8 +542,8 @@ private fun NetcineNavBar(vm: AppViewModel, haze: HazeState, modifier: Modifier)
     // deixa passar um pouco da cor do conteúdo sem perder a legibilidade.
     val tint = remember {
         // Mais translúcido que antes: o desfoque do Haze aparece de leve atrás do vidro.
-        // A opacidade fica alta o bastante para o texto que rola atrás não continuar legível.
-        Brush.verticalGradient(listOf(Color(0xC42E2E2E), Color(0xBE252525)))
+        // A opacidade fica só no ponto em que o texto que rola atrás continua ilegível.
+        Brush.verticalGradient(listOf(Color(0xA62E2E2E), Color(0x9E252525)))
     }
     Box(
         modifier
@@ -554,9 +558,9 @@ private fun NetcineNavBar(vm: AppViewModel, haze: HazeState, modifier: Modifier)
         Box(
             Modifier.matchParentSize().clip(shape).background(
                 Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = 0.075f),
+                    0f to Color.White.copy(alpha = 0.05f),
                     0.42f to Color.Transparent,
-                    1f to Color.Black.copy(alpha = 0.10f),
+                    1f to Color.Black.copy(alpha = 0.07f),
                 ),
             ),
         )

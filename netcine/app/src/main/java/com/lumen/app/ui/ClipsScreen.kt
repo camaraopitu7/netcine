@@ -1,33 +1,33 @@
 package com.lumen.app.ui
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
-import kotlinx.coroutines.delay
-import kotlin.math.abs
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -48,26 +48,34 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.lumen.app.AppViewModel
 import com.lumen.app.BuildConfig
-import com.lumen.app.Recs
-import com.lumen.app.Synopsis
 import com.lumen.app.TrailerSound
 import com.lumen.app.TrailerSources
 import com.lumen.app.genrePt
+import com.lumen.app.typeLabelSingular
+import java.util.Locale
+import kotlin.math.abs
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Feed vertical de destaques, um por tela: o trailer toca sozinho quando o título aparece. */
@@ -115,9 +123,10 @@ fun ClipsScreen(vm: AppViewModel) {
     val scope = rememberCoroutineScope()
     val listFocus = remember { FocusRequester() }
     val playFocus = remember { FocusRequester() }
-    val infoFocus = remember { FocusRequester() }
+    val shareFocus = remember { FocusRequester() }
+    val posterFocus = remember { FocusRequester() }
     val soundFocus = remember { FocusRequester() }
-    var focusedAction by remember { mutableStateOf("play") }
+    var focusedAction by remember { mutableStateOf(if (BuildConfig.TV) "play" else "sound") }
     // Com o player nativo não há regra de autoplay: na sessão o som acompanha o
     // estado dos trailers (ligado continua ligado ao trocar de título), mas volta
     // desligado quando o app é aberto de novo.
@@ -152,7 +161,7 @@ fun ClipsScreen(vm: AppViewModel) {
     }
 
     Box(
-        Modifier.fillMaxSize().then(
+        Modifier.fillMaxSize().background(Color.Black).then(
             if (BuildConfig.TV) Modifier.onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown || covered) return@onPreviewKeyEvent false
                 when (ev.key) {
@@ -170,17 +179,18 @@ fun ClipsScreen(vm: AppViewModel) {
                     }
                     Key.DirectionLeft, Key.DirectionRight -> {
                         if (ev.nativeKeyEvent.repeatCount == 0) {
-                            val order = listOf("list", "play", "info", "sound")
+                            val order = listOf("sound", "list", "share", "play", "poster")
                             val cur = order.indexOf(focusedAction).coerceAtLeast(0)
                             val step = if (ev.key == Key.DirectionLeft) -1 else 1
                             val next = order[(cur + step + order.size) % order.size]
                             focusedAction = next
                             runCatching {
                                 when (next) {
+                                    "sound" -> soundFocus.requestFocus()
                                     "list" -> listFocus.requestFocus()
+                                    "share" -> shareFocus.requestFocus()
                                     "play" -> playFocus.requestFocus()
-                                    "info" -> infoFocus.requestFocus()
-                                    else -> soundFocus.requestFocus()
+                                    else -> posterFocus.requestFocus()
                                 }
                             }
                         }
@@ -203,42 +213,57 @@ fun ClipsScreen(vm: AppViewModel) {
             var userPaused by remember(m.id) { mutableStateOf(false) }
             val active = current && !covered && !userPaused
             val clip = vm.trailerClip(m)
+            val ctl = remember(m.id) { TrailerController() }
             var shown by remember(m.id, clip?.id) { mutableStateOf(false) }
             val cover by animateFloatAsState(if (shown) 0f else 1f, tween(260), label = "cover")
-            Box(
-                Modifier.fillMaxSize().pointerInput(m.id) {
-                    detectTapGestures(onTap = { userPaused = !userPaused })
-                },
-            ) {
-                Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (clip == null) 1f else cover }) {
-                    MovingCover(m.poster ?: m.background, vm.title(m), m.id, Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                // Vídeo em tela cheia (cortando as sobras) e capa com zoom lento
+                // enquanto o endereço do trailer ainda é resolvido.
+                Box(
+                    Modifier.fillMaxSize().pointerInput(m.id) {
+                        detectTapGestures(onTap = { userPaused = !userPaused })
+                    },
+                ) {
+                    if (clip == null || cover > 0.01f) {
+                        Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (clip == null) 1f else cover }) {
+                            MovingCover(m.poster ?: m.background, vm.title(m), m.id, Modifier.fillMaxSize())
+                        }
+                    }
+                    if (clip != null && near) {
+                        TrailerPlayer(
+                            clip = clip, sound = sound, playing = active,
+                            controller = ctl,
+                            zoom = true,
+                            onShown = { shown = true },
+                            onFailed = { vm.trailerFailed(m, clip) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (current && !covered) LaunchedEffect(m.id) { vm.trailerSeen(m) }
+                    }
+                    if (clip == null && current && vm.trailerPending(m)) {
+                        CircularProgressIndicator(
+                            color = Color.White.copy(alpha = 0.8f),
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.align(Alignment.Center).size(28.dp),
+                        )
+                    }
                 }
-                // Enquanto o trailer é procurado/resolvido, mostra que algo está
-                // acontecendo em vez de deixar a capa parada sem nenhum sinal.
-                if (clip == null && current && vm.trailerPending(m)) {
-                    CircularProgressIndicator(
-                        color = Color.White.copy(alpha = 0.8f),
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.align(Alignment.Center).size(28.dp),
-                    )
-                }
-                if (clip != null && near) {
-                    TrailerPlayer(
-                        clip = clip, sound = sound, playing = active,
-                        onShown = { shown = true },
-                        onFailed = { vm.trailerFailed(m, clip) },
-                        modifier = Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f / 9f),
-                    )
-                    if (current && !covered) LaunchedEffect(m.id) { vm.trailerSeen(m) }
-                }
+                // Leve escurecida nas bordas para os textos ficarem legíveis sem
+                // esconder o vídeo.
                 Box(
                     Modifier.fillMaxSize().background(
-                        Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.35f), 0.4f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.9f)),
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = 0.18f),
+                            0.35f to Color.Transparent,
+                            0.62f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.78f),
+                        ),
                     ),
                 )
+                // Clipe pausado: escurece um pouco e mostra o símbolo de pausa no centro.
                 if (userPaused && current) {
-                    Box(Modifier.align(Alignment.Center).size(72.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
-                        LIcon("play", Color.White, 40.dp)
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.26f)), contentAlignment = Alignment.Center) {
+                        LIcon("pause", Color.White, 64.dp, stroke = 1.8f)
                     }
                 }
                 // Sem trailer para este título: passa sozinho para o próximo, sem parar a pessoa numa tela vazia.
@@ -248,22 +273,38 @@ fun ClipsScreen(vm: AppViewModel) {
                         if (state.currentPage == page && page + 1 < picks.size) state.animateScrollToPage(page + 1)
                     }
                 }
+                // Bloco de informações no canto inferior esquerdo: título, gêneros,
+                // sinopse em uma linha e barra de progresso arrastável.
                 Column(
-                    Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start = 16.dp, end = 90.dp, bottom = 120.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start = 17.dp, end = 111.dp, bottom = 82.dp),
                 ) {
                     Text(
                         vm.title(m),
-                        fontSize = if (com.lumen.app.BuildConfig.TV) 38.sp else 28.sp,
-                        lineHeight = if (com.lumen.app.BuildConfig.TV) 42.sp else 32.sp,
-                        fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        color = Color.White,
+                        fontSize = 21.sp,
+                        lineHeight = 25.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.quietClick { vm.openDetail(m) },
                     )
-                    if (m.genres.isNotEmpty()) Text(m.genres.take(3).joinToString(" • ") { genrePt(it) }, color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
-                    vm.pt(Synopsis.short(m.description))?.let { ExpandableSynopsis(it, m.id) }
+                    val genreLine = (m.genres.take(3).map { genrePt(it) } + typeLabelSingular(m.type)).joinToString(" • ")
+                    Text(
+                        genreLine,
+                        color = Color.White,
+                        fontSize = 13.5.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    vm.pt(com.lumen.app.Synopsis.short(m.description))?.let {
+                        ClipsSynopsis(it, m.id, Modifier.padding(top = 7.dp))
+                    }
                     if (current && clip == null && !vm.trailerPending(m)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Sem trailer disponível para este título.", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 6.dp)) {
+                            Text("Sem trailer disponível para este título.", color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp)
                             Text(
                                 "Tentar de novo",
                                 color = Color.White.copy(alpha = 0.9f),
@@ -273,6 +314,47 @@ fun ClipsScreen(vm: AppViewModel) {
                             )
                         }
                     }
+                    Box(Modifier.padding(top = 10.dp)) {
+                        ClipsProgressRow(ctl, m.id)
+                    }
+                }
+                // Bloco da capa redonda + título condensado, logo acima da barra.
+                Column(
+                    Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 107.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        Modifier.size(84.dp)
+                            .then(
+                                if (BuildConfig.TV) Modifier
+                                    .focusRequester(posterFocus)
+                                    .onFocusChanged { if (it.isFocused) focusedAction = "poster" }
+                                else Modifier,
+                            )
+                            .clip(CircleShape)
+                            .border(1.5.dp, Color.White.copy(alpha = 0.42f), CircleShape)
+                            .quietClick { vm.openDetail(m) },
+                    ) {
+                        Cover(
+                            m.poster ?: m.background, vm.title(m), Modifier.fillMaxSize(),
+                            id = m.id, kind = "poster",
+                            plainDark = com.lumen.app.Artwork.isLive(m.id),
+                        )
+                    }
+                    Text(
+                        vm.title(m).uppercase(Locale("pt", "BR")).replace(" ", "."),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .padding(top = 3.dp)
+                            .graphicsLayer { scaleX = 0.82f }
+                            .quietClick { vm.openDetail(m) },
+                    )
                 }
             }
         }
@@ -281,34 +363,34 @@ fun ClipsScreen(vm: AppViewModel) {
         if (currentPick != null) {
             val inList = vm.inList(currentPick)
             Column(
-                Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 14.dp, bottom = 120.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp),
+                Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 32.dp, bottom = 214.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                SideAction(
-                    if (inList) "check" else "plus", "Lista",
+                GlassCircleButton(
+                    icon = if (sound) "volume" else "mute",
+                    focus = if (BuildConfig.TV) soundFocus else null,
+                    onFocused = { focusedAction = "sound" },
+                ) { TrailerSound.toggle() }
+                GlassCircleButton(
+                    icon = if (inList) "check" else "plus",
                     focus = if (BuildConfig.TV) listFocus else null,
                     onFocused = { focusedAction = "list" },
                 ) { vm.toggleList(currentPick) }
-                SideAction(
-                    "play", "Assistir",
-                    focus = if (BuildConfig.TV) playFocus else null,
-                    onFocused = { focusedAction = "play" },
-                ) { vm.quickPlay(currentPick) }
-                SideAction(
-                    "info", "Detalhes",
-                    focus = if (BuildConfig.TV) infoFocus else null,
-                    onFocused = { focusedAction = "info" },
-                ) { vm.openDetail(currentPick) }
+                GlassCircleButton(
+                    icon = "share",
+                    focus = if (BuildConfig.TV) shareFocus else null,
+                    onFocused = { focusedAction = "share" },
+                ) { vm.share(currentPick) }
+                if (BuildConfig.TV) {
+                    GlassCircleButton(
+                        icon = "play",
+                        focus = playFocus,
+                        onFocused = { focusedAction = "play" },
+                    ) { vm.quickPlay(currentPick) }
+                }
             }
         }
-        Box(
-            Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(14.dp).size(40.dp)
-                .then(if (BuildConfig.TV) Modifier.focusRequester(soundFocus).onFocusChanged { if (it.isFocused) focusedAction = "sound" } else Modifier)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.5f)).bounceClick { TrailerSound.toggle() },
-            contentAlignment = Alignment.Center,
-        ) { LIcon(if (sound) "volume" else "mute", Color.White, 22.dp) }
     }
 }
 
@@ -319,35 +401,122 @@ private fun Modifier.quietClick(enabled: Boolean = true, onClick: () -> Unit): M
     return clickable(interactionSource = source, indication = null, enabled = enabled, onClick = onClick)
 }
 
+/** Botão circular de vidro escuro, com aro claro e brilho suave no topo. */
+@Composable
+private fun GlassCircleButton(
+    icon: String,
+    focus: FocusRequester? = null,
+    onFocused: () -> Unit = {},
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier
+            .size(52.dp)
+            .then(if (focus != null) Modifier.focusRequester(focus) else Modifier)
+            .onFocusChanged { if (it.isFocused) onFocused() }
+            .clip(CircleShape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0x663A3A3A), Color(0x66191919)),
+                ),
+            )
+            .border(
+                1.dp,
+                Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.06f))),
+                CircleShape,
+            )
+            .bounceClick(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        LIcon(icon, Color.White, 26.dp)
+    }
+}
+
+/** Linha da barra de progresso: trilha arrastável + tempo do clipe. */
+@Composable
+private fun ClipsProgressRow(ctl: TrailerController, resetKey: Any?) {
+    var scrub by remember(resetKey) { mutableStateOf<Float?>(null) }
+    val duration = ctl.durationMs
+    val position = ctl.positionMs
+    val frac = scrub ?: if (duration > 0L) (position.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
+    val shownMs = if (scrub != null && duration > 0L) (scrub!! * duration).toLong() else position
+    val totalSec = (shownMs / 1000L).coerceAtLeast(0L)
+    val time = "%d:%02d".format(totalSec / 60L, totalSec % 60L)
+    val track = Color(0xFF4D4D4D)
+    Row(
+        Modifier.fillMaxWidth().height(44.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Canvas(
+            Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .pointerInput(duration, resetKey) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (duration <= 0L) return@awaitEachGesture
+                        var f = (down.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        scrub = f
+                        down.consume()
+                        drag(down.id) { change ->
+                            f = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            scrub = f
+                            change.consume()
+                        }
+                        scrub = null
+                        ctl.seekTo((f * duration).toLong())
+                    }
+                },
+        ) {
+            val cy = size.height / 2f
+            val lineW = 3.dp.toPx()
+            val pad = 4.dp.toPx()
+            val w = (size.width - pad * 2f).coerceAtLeast(1f)
+            val x0 = pad
+            val x = x0 + w * frac
+            drawLine(track, Offset(x0, cy), Offset(x0 + w, cy), strokeWidth = lineW, cap = StrokeCap.Round)
+            if (frac > 0f) {
+                drawLine(Color.White, Offset(x0, cy), Offset(x, cy), strokeWidth = lineW, cap = StrokeCap.Round)
+            }
+            drawCircle(Color.White, radius = 3.6.dp.toPx(), center = Offset(x, cy))
+        }
+        Text(
+            time,
+            color = Color(0xFF909090),
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(46.dp).padding(start = 8.dp),
+        )
+    }
+}
+
 /**
- * Sinopse curta dos Clipes: recolhida em 2 linhas com "... mais" no fim da
- * segunda linha; tocar no texto ou em "mais" expande tudo com animação suave,
- * e tocar de novo recolhe.
+ * Sinopse curta dos Clipes: recolhida em uma linha com "… mais" no fim; tocar
+ * no texto ou em "mais" expande tudo, e tocar de novo recolhe.
  */
 @Composable
-private fun ExpandableSynopsis(text: String, resetKey: Any?) {
+private fun ClipsSynopsis(text: String, resetKey: Any?, modifier: Modifier = Modifier) {
     var expanded by remember(resetKey, text) { mutableStateOf(false) }
     var overflow by remember(resetKey, text) { mutableStateOf(false) }
-    val body = Color.White.copy(alpha = 0.8f)
     Box(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .clipToBounds()
-            .animateContentSize(tween(280))
             .quietClick(enabled = expanded || overflow) { expanded = !expanded },
     ) {
         if (expanded) {
             Column(Modifier.fillMaxWidth()) {
                 Text(
                     text,
-                    color = body,
-                    fontSize = 13.sp,
-                    lineHeight = 17.sp,
+                    color = Color.White,
+                    fontSize = 15.5.sp,
+                    lineHeight = 21.sp,
                 )
                 Text(
                     "menos",
                     color = Color.White,
-                    fontSize = 13.sp,
-                    lineHeight = 17.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.align(Alignment.End).padding(top = 2.dp),
                 )
@@ -356,22 +525,23 @@ private fun ExpandableSynopsis(text: String, resetKey: Any?) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                 Text(
                     text,
-                    color = body,
-                    fontSize = 13.sp,
-                    lineHeight = 17.sp,
-                    maxLines = 2,
+                    color = Color.White,
+                    fontSize = 15.5.sp,
+                    lineHeight = 21.sp,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     onTextLayout = { overflow = it.hasVisualOverflow },
                     modifier = Modifier.weight(1f),
                 )
                 if (overflow) {
                     Text(
-                        "mais",
+                        "… mais",
                         color = Color.White,
-                        fontSize = 13.sp,
-                        lineHeight = 17.sp,
+                        fontSize = 15.5.sp,
+                        lineHeight = 21.sp,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(start = 4.dp),
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 3.dp),
                     )
                 }
             }
@@ -394,25 +564,5 @@ private fun MovingCover(url: String?, name: String, id: String, modifier: Modifi
             id = id, kind = "background", fit = com.lumen.app.Artwork.isLive(id),
             plainDark = com.lumen.app.Artwork.isLive(id),
         )
-    }
-}
-
-@Composable
-private fun SideAction(
-    icon: String,
-    label: String,
-    focus: FocusRequester? = null,
-    onFocused: () -> Unit = {},
-    onClick: () -> Unit,
-) {
-    Column(
-        Modifier
-            .then(if (focus != null) Modifier.focusRequester(focus) else Modifier)
-            .onFocusChanged { if (it.isFocused) onFocused() }
-            .bounceClick(onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        LIcon(icon, Color.White, 28.dp)
-        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
     }
 }

@@ -122,8 +122,7 @@ object SearchRank {
      * 0 nome exato, 1 começa pelo texto, 2 contém o texto, 3 palavras fortes,
      * 4 algumas palavras, 5 apenas semelhante (palavra parcial/parecida).
      */
-    private fun matchOf(m: Meta, qn: String, qts: List<String>): TitleMatch? {
-        val n = norm(m.name)
+    private fun matchName(n: String, qn: String, qts: List<String>): TitleMatch? {
         if (n.isEmpty()) return null
         if (n == qn) return TitleMatch(0, 100.0)
         if (n.startsWith(qn)) return TitleMatch(1, 88.0 - min(8.0, abs(n.length - qn.length) * 0.2))
@@ -139,6 +138,18 @@ object SearchRank {
             hits >= 1 -> TitleMatch(5, 10.0 + 18.0 * bestTok)
             else -> null
         }
+    }
+
+    private fun matchOf(m: Meta, qn: String, qts: List<String>): TitleMatch? {
+        val raw = matchName(norm(m.name), qn, qts)
+        // Títulos oficiais em pt-BR também participam da busca sem mudar a identidade canônica.
+        val local = runCatching { TitleLocalizer.localizeName(m.name, m.id, m.releaseInfo, m.genres) }
+            .getOrDefault(m.name)
+        if (local == m.name) return raw
+        val loc = matchName(norm(local), qn, qts)
+        if (raw == null) return loc
+        if (loc == null) return raw
+        return if (loc.tier < raw.tier || (loc.tier == raw.tier && loc.relevance > raw.relevance)) loc else raw
     }
 
     /** Pontuação de relevância do título para o texto digitado. 0 = não combina. */

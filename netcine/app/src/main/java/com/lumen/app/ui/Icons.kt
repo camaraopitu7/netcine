@@ -72,6 +72,7 @@ private val GLYPHS: Map<String, List<Glyph>> = mapOf(
     "play" to listOf(Glyph("M7 4.5v15a1 1 0 0 0 1.5.9l12-7.5a1 1 0 0 0 0-1.8l-12-7.5A1 1 0 0 0 7 4.5z", true)),
     "pause" to listOf(Glyph("M6 4h4.5v16H6z M13.5 4H18v16h-4.5z", true)),
     "plus" to listOf(Glyph("M12 5v14M5 12h14")),
+    "minus" to listOf(Glyph("M5 12h14")),
     "check" to listOf(Glyph("M5 12.5l4.5 4.5L19 7")),
     // Baixado (igual à referência): quadrado de cantos arredondados com o check dentro.
     "downloaded" to listOf(
