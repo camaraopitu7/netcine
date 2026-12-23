@@ -941,7 +941,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                             )
                         }
                     }
-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black))))
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color.Black)))
                     Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.6f), 0.6f to Color.Transparent)))
                     Column(
                         Modifier.align(Alignment.BottomStart).padding(start = TV_SIDE.dp, bottom = 22.dp).fillMaxWidth(0.6f),
