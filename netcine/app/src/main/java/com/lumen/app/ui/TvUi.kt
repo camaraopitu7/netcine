@@ -875,8 +875,11 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
         }
         trailerControls = false
     }
+    // Controles somem sozinhos depois do tempo padrão, tocando ou pausado na mão.
+    // Se o foco estiver no botão do trailer, hideTrailerControls() devolve o foco
+    // ao botão principal antes de esconder; sobre a capa quem aparece é o botão com anel.
     LaunchedEffect(trailerControls, trailerPaused, trailerTouch, trailerStarted, trailerPlayFocused, trailerVisible) {
-        if (trailerStarted && trailerControls && trailerPlaying && !trailerPlayFocused) {
+        if (trailerStarted && trailerControls && trailerVisible) {
             delay(4000)
             hideTrailerControls()
         }
@@ -916,8 +919,9 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                                     controller = trailerCtl,
                                     onFailed = { vm.trailerFailed(m, activeClip) },
                                 )
-                                if (trailerPaused || !trailerVisible) {
-                                    // Pausado: fundo volta à capa padrão do título.
+                                if (!trailerVisible) {
+                                    // Capa só fora de foco; pausado na mão em foco fica o frame
+                                    // parado do trailer no segundo em que pausou.
                                     Cover(
                                         m.background ?: m.poster, vm.title(m.name), Modifier.fillMaxSize(),
                                         fallbackUrl = Artwork.poster(m.poster), id = m.id, kind = "background",
@@ -931,8 +935,11 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                                 paused = trailerPaused || !trailerVisible,
                                 controlsShown = trailerControls,
                                 soundOn = sound,
+                                cover = !trailerStarted || !trailerVisible,
                                 onTap = {
-                                    if (trailerControls && trailerStarted) hideTrailerControls() else touchTrailer()
+                                    if (trailerStarted && trailerVisible) {
+                                        if (trailerControls) hideTrailerControls() else touchTrailer()
+                                    }
                                 },
                                 onTogglePause = {
                                     if (!trailerStarted) {

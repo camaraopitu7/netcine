@@ -318,10 +318,11 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
     LaunchedEffect(trailerOn, trailerStarted, trailerPaused, trailerPlaying, m.id) {
         if (trailerOn && trailerStarted && !trailerPaused && trailerPlaying) vm.trailerSeen(m)
     }
-    // Os controles do trailer somem sozinhos depois de alguns segundos tocando;
-    // parado (inclusive na capa antes de começar), eles ficam na tela até a pessoa continuar.
+    // Os controles do trailer somem sozinhos depois de alguns segundos, tocando ou
+    // pausado na mão em foco (aí fica só o frame parado do trailer). Na capa, quem
+    // fica na tela é o botão com anel, fora deste bloco.
     LaunchedEffect(trailerControls, trailerPaused, trailerPlaying, trailerTouch, trailerVisible, trailerStarted) {
-        if (trailerStarted && trailerControls && !trailerPaused && trailerPlaying) {
+        if (trailerStarted && trailerControls && trailerPlaying) {
             delay(4000)
             trailerControls = false
         }
@@ -380,10 +381,10 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                                         controller = trailerCtl,
                                         onFailed = { vm.trailerFailed(m, activeClip) },
                                     )
-                                    if (trailerPaused || !trailerVisible) {
-                                        // Pausado (na mão ou por sair da tela): o fundo volta a ser
-                                        // a capa padrão do título, e o player preparado fica coberto
-                                        // para retomar quase na hora ao tocar no play.
+                                    if (!trailerVisible) {
+                                        // Só fora de foco (ao rolar) o fundo volta a ser a arte padrão
+                                        // do título. Pausado na mão em foco, o próprio frame do trailer
+                                        // fica parado no segundo em que pausou.
                                         Cover(
                                             m.background ?: m.poster, vm.title(m.name), Modifier.fillMaxSize(),
                                             fallbackUrl = if (Artwork.isChannel(m)) Artwork.background(m.background) else Artwork.poster(m.poster),
@@ -403,8 +404,11 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                                     paused = trailerPaused || !trailerVisible,
                                     controlsShown = trailerControls,
                                     soundOn = sound,
+                                    cover = !trailerStarted || !trailerVisible,
                                     onTap = {
-                                        if (trailerControls && trailerStarted) trailerControls = false else touchTrailer()
+                                        if (trailerStarted && trailerVisible) {
+                                            if (trailerControls) trailerControls = false else touchTrailer()
+                                        }
                                     },
                                     onTogglePause = {
                                         val actuallyPlaying = trailerStarted && trailerPlaying && !trailerPaused

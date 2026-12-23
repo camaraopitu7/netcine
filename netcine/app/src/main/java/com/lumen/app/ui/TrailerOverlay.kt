@@ -62,6 +62,8 @@ fun TrailerOverlay(
     onSeek: (Long) -> Unit,
     onInteract: () -> Unit,
     onPlayFocusChanged: (Boolean) -> Unit = {},
+    /** Capa à mostra (fora de foco ou antes de iniciar): o botão com anel aparece sobre ela. */
+    cover: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val tap by rememberUpdatedState(onTap)
@@ -87,10 +89,10 @@ fun TrailerOverlay(
             val duration = controller.durationMs
             // Escurecida leve só sobre o trailer para os controles se destacarem.
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.34f))) {
-                // Tocando: o botão central de pausar aparece só com os controles.
-                // Pausado: o botão com anel fica sempre visível (fora deste bloco),
-                // então aqui só entra o de pausar enquanto o vídeo está rodando.
-                if (!paused) {
+                // Com os controles à mostra (tocando ou pausado na mão em foco), o
+                // botão central é o de sempre: só o ícone branco de pausar/continuar,
+                // sem anel. Sobre a capa quem aparece é o botão com anel (abaixo).
+                if (!cover) {
                     Box(
                         Modifier.align(Alignment.Center)
                             .size(if (BuildConfig.TV) 96.dp else 76.dp)
@@ -99,7 +101,11 @@ fun TrailerOverlay(
                             .playAction(onTogglePause, onPlayFocusChanged),
                         contentAlignment = Alignment.Center,
                     ) {
-                        LIcon("pause", Color.White, if (BuildConfig.TV) 60.dp else 42.dp)
+                        LIcon(
+                            if (paused) "play" else "pause",
+                            Color.White,
+                            if (BuildConfig.TV) 60.dp else 42.dp,
+                        )
                     }
                 }
 
@@ -153,10 +159,11 @@ fun TrailerOverlay(
             }
         }
 
-        // Pausado (na mão ou com a prévia automática desligada): o botão central
-        // com anel ao redor fica sempre presente sobre a capa, sem sumir com os
-        // controles. O anel é um pouco mais suave que o da referência.
-        if (paused) {
+        // Capa à mostra (fora de foco ao rolar ou com a prévia automática desligada
+        // antes de iniciar): o botão central com anel fica sempre presente sobre a
+        // capa, sem sumir com os controles. Pausado na mão em foco o anel NÃO entra:
+        // fica o frame parado do trailer e, com os controles abertos, o botão normal.
+        if (cover) {
             Box(
                 Modifier.align(Alignment.Center)
                     .size(if (BuildConfig.TV) 84.dp else 62.dp)
