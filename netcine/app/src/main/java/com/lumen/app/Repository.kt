@@ -22,9 +22,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 // Teto por add-on na busca de fontes. O player abre no primeiro que responder;
-// quem passar disso fica de fora para não segurar o "Assistir". O limite não é
-// curto demais para não descartar o FenixFlix em redes móveis lentas.
-const val STREAM_ADDON_TIMEOUT_MS = 7_500L
+// quem passar disso fica de fora para não segurar o "Assistir". Com a fila maior
+// e a ordenação por saúde, 5 s é suficiente para os add-ons bons e rápidos.
+const val STREAM_ADDON_TIMEOUT_MS = SpeedTuning.STREAM_ADDON_TIMEOUT_MS
 
 const val CINEMETA = "https://v3-cinemeta.strem.io/manifest.json"
 const val OPENSUBTITLES = "https://opensubtitles-v3.strem.io/manifest.json"
@@ -220,7 +220,11 @@ class Repository(private val context: Context) {
     private val gate = Semaphore(8)
 
     // As fontes têm fila própria: não ficam atrás dos catálogos da tela inicial.
-    private val streamGate = Semaphore(10)
+    // O tamanho cobre todos os add-ons padrão, então eles largam juntos.
+    private val streamGate = Semaphore(SpeedTuning.STREAM_GATE)
+
+    // Latência e falhas por add-on, aprendidas neste aparelho (fase 2).
+    private val addonHealth = AddonHealthStore(prefs)
 
     // O tempo começa a contar depois da vez na fila: um add-on que esperou a vez
     // ainda ganha os seus segundos, e o limite vale para a chamada de verdade.
@@ -282,13 +286,17 @@ class Repository(private val context: Context) {
         val remote = installedUrls()
             .map { url ->
                 async {
+                    val t0 = System.nanoTime()
                     val fetched = runCatching {
                         limited(8_000) { AddonApi.fetchManifestWithRaw(url) }
                     }.getOrNull()
+                    val elapsed = (System.nanoTime() - t0) / 1_000_000L
                     if (fetched != null) {
+                        addonHealth.record(fetched.first.transportUrl, elapsed, ok = true)
                         cacheManifest(fetched.first.transportUrl, fetched.second)
                         fetched.first
                     } else {
+                        addonHealth.record(url, elapsed, ok = false)
                         cachedAddon(url) ?: offlineAddon(url)
                     }
                 }
@@ -483,10 +491,21 @@ class Repository(private val context: Context) {
         put("posterShape", m.posterShape ?: JSONObject.NULL)
     }
 
+    /** Idade do catálogo guardado em disco (Long.MAX_VALUE quando ainda não existe). */
+    private fun catalogAgeMs(ref: CatalogRef): Long {
+        val f = catalogFile(ref)
+        if (!f.exists()) return Long.MAX_VALUE
+        return (System.currentTimeMillis() - f.lastModified()).coerceAtLeast(0L)
+    }
+
     /** Lê da memória do aparelho a última lista de um catálogo da tela inicial. */
     private fun cachedCatalog(ref: CatalogRef): List<Meta> = runCatching {
         val f = catalogFile(ref)
         if (!f.exists() || f.length() > 5_000_000L) return emptyList()
+        // Stale-while-revalidate: o catálogo guardado vale por até 14 dias; a
+        // atualização em segundo plano decide quando buscar de novo.
+        val age = (System.currentTimeMillis() - f.lastModified()).coerceAtLeast(0L)
+        if (age > SpeedTuning.catalogCache.maxStaleMs) return emptyList()
         val arr = JSONArray(f.readText())
         val out = ArrayList<Meta>()
         for (i in 0 until arr.length()) {
@@ -505,12 +524,74 @@ class Repository(private val context: Context) {
         }
     }
 
-    /** Linhas da tela inicial já guardadas, para aparecerem antes da internet responder. */
-    suspend fun cachedHomeRows(addons: List<Addon>): List<HomeRow> = withContext(Dispatchers.IO) {
-        homeCatalogs(addons).mapNotNull { ref ->
+    /** Linhas guardadas da Home e a idade de cada uma (para decidir o que revalidar). */
+    class CachedHomeState(val rows: List<HomeRow>, val ages: Map<String, Long>)
+
+    suspend fun cachedHomeState(addons: List<Addon>): CachedHomeState = withContext(Dispatchers.IO) {
+        val rows = ArrayList<HomeRow>()
+        val ages = HashMap<String, Long>()
+        homeCatalogs(addons).forEach { ref ->
+            val title = rowTitle(ref)
+            ages[title] = catalogAgeMs(ref)
             val items = cachedCatalog(ref)
-            if (items.isEmpty()) null else HomeRow(rowTitle(ref), items)
+            if (items.isNotEmpty()) rows += HomeRow(title, items)
         }
+        CachedHomeState(rows, ages)
+    }
+
+    /** Idade de cada catálogo da Home em disco, sem reler o JSON (barato para decidir o que revalidar). */
+    suspend fun cachedCatalogAges(addons: List<Addon>): Map<String, Long> = withContext(Dispatchers.IO) {
+        val ages = HashMap<String, Long>()
+        homeCatalogs(addons).forEach { ref -> ages[rowTitle(ref)] = catalogAgeMs(ref) }
+        ages
+    }
+
+    /** Linhas da tela inicial já guardadas, para aparecerem antes da internet responder. */
+    suspend fun cachedHomeRows(addons: List<Addon>): List<HomeRow> = cachedHomeState(addons).rows
+
+    // ---- catálogo editorial canônico (JSON estático, fase 5)
+
+    private fun canonicalAssetRows(): List<HomeRow> = runCatching {
+        val raw = context.assets.open(CanonicalCatalog.ASSET_NAME)
+            .bufferedReader().use { it.readText() }
+        CanonicalCatalog.parse(raw)
+    }.getOrDefault(emptyList())
+
+    private fun canonicalCachedRows(): List<HomeRow> = runCatching {
+        val f = java.io.File(context.filesDir, CanonicalCatalog.CACHE_FILE)
+        if (!f.exists() || f.length() > 3_000_000L) return emptyList()
+        val raw = f.readText()
+        val rows = CanonicalCatalog.parse(raw)
+        rows
+    }.getOrDefault(emptyList())
+
+    /** Fileiras editoriais disponíveis agora: cache atualizado em disco ou o JSON embutido no APK. */
+    suspend fun canonicalRows(): List<HomeRow> = withContext(Dispatchers.IO) {
+        canonicalCachedRows().ifEmpty { canonicalAssetRows() }
+    }
+
+    /**
+     * Revalida o catálogo canônico contra o arquivo estático publicado (GitHub).
+     * Só age quando o cache tem mais de [CanonicalCatalog.REFRESH_AFTER_MS] horas
+     * ou não existe; nunca bloqueia a Home por muito tempo e cai no embutido se falhar.
+     */
+    suspend fun refreshCanonicalCatalog(): List<HomeRow>? = withContext(Dispatchers.IO) {
+        val file = java.io.File(context.filesDir, CanonicalCatalog.CACHE_FILE)
+        val now = System.currentTimeMillis()
+        val needs = !file.exists() || now - file.lastModified() > CanonicalCatalog.REFRESH_AFTER_MS
+        if (!needs) return@withContext null
+        val raw = runCatching {
+            withTimeoutOrNull(4_000) { Http.get(CanonicalCatalog.REMOTE_URL, retries = 1) }
+        }.getOrNull() ?: return@withContext null
+        val rows = CanonicalCatalog.parse(raw)
+        if (rows.isEmpty()) return@withContext null
+        val current = canonicalCachedRows().ifEmpty { canonicalAssetRows() }
+        if (rows == current) {
+            runCatching { file.writeText(raw) }
+            return@withContext null
+        }
+        runCatching { file.writeText(raw) }.getOrElse { return@withContext null }
+        rows
     }
 
     fun rowTitle(ref: CatalogRef): String {
@@ -941,7 +1022,10 @@ class Repository(private val context: Context) {
      * O último lote vem com final = true.
      */
     fun streamsFlow(addons: List<Addon>, type: String, id: String): Flow<StreamsResult> = channelFlow {
-        val asked = pick(addons, "stream", type, id)
+        val flowStart = System.nanoTime()
+        val candidates = pick(addons, "stream", type, id)
+        val health = addonHealth.snapshot(candidates.map { it.transportUrl })
+        val asked = AddonHealthPolicy.sort(candidates, { it.transportUrl }, health)
         if (asked.isEmpty()) {
             send(StreamsResult(emptyList(), 0, 0, 0, final = true))
             return@channelFlow
@@ -961,6 +1045,7 @@ class Repository(private val context: Context) {
         coroutineScope {
             asked.forEach { a ->
                 launch {
+                    val t0 = System.nanoTime()
                     val r = try {
                         if (a.builtin) {
                             runCatching {
@@ -977,6 +1062,13 @@ class Repository(private val context: Context) {
                         // Um add-on fora do ar não pode derrubar o app nem os outros add-ons.
                         null
                     }
+                    val elapsed = (System.nanoTime() - t0) / 1_000_000L
+                    if (!a.builtin) {
+                        addonHealth.record(a.transportUrl, elapsed, ok = r != null)
+                        PerfMetrics.record("stream.addon.${a.name}", elapsed)
+                    }
+                    var firstResponse = false
+                    var lastResponse = false
                     val snap = synchronized(lock) {
                         if (r == null) {
                             failed++
@@ -991,12 +1083,16 @@ class Repository(private val context: Context) {
                             rankedCache = rankStreams(raw)
                             rankedCount = raw.size
                         }
+                        firstResponse = done == 1
+                        lastResponse = done == asked.size
                         StreamsResult(
                             rankedCache, asked.size, torrents, failed, others,
                             final = done == asked.size,
                             pendingAd = adAsked - adDone,
                         )
                     }
+                    if (firstResponse) PerfMetrics.record("streams.first_ms", (System.nanoTime() - flowStart) / 1_000_000L)
+                    if (lastResponse) PerfMetrics.record("streams.final_ms", (System.nanoTime() - flowStart) / 1_000_000L)
                     send(snap)
                 }
             }

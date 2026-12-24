@@ -1,0 +1,81 @@
+package com.lumen.app
+
+/** Resultado da consulta a um cache com TTL curto + revalidação em segundo plano. */
+enum class CacheVerdict { MISS, FRESH, REFRESH, STALE, EXPIRED }
+
+/**
+ * Política de cache estilo "stale-while-revalidate": até [softTtlMs] o valor é
+ * usado sem tocar na rede; entre [softTtlMs] e [maxStaleMs] ele ainda é servido
+ * na hora, mas uma atualização é disparada em segundo plano; depois disso, só
+ * uma busca nova resolve.
+ */
+class CachePolicy(
+    val softTtlMs: Long,
+    val hardTtlMs: Long,
+    val maxStaleMs: Long,
+) {
+    init {
+        require(softTtlMs >= 0L && softTtlMs <= hardTtlMs && hardTtlMs <= maxStaleMs) {
+            "TTLs inválidos: $softTtlMs / $hardTtlMs / $maxStaleMs"
+        }
+    }
+
+    fun verdict(ageMs: Long, present: Boolean = true): CacheVerdict {
+        if (!present) return CacheVerdict.MISS
+        // Relógio andou para trás: trata como recente em vez de descartar.
+        if (ageMs < 0L) return CacheVerdict.FRESH
+        return when {
+            ageMs <= softTtlMs -> CacheVerdict.FRESH
+            ageMs <= hardTtlMs -> CacheVerdict.REFRESH
+            ageMs <= maxStaleMs -> CacheVerdict.STALE
+            else -> CacheVerdict.EXPIRED
+        }
+    }
+
+    /** Pode ser servido na hora? */
+    fun usable(verdict: CacheVerdict): Boolean =
+        verdict == CacheVerdict.FRESH || verdict == CacheVerdict.REFRESH || verdict == CacheVerdict.STALE
+
+    /** Deve disparar atualização em segundo plano? */
+    fun needsRefresh(verdict: CacheVerdict): Boolean =
+        verdict == CacheVerdict.REFRESH || verdict == CacheVerdict.STALE
+
+    fun needsRefresh(ageMs: Long, present: Boolean = true): Boolean = needsRefresh(verdict(ageMs, present))
+}
+
+/** Ajustes de tempo das fontes, trailers e caches (valores únicos para app e testes). */
+object SpeedTuning {
+    // Fontes: teto por add-on depois de entrar na fila e fila maior que os 12
+    // add-ons padrão, para que todos larguem juntos.
+    const val STREAM_ADDON_TIMEOUT_MS = 5_000L
+    const val STREAM_GATE = 12
+    const val WARM_STREAMS_TIMEOUT_MS = 12_000L
+    const val FIRST_STREAMS_TIMEOUT_MS = 7_000L
+    // Esperas curtas quando já existe uma fonte tocável (torrent/dublado).
+    const val DUB_WAIT_MS = 1_400L
+    const val DIRECT_WAIT_MS = 2_000L
+
+    // Cache de links de vídeo: renovado cedo e servido vencido por até 25 min.
+    val streamsCache = CachePolicy(
+        softTtlMs = 2 * 60_000L,
+        hardTtlMs = 4 * 60_000L,
+        maxStaleMs = 25 * 60_000L,
+    )
+
+    // Catálogos da Home: evita rebuscar tudo ao reabrir o app em poucos minutos.
+    val catalogCache = CachePolicy(
+        softTtlMs = 5 * 60_000L,
+        hardTtlMs = 30 * 60_000L,
+        maxStaleMs = 14 * 24 * 3600_000L,
+    )
+
+    // Lista de trailers: fica guardada por até 14 dias, revalidando após 2 dias.
+    val trailerListCache = CachePolicy(
+        softTtlMs = 2 * 24 * 3600_000L,
+        hardTtlMs = 7 * 24 * 3600_000L,
+        maxStaleMs = 14 * 24 * 3600_000L,
+    )
+
+    // Endereço de trailer: renova quando faltam menos de 5 min para expirar.
+    const val TRAILER_STREAM_REFRESH_WINDOW_MS = 5 * 60_000L
+}

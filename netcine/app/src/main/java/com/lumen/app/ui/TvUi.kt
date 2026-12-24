@@ -372,6 +372,7 @@ private fun TvPosterRow(list: List<Meta>, vm: AppViewModel, memory: TvFocusMemor
             PosterCard(
                 m, Modifier.width(if (channels) 230.dp else 150.dp), fixedLandscape = channels,
                 focusMemory = memory, focusKey = "$rowKey:${metaKey(m)}", title = vm.title(m),
+                onFocused = { vm.preloadClip(m) },
             ) { vm.openDetail(m) }
         }
     }
@@ -541,7 +542,7 @@ fun TvSearchScreen(vm: AppViewModel) {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     gridItems(shown, key = { metaKey(it) }, contentType = { "poster" }) { m ->
-                        PosterCard(m, Modifier.fillMaxWidth(), focusMemory = memory, focusKey = "s:${metaKey(m)}", title = vm.title(m)) { vm.openDetail(m) }
+                        PosterCard(m, Modifier.fillMaxWidth(), focusMemory = memory, focusKey = "s:${metaKey(m)}", title = vm.title(m), onFocused = { vm.preloadClip(m) }) { vm.openDetail(m) }
                     }
                 }
             }
@@ -626,8 +627,8 @@ fun TvMyNetcine(vm: AppViewModel) {
                     TvRowTitle("Minha lista")
                     LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         items(list, key = { metaKey(it) }) { m ->
-                            if (m == list.first()) PosterCard(m, Modifier.width(400.dp), fixedLandscape = true, focusMemory = memory, focusKey = "l:${metaKey(m)}", title = vm.title(m)) { vm.openDetail(m) }
-                            else PosterCard(m, Modifier.width(150.dp), focusMemory = memory, focusKey = "l:${metaKey(m)}", title = vm.title(m)) { vm.openDetail(m) }
+                            if (m == list.first()) PosterCard(m, Modifier.width(400.dp), fixedLandscape = true, focusMemory = memory, focusKey = "l:${metaKey(m)}", title = vm.title(m), onFocused = { vm.preloadClip(m) }) { vm.openDetail(m) }
+                            else PosterCard(m, Modifier.width(150.dp), focusMemory = memory, focusKey = "l:${metaKey(m)}", title = vm.title(m), onFocused = { vm.preloadClip(m) }) { vm.openDetail(m) }
                         }
                     }
                     val f = list.first()
@@ -669,7 +670,7 @@ fun TvMyNetcine(vm: AppViewModel) {
                 LazyRow(contentPadding = PaddingValues(horizontal = TV_SIDE.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(histUnique, key = { it.key }, contentType = { "recent" }) { e ->
                         val m = e.toMeta()
-                        PosterCard(m, Modifier.width(230.dp), fixedLandscape = true, focusMemory = memory, focusKey = "h:${e.key}", title = vm.title(m)) { vm.openDetail(m) }
+                        PosterCard(m, Modifier.width(230.dp), fixedLandscape = true, focusMemory = memory, focusKey = "h:${e.key}", title = vm.title(m), onFocused = { vm.preloadClip(m) }) { vm.openDetail(m) }
                     }
                 }
             }

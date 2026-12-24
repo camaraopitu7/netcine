@@ -182,6 +182,8 @@ dependencies {
 
     // Testes: regras de trailer na JVM e fluxo completo no emulador Android.
     testImplementation("junit:junit:4.13.2")
+    // Implementação real de org.json para os testes JVM (o android.jar só tem stubs).
+    testImplementation("org.json:json:20240303")
     androidTestImplementation(platform("androidx.compose:compose-bom:2025.10.01"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

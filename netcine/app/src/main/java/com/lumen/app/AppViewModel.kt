@@ -144,6 +144,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var addons by mutableStateOf(listOf(ArchiveSource.addon)); private set
     var homeRows by mutableStateOf<List<HomeRow>>(emptyList()); private set
     var homeLoading by mutableStateOf(true); private set
+    // Fileiras editoriais canônicas (JSON estático): ficam no topo da Home e
+    // servem de catálogo de emergência mesmo sem add-ons.
+    private var canonicalRows: List<HomeRow> = emptyList()
     var homeFilter by mutableStateOf<String?>(null)    // null, "series", "movie", "list"
     // Estado da abertura preservado ao trocar de aba: não recria o destaque nem
     // as linhas "Porque você..." a cada volta ao Início.
@@ -361,13 +364,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // Lidas e escritas por corrotinas diferentes (detalhe, player, catálogos).
     private val streamCache = ConcurrentHashMap<String, List<StreamItem>>()
     private val streamCacheAt = ConcurrentHashMap<String, Long>()
-    private val streamCacheTtl = 10 * 60 * 1000L
+    private val streamRefreshJobs = ConcurrentHashMap<String, Job>()
 
-    /** Cache de fontes com validade curta: links de alguns add-ons (FenixFlix) expiram. */
+    /** Idioma de áudio preferido do perfil é português (padrão). */
+    private fun prefersPtAudio(): Boolean = ProfilePrefs.audioLang(user?.name) == "pt"
+
+    /** Espera curta por uma fonte dublada antes de começar com uma fonte em outro idioma. */
+    private val dubWaitMs = SpeedTuning.DUB_WAIT_MS
+
+    /** Espera curta por um link direto quando só chegaram torrents; direto tem prioridade. */
+    private val directWaitMs = SpeedTuning.DIRECT_WAIT_MS
+
+    /**
+     * Cache de fontes com validade curta (links de alguns add-ons, como o
+     * FenixFlix, expiram). Até [SpeedTuning.streamsCache] softTtl é usado direto;
+     * depois disso ainda é servido na hora enquanto uma renovação roda em segundo
+     * plano (stale-while-revalidate), até o limite de 25 min.
+     */
     private fun cachedStreamList(key: String): List<StreamItem>? {
         val list = streamCache[key] ?: return null
         val at = streamCacheAt[key] ?: 0L
-        if (System.currentTimeMillis() - at > streamCacheTtl) {
+        val verdict = SpeedTuning.streamsCache.verdict(System.currentTimeMillis() - at)
+        if (!SpeedTuning.streamsCache.usable(verdict)) {
             streamCache.remove(key)
             streamCacheAt.remove(key)
             return null
@@ -375,14 +393,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return list
     }
 
-    /** Idioma de áudio preferido do perfil é português (padrão). */
-    private fun prefersPtAudio(): Boolean = ProfilePrefs.audioLang(user?.name) == "pt"
+    private fun streamCacheNeedsRefresh(key: String): Boolean {
+        val at = streamCacheAt[key] ?: return false
+        return SpeedTuning.streamsCache.needsRefresh(System.currentTimeMillis() - at)
+    }
 
-    /** Espera curta por uma fonte dublada antes de começar com uma fonte em outro idioma. */
-    private val dubWaitMs = 2_500L
-
-    /** Espera curta por um link direto quando só chegaram torrents; direto tem prioridade. */
-    private val directWaitMs = 3_500L
+    /** Renova a lista de fontes em segundo plano sem tirar o cache que já está pronto. */
+    private fun refreshStreamsInBackground(key: String, type: String, id: String) {
+        if (streamWaiters[key]?.isActive == true) return
+        if (streamRefreshJobs[key]?.isActive == true) return
+        val job = viewModelScope.launch(safeHandler) {
+            try {
+                withTimeoutOrNull(SpeedTuning.WARM_STREAMS_TIMEOUT_MS) {
+                    repo.streamsFlow(addons, type, id).collect { r ->
+                        streamInfo[key] = r
+                        if (r.items.isNotEmpty()) putStreamCache(key, r.items)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+        streamRefreshJobs[key] = job
+        job.invokeOnCompletion { streamRefreshJobs.remove(key, job) }
+    }
 
     private fun putStreamCache(key: String, items: List<StreamItem>) {
         streamCache[key] = items
@@ -1398,6 +1433,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Já encontrado: não repete a busca. Se for fallback e a tela pediu a busca
         // completa, tenta subir para dublado em segundo plano sem atrasar o play.
         if (!cachedId.isNullOrEmpty()) {
+            trailerClip(m)?.let { warmTrailerStream(it) }
             if (!fast) upgradeTrailerIfNeeded(m)
             return
         }
@@ -1411,6 +1447,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             updateTrailerSlot(key) { it.copy(id = c.id) }
             trailerMissAt.remove(key)
             trailerMissTtl.remove(key)
+            warmTrailerStream(c)
             if (!fast) upgradeTrailerIfNeeded(m)
             return
         }
@@ -1419,17 +1456,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (trailerListCache[key] == null) {
             val failedNow = trailerFailedIds[key]
             // A preferência guardada é JSON: ler e filtrar fora da thread principal.
-            val saved = withContext(Dispatchers.IO) {
+            val savedState = withContext(Dispatchers.IO) {
                 TrailerSources.cachedList(key)
                     ?.filter {
                         failedNow?.contains(it.id) != true && !isPromoOrAnnouncement(it) &&
                             !it.spam && !isSpanishClip(it)
                     }
-                    ?.let { bestLanguageClips(it) }
+                    ?.let { bestLanguageClips(it) } to TrailerSources.cachedListNeedsRefresh(key)
             }
+            val saved = savedState?.first
             if (!saved.isNullOrEmpty()) {
                 publishTrailerList(key, saved)
-                if (!fast) upgradeTrailerIfNeeded(m)
+                // Stale-while-revalidate: lista antiga abre na hora e é revalidada
+                // em segundo plano (sem travar o primeiro clipe nem o player).
+                if (savedState?.second == true) {
+                    refreshTrailerListInBackground(m)
+                } else if (!fast) {
+                    upgradeTrailerIfNeeded(m)
+                }
                 return
             }
         }
@@ -1462,12 +1506,44 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Já resolve o primeiro endereço (e o reserva, em paralelo) para o trailer abrir rápido. */
+    /** Já resolve o clipe atual e os dois seguintes (em paralelo) para abrir rápido. */
     private fun prefetchTrailerStreams(list: List<TrailerClip>) {
-        list.take(2).forEach { clip ->
-            viewModelScope.launch(safeHandler) {
-                awaitPlaybackIdle()
-                runCatching { TrailerSources.resolve(clip) }
+        list.take(3).forEach { clip -> warmTrailerStream(clip) }
+    }
+
+    /**
+     * Garante o endereço tocável de um clipe; se o endereço guardado está perto
+     * de expirar (ou não existe), resolve/renova em segundo plano sem travar a tela.
+     */
+    private fun warmTrailerStream(clip: TrailerClip) {
+        val cached = TrailerSources.cached(clip.id)
+        if (cached != null && !TrailerSources.needsRefresh(clip.id)) return
+        viewModelScope.launch(safeHandler) {
+            awaitPlaybackIdle()
+            runCatching { TrailerSources.resolve(clip, refresh = cached != null) }
+        }
+    }
+
+    private val trailerListRefreshing = ConcurrentHashMap.newKeySet<String>()
+
+    /** Revalida em segundo plano uma lista de trailers guardada há alguns dias. */
+    private fun refreshTrailerListInBackground(m: Meta) {
+        val key = trailerKey(m)
+        if (!trailerListRefreshing.add(key)) return
+        viewModelScope.launch(safeHandler) {
+            try {
+                val out = buildTrailerList(m)
+                if (out.isNotEmpty()) {
+                    trailerListCache[key] = bestLanguageClips(dedupeClips(out))
+                    publishTrailerList(key, out)
+                    prefetchTrailerStreams(out)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Mantém a lista antiga; tenta de novo na próxima abertura.
+            } finally {
+                trailerListRefreshing.remove(key)
             }
         }
     }
@@ -1498,7 +1574,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * continua acontecendo só nos detalhes, sem inundar a rede durante o swipe.
      */
     fun preloadClips(items: List<Meta>) {
-        items.forEach { m -> warmTrailer(m, fast = true) }
+        // O clipe atual ganha também a rodada completa (dublado); os próximos
+        // ficam prontos com a rodada curta para a troca ser instantânea.
+        items.forEachIndexed { i, m -> warmTrailer(m, fast = true, upgrade = i == 0) }
+    }
+
+    /** Esquenta um título no foco da TV (controle remoto) sem esperar a abertura do detalhe. */
+    fun preloadClip(m: Meta) {
+        warmTrailer(m, fast = true)
     }
 
     /** Aquece um título para o feed de clipes: procura o trailer e já resolve o stream. */
@@ -1506,15 +1589,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (Artwork.isChannel(m) || m.name.isBlank()) return
         val key = trailerKey(m)
         if (!warmedTrailers.add(key)) {
-            // Já aquecido: garante só o endereço, caso o trailer já tenha chegado.
+            // Já aquecido: garante só o endereço, caso o trailer já tenha chegado
+            // ou o endereço guardado esteja perto de expirar.
             trailerClip(m)?.let { c ->
                 if (upgrade && !isDubbed(c)) upgradeTrailerIfNeeded(m)
-                if (TrailerSources.cached(c.id) == null) {
-                    viewModelScope.launch(safeHandler) {
-                        awaitPlaybackIdle()
-                        runCatching { TrailerSources.resolve(c) }
-                    }
-                }
+                warmTrailerStream(c)
             }
             return
         }
@@ -1533,10 +1612,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 warmedTrailers.remove(key)
             } else {
                 if (upgrade && !isDubbed(c)) upgradeTrailerIfNeeded(m)
-                if (TrailerSources.cached(c.id) == null) {
-                    awaitPlaybackIdle()
-                    runCatching { TrailerSources.resolve(c) }
-                }
+                warmTrailerStream(c)
             }
         }
     }
@@ -2421,7 +2497,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // Primeiro as linhas guardadas: a tela acende preenchida, sem esqueleto cinza.
             // A junção canônica varre centenas de títulos e fica fora da thread principal.
             val cachedRaw = runCatching { repo.cachedHomeRows(addons) }.getOrDefault(emptyList())
-            val cachedRows = withContext(Dispatchers.Default) { dedupeHomeRows(cachedRaw) }
+            val editorial = runCatching { repo.canonicalRows() }.getOrDefault(emptyList())
+            val cachedRows = withContext(Dispatchers.Default) {
+                CanonicalCatalog.mergeInto(editorial, dedupeHomeRows(cachedRaw))
+            }
             if (cachedRows.isNotEmpty() && homeRows.isEmpty()) {
                 homeRows = cachedRows
                 homeLoading = false
@@ -2456,6 +2535,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun loadHome() {
+        val began = System.currentTimeMillis()
         if (homeRows.isEmpty()) homeLoading = true
         val refs = repo.homeCatalogs(addons)
         val done = ConcurrentHashMap<Int, HomeRow>()
@@ -2464,18 +2544,52 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val i = refs.indexOfFirst { repo.rowTitle(it) == row.title }
             if (i >= 0) done[i] = row
         }
-        if (homeRows.isEmpty()) {
-            val cachedRaw = runCatching { repo.cachedHomeRows(addons) }.getOrDefault(emptyList())
-            val cachedRows = withContext(Dispatchers.Default) { dedupeHomeRows(cachedRaw) }
+        // Catálogo editorial canônico: disponível na hora (arquivo em disco ou
+        // embutido no APK) e mesclado no topo das fileiras dos add-ons.
+        canonicalRows = runCatching { repo.canonicalRows() }.getOrDefault(emptyList()).ifEmpty { canonicalRows }
+        var firstRowsRecorded = false
+        val cachedState = if (homeRows.isEmpty()) {
+            runCatching { repo.cachedHomeState(addons) }.getOrNull()
+        } else null
+        if (cachedState != null) {
+            val cachedRaw = cachedState.rows
+            val cachedRows = withContext(Dispatchers.Default) {
+                CanonicalCatalog.mergeInto(canonicalRows, dedupeHomeRows(cachedRaw))
+            }
             if (cachedRows.isNotEmpty()) {
                 homeRows = cachedRows
                 homeLoading = false
+                PerfMetrics.record("home.cache_ms", System.currentTimeMillis() - began)
+                PerfMetrics.record("home.first_rows_ms", System.currentTimeMillis() - began)
+                firstRowsRecorded = true
                 refreshRecs(250, force = false)
+                // As linhas guardadas já aparecem na hora; as antigas continuam na
+                // fila de busca para serem revalidadas em segundo plano.
+                cachedRaw.forEach { row ->
+                    val i = refs.indexOfFirst { repo.rowTitle(it) == row.title }
+                    if (i >= 0) done[i] = row
+                }
             }
         }
+        // Catálogo guardado há poucos minutos não precisa ser buscado de novo agora
+        // (stale-while-revalidate: até 5 min fica só no cache; depois aparece na
+        // hora e é renovado em segundo plano).
+        val ages = cachedState?.ages
+            ?: runCatching { repo.cachedCatalogAges(addons) }.getOrDefault(emptyMap())
+        val skip = HashSet<Int>()
+        refs.forEachIndexed { i, ref ->
+            val age = ages[repo.rowTitle(ref)] ?: Long.MAX_VALUE
+            if (i in done && age <= SpeedTuning.catalogCache.softTtlMs) skip.add(i)
+        }
         var lastEmit = 0L
-        coroutineScope {
-            refs.forEachIndexed { i, ref ->
+        val toFetch = refs.withIndex().filter { (i, _) -> i !in skip }
+        val refreshedEditorial = coroutineScope {
+            val refreshEditorial = async {
+                runCatching {
+                    withTimeoutOrNull(1_800) { repo.refreshCanonicalCatalog() }
+                }.getOrNull()
+            }
+            toFetch.forEach { (i, ref) ->
                 launch {
                     val raw = runCatching { repo.fetchCatalog(ref) }.getOrDefault(emptyList())
                     val items = withContext(Dispatchers.Default) { dedupeMetas(raw) }
@@ -2488,22 +2602,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         if (homeRows.isEmpty() || now - lastEmit > 160) {
                             lastEmit = now
                             val snap = done.toSortedMap().values.toList()
-                            homeRows = withContext(Dispatchers.Default) { dedupeHomeRows(snap) }
+                            homeRows = withContext(Dispatchers.Default) {
+                                CanonicalCatalog.mergeInto(canonicalRows, dedupeHomeRows(snap))
+                            }
+                            if (!firstRowsRecorded) {
+                                firstRowsRecorded = true
+                                PerfMetrics.record("home.first_rows_ms", System.currentTimeMillis() - began)
+                                PerfMetrics.record("home.network_first_ms", System.currentTimeMillis() - began)
+                            }
                         }
                         // Assim que a primeira linha chega a tela já sai do esqueleto.
                         homeLoading = false
                     }
                 }
             }
+            refreshEditorial.await()
+        }
+        if (!refreshedEditorial.isNullOrEmpty()) {
+            canonicalRows = refreshedEditorial
+            PerfMetrics.record("home.canonical_refresh_ms", System.currentTimeMillis() - began)
         }
         val finalSnap = done.toSortedMap().values.toList()
-        val finalRows = withContext(Dispatchers.Default) { dedupeHomeRows(finalSnap) }
+        val finalRows = withContext(Dispatchers.Default) {
+            CanonicalCatalog.mergeInto(canonicalRows, dedupeHomeRows(finalSnap))
+        }
         homeRows = finalRows.ifEmpty { homeRows }
         homeLoading = false
+        if (!firstRowsRecorded) PerfMetrics.record("home.first_rows_ms", System.currentTimeMillis() - began)
+        PerfMetrics.record("home.ready_ms", System.currentTimeMillis() - began)
         // Deixa os trailers dos primeiros títulos prontos em segundo plano, para
         // abrir os detalhes já tocando em vez de esperar a busca na internet.
         viewModelScope.launch(safeHandler) {
-            delay(1_000)
+            delay(700)
             warmHomeTrailers()
         }
         // Monta as recomendações uma vez, já com o conjunto completo de catálogos:
@@ -3054,8 +3184,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val d = DetailState(m)
         d.meta = m
         detail = d
-        // Procura o trailer já no toque do cartão, sem esperar a composição dos detalhes.
-        viewModelScope.launch(safeHandler) { runCatching { loadTrailer(m) } }
+        // Procura o trailer já no toque do cartão, em paralelo aos metadados e com a
+        // rodada curta (dublado/principal): o clipe aparece sem esperar a busca completa.
+        warmTrailer(m, fast = true, upgrade = true)
         com.lumen.app.ui.Preload.warmBackdrop(getApplication<Application>().applicationContext, m)
         warmTranslations(m)
         // Já busca elenco/direção/criadores que faltarem, em paralelo aos metadados.
@@ -3078,6 +3209,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val merged = combineMeta(d.meta ?: m, quick)
                     d.meta = merged
                     d.loading = false
+                    warmTrailer(merged, fast = true, upgrade = true)
                     enrichEpisodeRuntimes(d, merged)
                     warmTranslations(merged)
                     enrichCredits(d, merged)
@@ -3108,6 +3240,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val mergedShown = if (prev != null && prev !== m && prev !== shown) combineMeta(prev, shown) else shown
                 d.meta = mergedShown
                 d.loading = false
+                warmTrailer(mergedShown, fast = true, upgrade = true)
                 enrichEpisodeRuntimes(d, mergedShown)
                 if (mergedShown !== m) warmTranslations(mergedShown)
                 enrichCredits(d, mergedShown)
@@ -3202,14 +3335,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val playable = cached.filter(::autoPlayableSource)
             val directOk = playable.any { !it.torrent && (!wantsPt || it.dubbed) }
             val adOk = wantsAd && playable.any { it.audioDescription }
-            if (directOk || adOk || streamInfo[key]?.final == true) return CompletableDeferred(cached)
+            if (directOk || adOk || streamInfo[key]?.final == true) {
+                // Stale-while-revalidate: devolve o cache na hora e renova em segundo plano.
+                if (streamCacheNeedsRefresh(key)) refreshStreamsInBackground(key, type, id)
+                PerfMetrics.record("stream.cache_ms", 0)
+                return CompletableDeferred(cached)
+            }
         }
+        val began = System.currentTimeMillis()
         val deferred = CompletableDeferred<List<StreamItem>>()
         streamWaiters[key] = deferred
         var graceJob: Job? = null
         val job = viewModelScope.launch(safeHandler) {
             try {
-                withTimeoutOrNull(15_000) {
+                withTimeoutOrNull(SpeedTuning.WARM_STREAMS_TIMEOUT_MS) {
                     repo.streamsFlow(addons, type, id).collect { r ->
                         streamInfo[key] = r
                         if (r.items.isNotEmpty()) {
@@ -3219,11 +3358,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 val directOk = playable.any { !it.torrent && (!wantsPt || it.dubbed) }
                                 val adOk = wantsAd && playable.any { it.audioDescription }
                                 if (directOk || adOk || r.final) {
+                                    PerfMetrics.record("stream.first_ms", System.currentTimeMillis() - began)
                                     deferred.complete(r.items)
                                 } else if (graceJob == null) {
                                     // Primeiro lote só com torrents ou em outro idioma: dá um
-                                    // instante para o link direto/dublado responder e libera o
-                                    // player de qualquer forma se ele não chegar.
+                                    // instante curto para o link direto/dublado responder e
+                                    // libera o player de qualquer forma se ele não chegar.
                                     val waitMs = if (playable.isNotEmpty() && playable.none { !it.torrent }) {
                                         directWaitMs
                                     } else {
@@ -3232,6 +3372,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                     graceJob = viewModelScope.launch(safeHandler) {
                                         delay(waitMs)
                                         if (!deferred.isCompleted) {
+                                            PerfMetrics.record("stream.grace_ms", System.currentTimeMillis() - began)
                                             deferred.complete(cachedStreamList(key) ?: r.items)
                                         }
                                     }
@@ -3247,6 +3388,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 graceJob?.cancel()
                 if (!deferred.isCompleted) {
+                    PerfMetrics.record("stream.fallback_ms", System.currentTimeMillis() - began)
                     deferred.complete(cachedStreamList(key) ?: emptyList())
                 }
             }
@@ -3297,6 +3439,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         subJobs.clear()
         streamJobs.values.forEach { it.cancel() }
         streamJobs.clear()
+        streamRefreshJobs.values.forEach { it.cancel() }
+        streamRefreshJobs.clear()
         // Só mantém as falhas recentes: as antigas já expiraram.
         val now = System.currentTimeMillis()
         badProviders.forEach { (k, t) -> if (now - t > badProviderTtl) badProviders.remove(k, t) }
@@ -3408,8 +3552,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Espera o primeiro add-on com link direto (o FenixFlix costuma responder
         // em ~1 s). O teto cobre o tempo limite de um add-on lento sem desistir
         // cedo demais e deixar a pessoa sem nada para assistir.
-        var list = withTimeoutOrNull(8_500) { pending.await() } ?: cachedStreamList(key) ?: emptyList()
-        if (!wantsAd) return list
+        var list = withTimeoutOrNull(SpeedTuning.FIRST_STREAMS_TIMEOUT_MS) { pending.await() } ?: cachedStreamList(key) ?: emptyList()
+        if (!wantsAd) {
+            PerfMetrics.record("stream.play_ready_ms", System.currentTimeMillis() - began)
+            return list
+        }
         // Com AD ligada, sai da espera extra assim que ela chega; se os add-ons
         // de AD já responderam sem AD, só sai se houver uma fonte boa na mão
         // (nunca vazio, e esperando dublagem quando o perfil prefere português).
@@ -3422,13 +3569,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Com AD ligada, dá um instante para os add-ons de audiodescrição
         // (Torrentio/Magnetar) antes de cair para uma fonte sem AD. Se a espera
         // inicial consumiu o teto, ainda dá 5 s extras (até 13,5 s no total).
-        val until = maxOf(began + 9_500L, System.currentTimeMillis() + 5_000L)
+        val until = maxOf(began + SpeedTuning.FIRST_STREAMS_TIMEOUT_MS + 900L, System.currentTimeMillis() + 3_500L)
         while (System.currentTimeMillis() < until) {
             if (streamJobs[key]?.isActive != true) break
             delay(150)
             cachedStreamList(key)?.let { list = it }
             if (ready(list, streamInfo[key])) break
         }
+        PerfMetrics.record("stream.play_ready_ms", System.currentTimeMillis() - began)
         return cachedStreamList(key) ?: list
     }
 
@@ -4403,9 +4551,52 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return true
         }
         // Todas as fontes desta lista falharam (links expirados, por exemplo):
-        // descarta o cache para a próxima tentativa buscar fontes novas.
+        // descarta o cache e renova a mesma fonte em segundo plano, priorizando o
+        // mesmo servidor/add-on, em vez de mostrar erro na primeira falha.
+        val failedProvider = providerKey(failed)
+        val failedSource = failed.source
         invalidateStreamCache(cacheKey)
-        return false
+        streamRefreshJobs.remove(cacheKey)?.cancel()
+        streamJobs.remove(cacheKey)?.cancel()
+        streamWaiters.remove(cacheKey)?.let { if (!it.isCompleted) it.complete(emptyList()) }
+        val renewStart = System.currentTimeMillis()
+        playJob?.cancel()
+        playToken++
+        playJob = viewModelScope.launch(safeHandler) {
+            preparing = true
+            try {
+                val fresh = withTimeoutOrNull(6_000) {
+                    runCatching { warmStreams(m.type, key, isAdTitle(m)).await() }.getOrNull()
+                } ?: cachedStreamList(cacheKey)
+                val list = fresh
+                    ?.let { pickStreams(m, it).filter(::usable) }
+                    .orEmpty()
+                // O mesmo add-on/servidor que já tocava costuma devolver o link novo.
+                val ordered = if (list.size > 1) {
+                    list.sortedByDescending {
+                        (failedProvider.isNotBlank() && providerKey(it) == failedProvider) ||
+                            (failedSource.isNotBlank() && it.source == failedSource)
+                    }
+                } else list
+                if (ordered.isEmpty()) {
+                    preparing = false
+                    toast(noSourceMessage(m.type, key))
+                    onPlaybackIdle()
+                } else {
+                    PerfMetrics.record("stream.renew_ms", System.currentTimeMillis() - renewStart)
+                    cand = ordered
+                    candIdx = 0
+                    startPlayback(m, v, 0, reuse = true, resumeAtMs = resumeAtMs)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                preparing = false
+                toast("Não consegui renovar a fonte agora. Tente novamente.")
+                onPlaybackIdle()
+            }
+        }
+        return true
     }
 
     private fun playableUrl(url: String): Boolean =

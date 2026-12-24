@@ -165,7 +165,7 @@ fun ClipsScreen(vm: AppViewModel) {
     // plano). A chave usa os ids dessa janela: quando o feed cresce no fim, o
     // efeito não reinicia nem cancela o trabalho que já está em andamento.
     val preloadItems = remember(picks, state.currentPage) {
-        (state.currentPage..state.currentPage + 2).mapNotNull { picks.getOrNull(it) }
+        (state.currentPage..state.currentPage + 3).mapNotNull { picks.getOrNull(it) }
     }
     val preloadKey = preloadItems.joinToString("|") { it.id }
     LaunchedEffect(preloadKey) {

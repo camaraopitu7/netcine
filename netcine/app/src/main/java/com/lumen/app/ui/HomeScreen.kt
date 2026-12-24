@@ -270,7 +270,12 @@ private fun androidx.compose.foundation.lazy.LazyListScope.gridRows(list: List<M
                 .padding(horizontal = if (BuildConfig.TV) 48.dp else 16.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 16.dp else 10.dp),
         ) {
-            chunks[i].forEach { m -> PosterCard(m, Modifier.weight(1f), fixedLandscape = land, title = vm.title(m)) { vm.openDetail(m) } }
+            chunks[i].forEach { m ->
+                PosterCard(
+                    m, Modifier.weight(1f), fixedLandscape = land, title = vm.title(m),
+                    onFocused = { vm.preloadClip(m) },
+                ) { vm.openDetail(m) }
+            }
             repeat(cols - chunks[i].size) { Box(Modifier.weight(1f)) }
         }
     }
@@ -455,7 +460,10 @@ private fun PosterRow(list: List<Meta>, vm: AppViewModel) {
         horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 20.dp else 10.dp),
     ) {
         items(distinct, key = { metaKey(it) }, contentType = { "poster" }) { m ->
-            PosterCard(m, Modifier.width(cardWidth), fixedLandscape = channels, title = vm.title(m)) { vm.openDetail(m) }
+            PosterCard(
+                m, Modifier.width(cardWidth), fixedLandscape = channels, title = vm.title(m),
+                onFocused = { vm.preloadClip(m) },
+            ) { vm.openDetail(m) }
         }
     }
 }

@@ -120,8 +120,10 @@ object TrailerSources {
     // O player em primeiro plano ignora esse bloqueio (force = true).
     private const val FAILED_TTL_MS = 20_000L
     private const val RESOLVE_TIMEOUT_MS = 8_000L
-    private val filmstripCache = LruCache<String, Bitmap>(6)
+    private val filmstripCache = LruCache<String, Bitmap>(8)
     private val filmstripFailed = ConcurrentHashMap<String, Long>()
+    private const val FILMSTRIP_DISK_MAX = 24
+    @Volatile private var appContext: android.content.Context? = null
 
     private class CachedQuery(val at: Long, val list: List<TrailerClip>)
 
@@ -151,6 +153,7 @@ object TrailerSources {
 
     fun init(context: Context) {
         if (prefs == null) {
+            appContext = context.applicationContext
             prefs = AppPrefs.open(context.applicationContext, "netcine_trailers")
         }
     }
@@ -380,9 +383,8 @@ object TrailerSources {
     private suspend fun httpGet(url: String): String? =
         runCatching { withTimeoutOrNull(2_800) { Http.get(url, retries = 1) } }.getOrNull()
 
-    // Lista de trailers já escolhida para um título, guardada por alguns dias para
-    // abrir os detalhes sem esperar a busca (o stream ainda é resolvido na hora).
-    private const val LIST_TTL = 7 * 24 * 3600_000L
+    // Lista de trailers já escolhida para um título, guardada por dias para abrir
+    // os detalhes sem esperar a busca (política em SpeedTuning.trailerListCache).
 
     // v4: escolhas antigas (trailers sem dublagem ou clipes de fã) são descartadas
     // sozinhas depois da atualização, sem precisar limpar dados do aparelho.
@@ -390,10 +392,23 @@ object TrailerSources {
     private fun listKey(key: String) = "list:$LIST_PREFIX$key"
     private fun listAtKey(key: String) = "listAt:$LIST_PREFIX$key"
 
+    private fun listVerdict(p: android.content.SharedPreferences, key: String): CacheVerdict {
+        if (p.getString(listKey(key), null) == null) return CacheVerdict.MISS
+        return SpeedTuning.trailerListCache.verdict(System.currentTimeMillis() - p.getLong(listAtKey(key), 0L))
+    }
+
+    /** Vale a pena revalidar a lista guardada em segundo plano? */
+    fun cachedListNeedsRefresh(key: String): Boolean {
+        val p = prefs ?: return false
+        return SpeedTuning.trailerListCache.needsRefresh(listVerdict(p, key))
+    }
+
     fun cachedList(key: String): List<TrailerClip>? {
         val p = prefs ?: return null
+        // Stale-while-revalidate: a lista guardada vale por até 14 dias; depois
+        // de 2 dias o app ainda abre na hora e revalida em segundo plano.
+        if (!SpeedTuning.trailerListCache.usable(listVerdict(p, key))) return null
         val raw = p.getString(listKey(key), null) ?: return null
-        if (System.currentTimeMillis() - p.getLong(listAtKey(key), 0L) > LIST_TTL) return null
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return null
         val out = ArrayList<TrailerClip>(arr.length())
         for (i in 0 until arr.length()) {
@@ -451,17 +466,130 @@ object TrailerSources {
         prefs?.edit()?.remove(listKey(key))?.remove(listAtKey(key))?.apply()
     }
 
-    /** Já resolvido e ainda válido, para o player abrir sem esperar rede. */
-    fun cached(id: String): TrailerStream? = cache[id]?.takeIf { it.expiresAt > System.currentTimeMillis() }
+    private fun streamKey(id: String) = "ts::$id"
+
+    private fun streamToJson(s: TrailerStream): String = JSONObject().apply {
+        put("url", s.url)
+        put("hls", s.hls)
+        put("expiresAt", s.expiresAt)
+        put("headers", JSONObject(s.headers))
+        s.preview?.let { p ->
+            put("preview", JSONObject().apply {
+                put("url", p.url)
+                put("headers", JSONObject(p.headers))
+                put("durationMs", p.durationMs)
+            })
+        }
+    }.toString()
+
+    private fun streamFromJson(raw: String): TrailerStream? = runCatching {
+        val o = JSONObject(raw)
+        val url = o.optString("url")
+        if (url.isBlank()) return null
+        fun headersOf(obj: JSONObject?): Map<String, String> {
+            val out = HashMap<String, String>()
+            obj?.keys()?.forEach { k -> out[k] = obj.optString(k) }
+            return out
+        }
+        val preview = o.optJSONObject("preview")?.let { p ->
+            val pu = p.optString("url")
+            if (pu.isBlank()) null else TrailerPreview(
+                url = pu,
+                headers = headersOf(p.optJSONObject("headers")),
+                durationMs = p.optLong("durationMs", 0L),
+            )
+        }
+        TrailerStream(
+            url = url,
+            hls = o.optBoolean("hls", false),
+            headers = headersOf(o.optJSONObject("headers")),
+            expiresAt = o.optLong("expiresAt", 0L),
+            preview = preview,
+        )
+    }.getOrNull()
+
+    private fun saveStream(id: String, s: TrailerStream) {
+        val p = prefs ?: return
+        runCatching {
+            val e = p.edit()
+            e.putString(streamKey(id), streamToJson(s))
+            // Poda simples: quando há muitos endereços guardados, remove os vencidos.
+            if (p.all.size > 220) {
+                val now = System.currentTimeMillis()
+                p.all.keys.filter { it.startsWith("ts::") }.forEach { k ->
+                    val v = streamFromJson(p.getString(k, null) ?: "")
+                    if (v == null || v.expiresAt <= now) e.remove(k)
+                }
+            }
+            e.apply()
+        }
+    }
+
+    private fun removeStream(id: String) {
+        cache.remove(id)
+        prefs?.edit()?.remove(streamKey(id))?.apply()
+    }
+
+    /** Já resolvido e ainda válido, para o player abrir sem esperar rede (memória ou disco). */
+    fun cached(id: String): TrailerStream? {
+        val now = System.currentTimeMillis()
+        cache[id]?.let { s ->
+            if (s.expiresAt > now) return s
+            cache.remove(id)
+        }
+        val p = prefs ?: return null
+        val raw = p.getString(streamKey(id), null) ?: return null
+        val saved = streamFromJson(raw) ?: run {
+            p.edit().remove(streamKey(id)).apply()
+            return null
+        }
+        if (saved.expiresAt <= now) {
+            p.edit().remove(streamKey(id)).apply()
+            return null
+        }
+        cache[id] = saved
+        return saved
+    }
+
+    /** Endereço perto de expirar: vale a pena renovar antes de o player precisar. */
+    fun needsRefresh(id: String, now: Long = System.currentTimeMillis()): Boolean {
+        val s = cached(id) ?: return false
+        if (s.expiresAt == Long.MAX_VALUE) return false
+        return s.expiresAt - now <= SpeedTuning.TRAILER_STREAM_REFRESH_WINDOW_MS
+    }
+
+    private fun filmstripFile(ctx: android.content.Context, url: String): java.io.File =
+        java.io.File(java.io.File(ctx.cacheDir, "filmstrip"), Integer.toHexString(url.hashCode()) + ".img")
+
+    private fun trimFilmstripDisk(dir: java.io.File) {
+        runCatching {
+            val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: return
+            if (files.size <= FILMSTRIP_DISK_MAX) return
+            files.take(files.size - FILMSTRIP_DISK_MAX).forEach { it.delete() }
+        }
+    }
 
     /**
-     * Baixa (uma vez por trailer, em cache de memória) a folha de miniaturas usada
-     * para mostrar o quadro exato enquanto a barra de progresso é arrastada.
+     * Baixa (uma vez por trailer, em cache de memória e em disco) a folha de
+     * miniaturas usada para mostrar o quadro exato enquanto a barra de progresso
+     * é arrastada. No disco ela sobrevive a fechar e reabrir o app.
      */
     suspend fun loadFilmstrip(preview: TrailerPreview?): Bitmap? {
         val p = preview ?: return null
         if (p.url.isBlank()) return null
         filmstripCache.get(p.url)?.let { return it }
+        val ctx = appContext
+        val disk = ctx?.let { filmstripFile(it, p.url) }
+        if (disk != null && disk.exists() && disk.length() > 0L) {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { BitmapFactory.decodeFile(disk.absolutePath) }.getOrNull()
+            }
+            if (saved != null) {
+                filmstripCache.put(p.url, saved)
+                disk.setLastModified(System.currentTimeMillis())
+                return saved
+            }
+        }
         val bad = filmstripFailed[p.url]
         if (bad != null && System.currentTimeMillis() - bad < 10 * 60_000L) return null
         val got = withContext(Dispatchers.IO) {
@@ -470,7 +598,14 @@ object TrailerSources {
                 p.headers.forEach { (k, v) -> b.header(k, v) }
                 mediaClient.newCall(b.build()).execute().use { r ->
                     if (!r.isSuccessful) return@use null
-                    r.body?.byteStream()?.use { BitmapFactory.decodeStream(it) }
+                    val bytes = r.body?.bytes() ?: return@use null
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
+                    if (disk != null) runCatching {
+                        disk.parentFile?.mkdirs()
+                        disk.writeBytes(bytes)
+                        trimFilmstripDisk(disk.parentFile!!)
+                    }
+                    bmp
                 }
             }.getOrNull()
         }
@@ -497,13 +632,13 @@ object TrailerSources {
 
     /** Esquece o endereço quando o servidor recusou, evitando insistir por alguns minutos. */
     fun forget(id: String) {
-        cache.remove(id)
+        removeStream(id)
         failedAt[id] = System.currentTimeMillis()
     }
 
     /** Libera uma nova tentativa imediata (botão "Tentar de novo"). */
     fun reset(id: String) {
-        cache.remove(id)
+        removeStream(id)
         failedAt.remove(id)
     }
 
@@ -731,12 +866,21 @@ object TrailerSources {
      * [force] é usado pelo player em primeiro plano para ignorar uma falha curta
      * deixada por um aquecimento em segundo plano.
      */
-    suspend fun resolve(clip: TrailerClip, force: Boolean = false): TrailerStream? {
+    suspend fun resolve(clip: TrailerClip, force: Boolean = false, refresh: Boolean = false): TrailerStream? {
+        val started = System.currentTimeMillis()
+        try {
+            return resolveInternal(clip, force, refresh)
+        } finally {
+            PerfMetrics.record("trailer.resolve_ms", System.currentTimeMillis() - started)
+        }
+    }
+
+    private suspend fun resolveInternal(clip: TrailerClip, force: Boolean, refresh: Boolean): TrailerStream? {
         var canRetry = force
         while (true) {
-            cached(clip.id)?.let { return it }
+            if (!refresh) cached(clip.id)?.let { return it }
             val bad = failedAt[clip.id]
-            if (!canRetry && bad != null && System.currentTimeMillis() - bad < FAILED_TTL_MS) return null
+            if (!canRetry && !refresh && bad != null && System.currentTimeMillis() - bad < FAILED_TTL_MS) return null
             val mine = CompletableDeferred<TrailerStream?>()
             val prev = inflight.putIfAbsent(clip.id, mine)
             if (prev != null) {
@@ -768,6 +912,7 @@ object TrailerSources {
                 result = found
                 if (found != null) {
                     cache[clip.id] = found
+                    saveStream(clip.id, found)
                     failedAt.remove(clip.id)
                     pruneCaches()
                 } else {

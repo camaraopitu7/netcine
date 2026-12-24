@@ -26,6 +26,10 @@ class NetcineApp : Application(), ImageLoaderFactory {
             if (!main && e !is Error) android.util.Log.w("Netcine", "falha em ${t.name}", e)
             else previous?.uncaughtException(t, e)
         }
+        // Diagnóstico leve das fases 1–4: uma linha por amostra no Logcat (tag NetcinePerf).
+        PerfMetrics.sink = { msg ->
+            runCatching { android.util.Log.d("NetcinePerf", msg) }
+        }
         AutoUpdate.schedule(this)
     }
 

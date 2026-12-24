@@ -142,6 +142,7 @@ fun PosterCard(
     focusMemory: TvFocusMemory? = null,
     focusKey: String? = null,
     title: String = meta.name,
+    onFocused: () -> Unit = {},
     onClick: () -> Unit,
 ) {
     val channel = Artwork.isChannel(meta)
@@ -161,6 +162,8 @@ fun PosterCard(
                         .onFocusChanged {
                             focused = it.isFocused
                             if (it.isFocused && focusMemory != null && focusKey != null) focusMemory.lastKey = focusKey
+                            // Na TV, aquece o trailer/clipe do cartão ao receber o foco.
+                            if (it.isFocused) onFocused()
                         }
                 } else Modifier,
             )
