@@ -1,0 +1,674 @@
+{
+  "version": 1,
+  "updated": "2026-12-24T22:49:02Z",
+  "source": "FenixFlix (catálogos públicos em pt-BR)",
+  "rows": [
+    {
+      "id": "em_alta_filmes",
+      "title": "Em alta: filmes",
+      "type": "movie",
+      "items": [
+        {
+          "id": "tt21357150",
+          "type": "movie",
+          "name": "Vingadores: Doutor Destino",
+          "poster": "https://image.tmdb.org/t/p/w500/aSzeVbyyU65420A1646YfHcf6Zt.jpg",
+          "description": "Heróis icônicos de três universos diferentes são colocados em rota de colisão mortal e enfrentam uma ameaça existencial sem precedentes, diferente de tudo que já vivenciaram antes."
+        },
+        {
+          "id": "tt22084616",
+          "type": "movie",
+          "name": "Homem-Aranha: Um Novo Dia",
+          "poster": "https://image.tmdb.org/t/p/w500/x0nvYzQpyJc5pdT9lMnkMuYAg0O.jpg",
+          "description": "É um novo dia para Peter Parker. Combatendo o crime em tempo integral como Homem-Aranha em um mundo que não se lembra mais dele e lidando com a pressão de ver seus antigos amigos seguirem em frente sem sua presença, Peter passa por uma mudança que talvez nem ele tenha o poder de…"
+        },
+        {
+          "id": "tt1160419",
+          "type": "movie",
+          "name": "Duna",
+          "poster": "https://image.tmdb.org/t/p/w500/uzERcfV2rSHNhW5eViQiO9hNiA7.jpg",
+          "description": "Em um futuro distante, planetas são comandados por casas nobres que fazem parte de um império feudal intergalático. Paul Atreides é um jovem cuja família toma o controle do planeta deserto Arrakis, também conhecido como Duna. A única fonte da especiaria Melange, a substância mai…"
+        },
+        {
+          "id": "tt33764258",
+          "type": "movie",
+          "name": "A Odisseia",
+          "poster": "https://image.tmdb.org/t/p/w500/rKg1iPC0xrmyd9cZYvcil8d9I6W.jpg",
+          "description": "Acompanhe o rei grego Odisseu em sua perigosa jornada de 20 anos para voltar a Ítaca após a Guerra de Troia, enfrentando monstros e deuses enquanto sua esposa Penélope resiste em seu reino."
+        },
+        {
+          "id": "tt15239678",
+          "type": "movie",
+          "name": "Duna: Parte Dois",
+          "poster": "https://image.tmdb.org/t/p/w500/8LJJjLjAzAwXS40S5mx79PJ2jSs.jpg",
+          "description": "A jornada de Paul Atreides continua. Ele está determinado a buscar vingança contra aqueles que destruíram sua família e seu lar. Com a ajuda de Chani e dos Fremen, ele embarca em uma jornada espiritual, mística e marcial. Se torna Muad'Dib, o líder messiânico dos Fremen, enquant…"
+        },
+        {
+          "id": "tt4154756",
+          "type": "movie",
+          "name": "Vingadores: Guerra Infinita",
+          "poster": "https://image.tmdb.org/t/p/w500/A4kvp7vY1BDLrrQIagRCffLKj1t.jpg",
+          "description": "Homem de Ferro, Thor, Hulk e os Vingadores se unem para combater seu inimigo mais poderoso, o maligno Thanos. Em uma missão para coletar todas as seis pedras infinitas, Thanos planeja usá-las para infligir sua vontade maléfica sobre a realidade."
+        },
+        {
+          "id": "tt4154796",
+          "type": "movie",
+          "name": "Vingadores: Ultimato",
+          "poster": "https://image.tmdb.org/t/p/w500/q6725aR8Zs4IwGMXzZT8aC8lh41.jpg",
+          "description": "Após os eventos devastadores de \"Vingadores: Guerra Infinita\", o universo está em ruínas devido aos esforços do Titã Louco, Thanos. Com a ajuda de aliados remanescentes, os Vingadores devem se reunir mais uma vez a fim de desfazer as ações de Thanos e restaurar a ordem no univer…"
+        },
+        {
+          "id": "tt0099785",
+          "type": "movie",
+          "name": "Esqueceram de Mim",
+          "poster": "https://image.tmdb.org/t/p/w500/AeaRJ5a4SxFJSo4AHOLKpr3PEyi.jpg",
+          "description": "Uma família de Chicago planeja passar o Natal em Paris. Porém, em meio às confusões da viagem, um dos filhos, Kevin, acaba esquecido em casa. O garoto de apenas oito anos é obrigado a se virar sozinho e defender a casa de dois insistentes ladrões."
+        },
+        {
+          "id": "tt0848228",
+          "type": "movie",
+          "name": "Os Vingadores: The Avengers",
+          "poster": "https://image.tmdb.org/t/p/w500/PtSapjHdDjlVcsqdEo0u7rDE6i.jpg",
+          "description": "Loki, o irmão de Thor, ganha acesso ao poder ilimitado do cubo cósmico ao roubá-lo de dentro das instalações da S.H.I.E.L.D. Nick Fury, o diretor desta agência internacional que mantém a paz, logo reúne os únicos super-heróis que serão capazes de defender a Terra de ameaças sem…"
+        },
+        {
+          "id": "tt10676052",
+          "type": "movie",
+          "name": "Quarteto Fantástico: Primeiros Passos",
+          "poster": "https://image.tmdb.org/t/p/w500/8F2vIxWycANHW763lnx2hJVtjDC.jpg",
+          "description": "No vibrante cenário de um mundo retrofuturista inspirado nos anos 1960, a Primeira Família da Marvel é forçada a equilibrar seus papéis como heróis com a força de seus laços familiares, enquanto defendem a Terra de um deus espacial voraz chamado Galactus e sua enigmática arauta,…"
+        },
+        {
+          "id": "tt6263850",
+          "type": "movie",
+          "name": "Deadpool & Wolverine",
+          "poster": "https://image.tmdb.org/t/p/w500/cJFqqiDYprqExaXatu4AaoMzDG2.jpg",
+          "description": "Um apático Wade Wilson trabalha duro na vida civil. Seus dias como mercenário moralmente flexível, Deadpool, ficaram para trás. Quando seu planeta enfrenta uma ameaça, Wade deve relutantemente vestir-se novamente com um ainda mais relutante... relutante? Mais relutante? Ele deve…"
+        },
+        {
+          "id": "tt38973703",
+          "type": "movie",
+          "name": "Em Nome de Outro",
+          "poster": "https://image.tmdb.org/t/p/w500/8GvhqilazqYzMXhpOGKIbYOb0xt.jpg",
+          "description": "Um homem entra em uma delegacia com uma confissão, mas logo revela um plano muito mais complexo que dá início a um jogo perverso ligado a um assassinato impossível."
+        },
+        {
+          "id": "tt12042730",
+          "type": "movie",
+          "name": "Devoradores de Estrelas",
+          "poster": "https://image.tmdb.org/t/p/w500/2i8uru7rlbHKaoIbC2V4FZLT7uW.jpg",
+          "description": "O professor de ciências Ryland Grace acorda em uma espaçonave a anos-luz de casa, sem nenhuma lembrança de quem é ou como chegou ali. À medida que sua memória retorna, ele começa a descobrir sua missão: resolver o enigma de uma substância misteriosa que está fazendo o Sol morrer…"
+        },
+        {
+          "id": "tt0371746",
+          "type": "movie",
+          "name": "Homem de Ferro",
+          "poster": "https://image.tmdb.org/t/p/w500/mqN7RxojEiPoh3FTSTwOtwg7KAu.jpg",
+          "description": "Tony Stark é um industrial bilionário, que também é um brilhante inventor. Ao ser sequestrado ele é obrigado por terroristas a construir uma arma devastadora mas, ao invés disto, constrói uma armadura de alta tecnologia que permite que fuja de seu cativeiro. A partir de então el…"
+        },
+        {
+          "id": "tt36408401",
+          "type": "movie",
+          "name": "As Novas Desventuras de Cliff Booth",
+          "poster": "https://image.tmdb.org/t/p/w500/yVqtzYkxx8EDEZql4JfBUzCcejq.jpg",
+          "description": "Oito anos após os eventos de “Era uma vez em… Hollywood”, Cliff Booth navega pelo sistema de estúdio em seu novo papel como um arrumador."
+        },
+        {
+          "id": "tt27419420",
+          "type": "movie",
+          "name": "Street Fighter",
+          "poster": "https://image.tmdb.org/t/p/w500/yxLlhLztByJ7vQA8PzaCLtSh77G.jpg",
+          "description": "Em 1993, os lutadores Ryu e Ken Masters são colocados de volta no combate quando a misteriosa Chun-Li os recruta para o próximo Torneio Street Fighter: uma brutal briga de socos, destino e fúria. Entretanto, por trás desse campeonato, se esconde uma conspiração mortal que os for…"
+        },
+        {
+          "id": "tt1392170",
+          "type": "movie",
+          "name": "Jogos Vorazes",
+          "poster": "https://image.tmdb.org/t/p/w500/l6jn53LMu07uPt8A42JWIKi1Beb.jpg",
+          "description": "Num futuro distante, boa parte da população é controlada por um regime totalitário, que relembra esse domínio realizando um evento anual – e mortal – entre os 12 distritos sob sua tutela. Para salvar sua irmã caçula, a jovem Katniss Everdeen se oferece como voluntária para repre…"
+        },
+        {
+          "id": "tt37287335",
+          "type": "movie",
+          "name": "Obsessão",
+          "poster": "https://image.tmdb.org/t/p/w500/k8o9SAPxgSxmMCVhEdwSx3ctmd9.jpg",
+          "description": "Sem grandes pretensões, um romântico incurável compra um brinquedo que promete realizar desejos únicos. Ele quebra o artefato misterioso enquanto pede para conquistar a crush e consegue exatamente o que desejava, mas descobre que a consequência é sinistra."
+        },
+        {
+          "id": "tt0241527",
+          "type": "movie",
+          "name": "Harry Potter e a Pedra Filosofal",
+          "poster": "https://image.tmdb.org/t/p/w500/4rtsbE9aQ1qw4gv7yYwaNYfWFoS.jpg",
+          "description": "Harry Potter é um garoto órfão que vive infeliz com seus tios, os Dursley. Em seu aniversário de 11 anos ele recebe uma carta que mudará sua vida: um convite para ingressar em Hogwarts, uma Escola de Magia e Bruxaria."
+        },
+        {
+          "id": "tt0458339",
+          "type": "movie",
+          "name": "Capitão América: O Primeiro Vingador",
+          "poster": "https://image.tmdb.org/t/p/w500/19wxfSXHhuJBRbbfUweCsfXFhpv.jpg",
+          "description": "Durante a Segunda Guerra Mundial, Steve Rogers é um homem doente, do Brooklyn, que se transforma no super soldado Capitão América para ajudar nos esforços de guerra. Rogers deve parar o Caveira Vermelha, o implacável chefe de armas de Adolf Hitler e líder de uma organização que…"
+        }
+      ]
+    },
+    {
+      "id": "em_alta_series",
+      "title": "Em alta: séries",
+      "type": "series",
+      "items": [
+        {
+          "id": "tt52075430",
+          "type": "series",
+          "name": "Rauls",
+          "poster": "https://image.tmdb.org/t/p/w500/m25iRuAwxnYTEBVdOH1h5c2V0gg.jpg",
+          "description": "Cansado do perrengue e afundado em dívidas familiares, Gabriel é tentado pelo estilo de vida dos Rauls, uma galera jovem que comete crimes digitais."
+        },
+        {
+          "id": "tt1196946",
+          "type": "series",
+          "name": "O Mentalista",
+          "poster": "https://image.tmdb.org/t/p/w500/bJ0SNoD0DchXo5nH3N81ABIe3H.jpg",
+          "description": "Patrick Jane é famoso por sua habilidade de alta percepção de tudo que está ao seu redor. Ele já quase foi uma celebridade, alegando ser médium vidente, mas agora admite que fingia ter poderes paranormais. Com sua grande habilidade de observação, Patrick trabalha como consultor…"
+        },
+        {
+          "id": "tt0898266",
+          "type": "series",
+          "name": "Big Bang: A Teoria",
+          "poster": "https://image.tmdb.org/t/p/w500/1oODZKc1dpQZvtZPaZVWR11dzEI.jpg",
+          "description": "Leonard e Sheldon são dois jovens cientistas que moram juntos, sabem tudo de física, mas não parecem saber como se relacionar com mulheres. Seus únicos amigos são Howard e Rajesh, mas tudo pode mudar quando conhecem a nova vizinha, a bela Penny, que logo encanta Leonard."
+        },
+        {
+          "id": "tt0773262",
+          "type": "series",
+          "name": "Dexter",
+          "poster": "https://image.tmdb.org/t/p/w500/f1nV5NBIFwfQLw5g8FVrdt90FAy.jpg",
+          "description": "Renomado funcionário da Polícia de Miami, Dexter esconde de todos uma segunda identidade: ele é um assassino em série que mata os criminosos que a polícia não consegue prender."
+        },
+        {
+          "id": "tt0413573",
+          "type": "series",
+          "name": "Grey's Anatomy",
+          "poster": "https://image.tmdb.org/t/p/w500/vrChGRs0DsoCoaeHif8PlZY637Q.jpg",
+          "description": "Os médicos do Grey Sloan Memorial Hospital lidam diariamente com casos e consequências de vida ou morte. É um no outro que eles encontram apoio, conforto, amizade e, às vezes, até mais que amizade... Juntos, eles descobrem o quanto a vida profissional e a pessoal podem ser compl…"
+        },
+        {
+          "id": "tt33043892",
+          "type": "series",
+          "name": "Dexter: Ressurreição",
+          "poster": "https://image.tmdb.org/t/p/w500/wnQ99OpwyVUxRZbfeqhNE1aab6h.jpg",
+          "description": "Dexter Morgan acorda do coma e vai para Nova Iorque, determinado a encontrar Harrison e consertar as coisas, mas quando Angel Batista da Miami Metro chega com perguntas, Dexter percebe que seu passado está mais próximo do que nunca."
+        },
+        {
+          "id": "tt0388629",
+          "type": "series",
+          "name": "One Piece",
+          "poster": "https://image.tmdb.org/t/p/w500/9ltisibeD4gzqjM1AzmQwCdyirQ.jpg",
+          "description": "Houve um homem que conquistou tudo aquilo que o mundo tinha a oferecer, o lendário Rei dos Piratas, Gold Roger. Capturado e condenado à execução pelo Governo Mundial, suas últimas palavras lançaram legiões aos mares. \"Meu tesouro? Se quiserem, podem pegá-lo. Procurem-no! Ele con…"
+        },
+        {
+          "id": "tt9813792",
+          "type": "series",
+          "name": "Origem",
+          "poster": "https://image.tmdb.org/t/p/w500/eK9ZDIq7gPFRJ0GGaWvgrXLZgXX.jpg",
+          "description": "Desvende o mistério de uma cidade no centro dos EUA. Enquanto os moradores lutam para manter um senso de normalidade, eles também devem sobreviver às ameaças da floresta ao redor, incluindo as criaturas aterrorizantes que surgem quando o sol se põe."
+        },
+        {
+          "id": "tt0121955",
+          "type": "series",
+          "name": "South Park",
+          "poster": "https://image.tmdb.org/t/p/w500/ojwZ7dO7CUVUjbUDW81XaBjqy6h.jpg",
+          "description": "Série animada que satiriza com muito humor negro a sociedade estadounidense ao apresentar situações bizarras e surreais protagonizadas por Stan, Kyle, Eric e Kenny, as crianças mais travessas de South Park."
+        },
+        {
+          "id": "tt16358384",
+          "type": "series",
+          "name": "Tulsa King",
+          "poster": "https://image.tmdb.org/t/p/w500/y13WOeZ2rz2Ezpws0RJ0I8sQpG4.jpg",
+          "description": "Depois de cumprir 25 anos de prisão, Dwight Manfredi é exilado sem cerimônia por seu chefe da máfia para se estabelecer em Oklahoma. Dwight lentamente constrói um novo império criminoso em Tulsa."
+        },
+        {
+          "id": "tt0988824",
+          "type": "series",
+          "name": "Naruto Shippuden",
+          "poster": "https://image.tmdb.org/t/p/w500/nRJmByfK9XdtOY73VArcN8KpKVs.jpg",
+          "description": "Naruto Shippuden ocorre 2 anos e meio após Naruto ter deixado a vila para treinar com Jiraiya. Após seu retorno, Naruto descobre que seus amigos shinobi's o superaram na classificação, e ele caiu para trás. No entanto, com apenas 6 meses para resgatar Sasuke, Naruto tem de enfre…"
+        },
+        {
+          "id": "tt9140554",
+          "type": "series",
+          "name": "Loki",
+          "poster": "https://image.tmdb.org/t/p/w500/2TwPJfPiBI2lVrofggw3H0b4cDC.jpg",
+          "description": "Começando imediatamente depois que Loki rouba o Tesseract (de novo), ele se encontra diante da Autoridade de Variação Temporal, uma organização burocrática que existe fora do tempo e espaço. Forçado a responder por seus crimes contra a linha do tempo, ele recebe uma escolha: Ser…"
+        },
+        {
+          "id": "tt26743760",
+          "type": "series",
+          "name": "Diários de uma Apotecária",
+          "poster": "https://image.tmdb.org/t/p/w500/t8fC3K3XnwE6Iso6b1bi5Fdo93n.jpg",
+          "description": "Maomao levava uma vida tranquila ao lado de seu pai, um boticário renomado. No entanto, sua vida muda da noite pro dia quando ela é vendida como uma simples serva no palácio do imperador. Incapaz de se adaptar à vida na realeza, Maomao decide tomar medidas drásticas quando os he…"
+        },
+        {
+          "id": "tt26598805",
+          "type": "series",
+          "name": "Noturno",
+          "poster": "https://image.tmdb.org/t/p/w500/lVoPRl5RXH2U7XJUQJnl3z0au89.jpg",
+          "description": "Quando uma vítima do notório serial killer Jurek Walter reaparece viva inesperadamente, o detetive Jonah Lynn corre contra o tempo para encontrar a única pessoa que ainda está desaparecida, enquanto sua protegida, Saga Bauer, infiltra-se em segredo para obter respostas do própri…"
+        },
+        {
+          "id": "tt9288030",
+          "type": "series",
+          "name": "Reacher",
+          "poster": "https://image.tmdb.org/t/p/w500/f1VCQIG2iCyOookdgOzwtUpwWC0.jpg",
+          "description": "Quando o policial militar aposentado Jack Reacher é preso por um assassinato que não cometeu, ele se vê no meio de uma trama mortal cheia de policiais corruptos, empresários obscuros e políticos conspiradores. Só com sua inteligência, ele precisa descobrir o que está havendo em…"
+        },
+        {
+          "id": "tt7587890",
+          "type": "series",
+          "name": "O Novato",
+          "poster": "https://image.tmdb.org/t/p/w500/yCPGrd6fzbftuaH97OUS6tUdE4B.jpg",
+          "description": "John Nolan, um homem de 40 anos, deixa para trás sua vida confortável em uma cidade pequena para viver seu sonho de ser um agente policial no Departamento de Polícia de Los Angeles. Como o novato mais velho, ele enfrenta a descrença de seus colegas."
+        },
+        {
+          "id": "tt0434665",
+          "type": "series",
+          "name": "Bleach",
+          "poster": "https://image.tmdb.org/t/p/w500/dx28DE7EgLy0FatOvnaUg0k9j92.jpg",
+          "description": "Ichigo Kurosaki, um adolescente de quinze anos, nunca pediu o dom de ver fantasmas — ele simplesmente nasceu com essa habilidade. Quando sua família é atacada por um Hollow, uma alma perdida e maligna, Ichigo conhece Rukia, uma Ceifeira de Almas que acaba lhe transferindo seus p…"
+        },
+        {
+          "id": "tt5607616",
+          "type": "series",
+          "name": "Re:Zero - Começando uma Vida em Outro Mundo",
+          "poster": "https://image.tmdb.org/t/p/w500/2FvWqbgJDG2IWGgUxhROYQxE98p.jpg",
+          "description": "Natsuki Subaru, um adolescente comum, conhece uma linda garota de cabelos prateados vinda de outro mundo. Subaru quer ficar ao lado dela, mas o fardo que ela carrega é maior do que Subaru pode imaginar. Eles enfrentam o feroz ataque de monstros, traições, violência irracional...…"
+        },
+        {
+          "id": "tt0386676",
+          "type": "series",
+          "name": "The Office",
+          "poster": "https://image.tmdb.org/t/p/w500/vXffaUYOwkc6G2jb0RlCSdiqENb.jpg",
+          "description": "Michael Scott é o egocêntrico, insensível e incompetente gerente regional de uma subsidiária da Dunder Mifflin Paper Company. Michael acredita ser o cara mais engraçado do escritório, uma fonte de sabedoria para negócios e o melhor amigo de seus funcionários. Ele nem desconfia q…"
+        },
+        {
+          "id": "tt42751057",
+          "type": "series",
+          "name": "Quem Ama Cuida",
+          "poster": "https://image.tmdb.org/t/p/w500/p97unAJ9n9gpNrICCwEKuZdrb1t.jpg",
+          "description": "Adriana é fisioterapeuta de Arthur Brandão. Arthur a pede em casamento para passar para ela sua herança e morre no dia. Adriana é condenada por um crime que não cometeu."
+        }
+      ]
+    },
+    {
+      "id": "lancamentos_filmes",
+      "title": "Lançamentos: filmes",
+      "type": "movie",
+      "items": [
+        {
+          "id": "tt36408401",
+          "type": "movie",
+          "name": "As Novas Desventuras de Cliff Booth",
+          "poster": "https://image.tmdb.org/t/p/w500/yVqtzYkxx8EDEZql4JfBUzCcejq.jpg",
+          "description": "Oito anos após os eventos de “Era uma vez em… Hollywood”, Cliff Booth navega pelo sistema de estúdio em seu novo papel como um arrumador."
+        },
+        {
+          "id": "tt0096119",
+          "type": "movie",
+          "name": "Acampamento Sinistro 3",
+          "poster": "https://image.tmdb.org/t/p/w500/qeAuMXwk0FtPxq7AhLRaT6IXUTj.jpg",
+          "description": "A psicótica Angela está louca para fazer o que faz de melhor: massacrar dezenas de adolescentes em um acampamento. Por uma ironia do destino, o local onde ela havia cometido seus crimes anteriormente foi renomeado e transformado em um acampamento de verão experimental, com o obj…"
+        },
+        {
+          "id": "tt0319343",
+          "type": "movie",
+          "name": "Um Duende em Nova York",
+          "poster": "https://image.tmdb.org/t/p/w500/zZVJr3jAueYRSiaKx98gzzRpFGp.jpg",
+          "description": "Buddy (Will Ferrell) foi criado no Pólo Norte e, apesar de ser um humano, acaba se transformando em um elfo. Após ter problemas na comunidade em que vive, Buddy decide largar tudo e partir rumo a Nova York. Seu objetivo é encontrar Walter (James Caan), seu pai, mas logo se decep…"
+        },
+        {
+          "id": "tt0370986",
+          "type": "movie",
+          "name": "Mistérios da Carne",
+          "poster": "https://image.tmdb.org/t/p/w500/wyPeInMXP55GwLmh45s6faaERBg.jpg",
+          "description": "Baseado no romance homônimo de Scott Heim, de 1995, esta história assombrosa de um abuso sexual infantil segue dois jovens muito diferentes (um garoto de programa galanteador e um estudante tímido obcecado por OVNIs) enquanto se cruzam vários anos após uma noite fatídica com seu…"
+        },
+        {
+          "id": "tt15239678",
+          "type": "movie",
+          "name": "Duna: Parte Dois",
+          "poster": "https://image.tmdb.org/t/p/w500/8LJJjLjAzAwXS40S5mx79PJ2jSs.jpg",
+          "description": "A jornada de Paul Atreides continua. Ele está determinado a buscar vingança contra aqueles que destruíram sua família e seu lar. Com a ajuda de Chani e dos Fremen, ele embarca em uma jornada espiritual, mística e marcial. Se torna Muad'Dib, o líder messiânico dos Fremen, enquant…"
+        },
+        {
+          "id": "tt0496386",
+          "type": "movie",
+          "name": "A Abóbora Mágica",
+          "poster": "https://image.tmdb.org/t/p/w500/r3UFTDPSRU7E3WXRi6rXrnQWUU7.jpg",
+          "description": "O Segredo da Abóbora Mágica segue as maravilhosas aventuras de um jovem colegial chamado Wang Bao. Quando Wang Bao descobre uma cabaça mágica que pode instantaneamente conceder todos os seus desejos, a criança estranha de repente se torna um herói entre seus curiosos colegas de…"
+        },
+        {
+          "id": "tt38884617",
+          "type": "movie",
+          "name": "Uma Pitada de Açúcar",
+          "poster": "https://image.tmdb.org/t/p/w500/42DuIn8shpyDx7DPB2G7szHJG0w.jpg",
+          "description": "A vida de uma dona de uma padaria de Chicago dá uma reviravolta extraordinária quando uma revelação misteriosa a leva a uma jornada de redenção, forçando-a a confrontar seu passado e abraçar novas possibilidades."
+        },
+        {
+          "id": "tt35856037",
+          "type": "movie",
+          "name": "Sua Mãe, Sua Mãe, Sua Mãe",
+          "poster": "https://image.tmdb.org/t/p/w500/avrOrnSFpFyJXCeH2YSrmiYbPaP.jpg",
+          "description": "Após a morte de sua esposa, muçulmano devoto, pai de três filhos e matador de aluguel guiado por um rígido código decide abandonar o crime e se dedicar à família. Mas o antigo patrão e uma guerra entre grupos religiosos de Houston frustram seus planos."
+        },
+        {
+          "id": "tt0110443",
+          "type": "movie",
+          "name": "Pelotão em Apuros",
+          "poster": "https://image.tmdb.org/t/p/w500/uycZHrly1ICGjR2ESI3BSghMlAy.jpg",
+          "description": "Major Benson Payne (Damon Wayans) foi um dos mais experientes oficiais da Marinha, mas agora que a guerra acabou, não há mais ninguém para combater. Prestes a ser dispensado do serviço, ele não sabe o que fazer como um civil. Então, seu oficial comandante lhe arranja um emprego…"
+        },
+        {
+          "id": "tt21357150",
+          "type": "movie",
+          "name": "Vingadores: Doutor Destino",
+          "poster": "https://image.tmdb.org/t/p/w500/aSzeVbyyU65420A1646YfHcf6Zt.jpg",
+          "description": "Heróis icônicos de três universos diferentes são colocados em rota de colisão mortal e enfrentam uma ameaça existencial sem precedentes, diferente de tudo que já vivenciaram antes."
+        },
+        {
+          "id": "tt52316149",
+          "type": "movie",
+          "name": "O Diário de Eternal Sunshine: Os Bastidores da Turnê",
+          "poster": "https://image.tmdb.org/t/p/w500/6Ofnli4GIYymkggEAAkzm735ZCg.jpg",
+          "description": "O documentário acompanha Ariana Grande nos 30 dias que antecedem a estreia de sua turnê, registrando a intensa preparação da cantora e de sua equipe para dar vida a uma produção ambiciosa. Paralelamente, ela finaliza seu oitavo álbum de estúdio."
+        },
+        {
+          "id": "tt2557478",
+          "type": "movie",
+          "name": "Círculo de Fogo: A Revolta",
+          "poster": "https://image.tmdb.org/t/p/w500/rwMkEC1V7dodX4gHBWILGhhI91k.jpg",
+          "description": "Filho de Stacker Pentecost, responsável pelo comando do programa Jaeger, Jake era um promissor talento do programa de defesa, mas abandonou o treinamento e entrou no mundo do crime ao vasculhar ferros-velhos em busca de peças de robôs abandonados. Perseguido após não encontrar u…"
+        },
+        {
+          "id": "tt1663662",
+          "type": "movie",
+          "name": "Círculo de Fogo",
+          "poster": "https://image.tmdb.org/t/p/w500/uFaWzdxzITZxHKaKwyG26QfzHiG.jpg",
+          "description": "Criaturas monstruosas conhecidas como Kaiju começam a emergir do mar. Para combatê-los, a humanidade desenvolve uma série de robôs gigantescos, os Jaegers. Cada um é controlado por duas pessoas por meio de uma conexão neural. Entretanto, mesmo os Jaegers se mostram insuficientes…"
+        },
+        {
+          "id": "tt36164852",
+          "type": "movie",
+          "name": "As Aventuras de Tadeo e a Lâmpada Mágica",
+          "poster": "https://image.tmdb.org/t/p/w500/sczKkd1Sw7kXU7ZvEUA3C3nFuhE.jpg",
+          "description": "Tadeo, sua namorada Sara e seus amigos Múmia, Jeff e Belzoni embarcam em uma aventura depois que ele acidentalmente desencadeia um feitiço antigo."
+        },
+        {
+          "id": "tt3896102",
+          "type": "movie",
+          "name": "As Aventuras de Tadeo 2: O Segredo do Rei Midas",
+          "poster": "https://image.tmdb.org/t/p/w500/awqEAcGkY274kboyv51e93KO1n7.jpg",
+          "description": "Tadeo Stones é um pedreiro muito aventureiro e aspirante a arqueólogo. Ao descobrir que o colar do rei Midas, que transformava tudo que tocava em ouro, existiu de verdade sai rumo a Los Angeles com seus amigos – Sara Lavrof, o cão Jeff e sua velha amiga Múmia. Mas um problema su…"
+        },
+        {
+          "id": "tt1764625",
+          "type": "movie",
+          "name": "As Aventuras de Tadeo",
+          "poster": "https://image.tmdb.org/t/p/w500/aDzLeKUiCqsZewE6HXndTxr5WgL.jpg",
+          "description": "Tadeo sonha em ser um explorador e, por acaso, é confundido com um famoso arqueólogo e enviado para uma expedição no Peru. Lá, precisa enfrentar uma organização criminosa que pretende saquear uma mítica cidade inca."
+        },
+        {
+          "id": "tt13609648",
+          "type": "movie",
+          "name": "Razão e Sensibilidade",
+          "poster": "https://image.tmdb.org/t/p/w500/4VHCMXDUfmvvHJ2ruwP59dZrgcW.jpg",
+          "description": "Uma nova e irresistível releitura do icônico romance “Razão e Sensibilidade”, de Jane Austen: uma história encantadora, espirituosa e com a qual é fácil se identificar, sobre amor e irmandade."
+        },
+        {
+          "id": "tt1399103",
+          "type": "movie",
+          "name": "Transformers: O Lado Oculto da Lua",
+          "poster": "https://image.tmdb.org/t/p/w500/1B1o592zAr0pny4qPGceT56Ug2m.jpg",
+          "description": "Sam Witwicky e sua nova namorada, Carly, entram na briga quando os Decepticons renovam sua guerra contra os Autobots. Optimus Prime acredita que ressuscitar o antigo Transformer Sentinel Prime, ex-líder dos Autobots, pode levar à vitória. Essa decisão tem consequências devastado…"
+        },
+        {
+          "id": "tt1055369",
+          "type": "movie",
+          "name": "Transformers: A Vingança dos Derrotados",
+          "poster": "https://image.tmdb.org/t/p/w500/xggdkMUwiY4zwlSXbp7AqPxAvQt.jpg",
+          "description": "Passaram-se dois anos desde que Sam Witwicky e os Autobots salvaram a raça humana e tentam ter uma vida normal: Sam está começando a faculdade, enquanto os Autobots trabalham com uma organização militar secreta e tentam construir uma casa para eles na Terra. Porém, um antigo Dec…"
+        },
+        {
+          "id": "tt0418279",
+          "type": "movie",
+          "name": "Transformers",
+          "poster": "https://image.tmdb.org/t/p/w500/Vdzjr6r2B0oLVR0z1wiPjYEbXu.jpg",
+          "description": "O destino da humanidade está em jogo quando duas raças de robôs, os Autobots e os vilões Decepticons, chegam à Terra. Os robôs possuem a capacidade de se transformarem em diferentes objetos mecânicos enquanto buscam a chave do poder supremo com a ajuda do jovem Sam."
+        }
+      ]
+    },
+    {
+      "id": "lancamentos_series",
+      "title": "Lançamentos: séries",
+      "type": "series",
+      "items": [
+        {
+          "id": "tt1213218",
+          "type": "series",
+          "name": "Batman: Os Bravos e Destemidos",
+          "poster": "https://image.tmdb.org/t/p/w500/gTit8fYeQ0kp9FKFnsh9HQapbhT.jpg",
+          "description": "Batman percorre Gotham e outras cidades enfrentando uma grande variedade de vilões e formando alianças com diversos heróis do universo DC. Ao lado de parceiros como Robin, Arqueiro Verde e Besouro Azul, ele encara aventuras repletas de ação, humor e perigos inesperados. Enquanto…"
+        },
+        {
+          "id": "tt15248880",
+          "type": "series",
+          "name": "Hora de Aventura com Fionna e Cake",
+          "poster": "https://image.tmdb.org/t/p/w500/pUBlN2TBe8DWxv5WTNxiBYNi4MG.jpg",
+          "description": "Com a ajuda do antigo Rei Gelado, Simon Petrikov, Fionna e Cake embarcam numa aventura pelo multiverso e numa jornada de autoconhecimento. Enquanto isso, um poderoso novo antagonista disposto a aniquilá-las, as persegue na escuridão."
+        },
+        {
+          "id": "tt26598805",
+          "type": "series",
+          "name": "Noturno",
+          "poster": "https://image.tmdb.org/t/p/w500/lVoPRl5RXH2U7XJUQJnl3z0au89.jpg",
+          "description": "Quando uma vítima do notório serial killer Jurek Walter reaparece viva inesperadamente, o detetive Jonah Lynn corre contra o tempo para encontrar a única pessoa que ainda está desaparecida, enquanto sua protegida, Saga Bauer, infiltra-se em segredo para obter respostas do própri…"
+        },
+        {
+          "id": "tt0413573",
+          "type": "series",
+          "name": "Grey's Anatomy",
+          "poster": "https://image.tmdb.org/t/p/w500/vrChGRs0DsoCoaeHif8PlZY637Q.jpg",
+          "description": "Os médicos do Grey Sloan Memorial Hospital lidam diariamente com casos e consequências de vida ou morte. É um no outro que eles encontram apoio, conforto, amizade e, às vezes, até mais que amizade... Juntos, eles descobrem o quanto a vida profissional e a pessoal podem ser compl…"
+        },
+        {
+          "id": "tt0972534",
+          "type": "series",
+          "name": "iCarly",
+          "poster": "https://image.tmdb.org/t/p/w500/kF2pgfrb4SvdTGKCuXvzEknCQ6F.jpg",
+          "description": "Carly Shay tem sua vida radicalmente mudada quando seu programa na internet torna-se um sucesso entre os jovens. Como seus pais estão viajando, Carly precisa contar com a ajuda de seu irmão e amigos para administrar sua recente fama."
+        },
+        {
+          "id": "tt0816407",
+          "type": "series",
+          "name": "The Melancholy of Haruhi Suzumiya",
+          "poster": "https://image.tmdb.org/t/p/w500/2fRht0UsBj8mZZTYtC3zhVO8B0M.jpg",
+          "description": "Haruhi Suzumiya não gosta de coisas comuns. Ela prefere encontrar alienígenas, viajantes do tempo ou espers. E os clubes? Entediantes! Graças ao curioso Kyon, ela criará seu próprio clube! A Brigada SOS!"
+        },
+        {
+          "id": "tt33043892",
+          "type": "series",
+          "name": "Dexter: Ressurreição",
+          "poster": "https://image.tmdb.org/t/p/w500/wnQ99OpwyVUxRZbfeqhNE1aab6h.jpg",
+          "description": "Dexter Morgan acorda do coma e vai para Nova Iorque, determinado a encontrar Harrison e consertar as coisas, mas quando Angel Batista da Miami Metro chega com perguntas, Dexter percebe que seu passado está mais próximo do que nunca."
+        },
+        {
+          "id": "tt52075430",
+          "type": "series",
+          "name": "Rauls",
+          "poster": "https://image.tmdb.org/t/p/w500/m25iRuAwxnYTEBVdOH1h5c2V0gg.jpg",
+          "description": "Cansado do perrengue e afundado em dívidas familiares, Gabriel é tentado pelo estilo de vida dos Rauls, uma galera jovem que comete crimes digitais."
+        },
+        {
+          "id": "tt0313043",
+          "type": "series",
+          "name": "CSI: Miami",
+          "poster": "https://image.tmdb.org/t/p/w500/uMLbHU7a7RWTg1vacCNtHnnzbPU.jpg",
+          "description": "Um time de investigadores forenses da Flórida usa tecnologia de ponta e métodos policiais tradicionais para solucionar crimes."
+        },
+        {
+          "id": "tt48805877",
+          "type": "series",
+          "name": "Lá na Minha Terra",
+          "poster": "https://image.tmdb.org/t/p/w500/ydTf0k45KO3cXz9DN8TtMq4akrJ.jpg",
+          "description": "Rosenda, mulher sertaneja e mãe de quatro filhos, parte para São Paulo após descobrir que o marido desaparecido pode estar vivo; ao chegar, encontra um homem transformado: rico, casado, e disposto a apagá-la do passado. Rosenda decide ficar na \"terra da garoa\", na companhia dos…"
+        },
+        {
+          "id": "tt8324422",
+          "type": "series",
+          "name": "PEN15",
+          "poster": "https://image.tmdb.org/t/p/w500/9rbyzSTXnrPHJZ1YEOQDK8gnNm8.jpg",
+          "description": "Uma cômica história que retrata o ensino médio sobre o ponto de vista de duas garotas da 7ª Série. Lidando com situações do dia a dia da fase adolescente."
+        },
+        {
+          "id": "tt43613803",
+          "type": "series",
+          "name": "Fool Night",
+          "poster": "https://image.tmdb.org/t/p/w500/vTTr4YG3qIUq6E5uahU0fWSWch7.jpg",
+          "description": "Em um futuro sem sol no qual os humanos viram plantas para produzir oxigênio, um jovem desesperado passa pela transformação e descobre uma conspiração."
+        },
+        {
+          "id": "tt16358384",
+          "type": "series",
+          "name": "Tulsa King",
+          "poster": "https://image.tmdb.org/t/p/w500/y13WOeZ2rz2Ezpws0RJ0I8sQpG4.jpg",
+          "description": "Depois de cumprir 25 anos de prisão, Dwight Manfredi é exilado sem cerimônia por seu chefe da máfia para se estabelecer em Oklahoma. Dwight lentamente constrói um novo império criminoso em Tulsa."
+        },
+        {
+          "id": "tt11218290",
+          "type": "series",
+          "name": "Sweetpea",
+          "poster": "https://image.tmdb.org/t/p/w500/A4A0juWk4ofqP6Q0TFY6CRhcCAa.jpg",
+          "description": "Sweetpea é a história bombástica de Rhiannon Lewis, uma moça tímida e invisível que é levada ao extremo quando seu pai morre e sua agressora dos tempos de escola volta para a cidade."
+        },
+        {
+          "id": "tt18224594",
+          "type": "series",
+          "name": "Blade Runner 2099",
+          "poster": "https://image.tmdb.org/t/p/w500/8Huo5JEmtKV03VTzq50lYVDbD4N.jpg",
+          "description": "Cora, uma fugitiva que se tornou Blade Runner, une forças com Olwen, uma replicante à beira da morte, para caçar um fugitivo numa Los Angeles renascida. Juntas, descobrem uma verdade que ameaça destruir a sua frágil cidade."
+        },
+        {
+          "id": "tt0391683",
+          "type": "series",
+          "name": "Rubí",
+          "poster": "https://image.tmdb.org/t/p/w500/uUYw0HKpaxZWbKkzCIPgEwXPDr3.jpg",
+          "description": "Rubi é uma mulher linda e capaz de tudo para sair da pobreza. Ambiciosa e perversa, a jovem usa a beleza para tentar conquistar um homem rico."
+        },
+        {
+          "id": "tt9140560",
+          "type": "series",
+          "name": "WandaVision",
+          "poster": "https://image.tmdb.org/t/p/w500/8mAyDNSCZDiejPTm4lwgbztut7y.jpg",
+          "description": "Wanda Maximoff e Visão, um casal de super-heróis com uma vida perfeita, que começa a suspeitar que nem tudo é o que parece."
+        },
+        {
+          "id": "tt3469050",
+          "type": "series",
+          "name": "90 Dias Para Casar",
+          "poster": "https://image.tmdb.org/t/p/w500/wiD5YeBSudlsrmknhZgYPATn5zE.jpg",
+          "description": "Com um único visto de 90 dias, K-1, 4 pessoas viajam para os EUA para conhecer seus noivos estrangeiros pela primeira vez. Os casais devem casar antes que os vistos expirem ou os prometidos devem retornar ao país de origem."
+        },
+        {
+          "id": "tt7631058",
+          "type": "series",
+          "name": "O Senhor dos Anéis: Os Anéis de Poder",
+          "poster": "https://image.tmdb.org/t/p/w500/8FPCnfOftiLTHg5wnJxVdtlF8EN.jpg",
+          "description": "Tendo início em uma época de relativa paz, a série acompanha um grupo de personagens que enfrenta o ressurgimento do mal na Terra-média. Das profundezas escuras das Montanhas de Névoa, das majestosas florestas de Lindon, do belíssimo reino da ilha de Númenor, até os confins do m…"
+        },
+        {
+          "id": "tt23112594",
+          "type": "series",
+          "name": "VisionQuest",
+          "poster": "https://image.tmdb.org/t/p/w500/WGyAyBPncfuu8MZhLY9RtfZPM0.jpg",
+          "description": "Um Visão repaginado tem se escondido daqueles que buscam usá-lo como arma. Enquanto permanece na clandestinidade, ele consulta as personalidades de IA embutidas em sua programação, incluindo o infame Ultron, para encontrar seu verdadeiro propósito. Essa vida tranquila de autorre…"
+        }
+      ]
+    },
+    {
+      "id": "datas_especiais",
+      "title": "Datas especiais",
+      "type": "movie",
+      "items": [
+        {
+          "id": "tt0099785",
+          "type": "movie",
+          "name": "Esqueceram de Mim",
+          "poster": "https://image.tmdb.org/t/p/w500/AeaRJ5a4SxFJSo4AHOLKpr3PEyi.jpg"
+        },
+        {
+          "id": "tt0104431",
+          "type": "movie",
+          "name": "Esqueceram de Mim 2: Perdido em Nova York",
+          "poster": "https://image.tmdb.org/t/p/w500/qffLHZU9mU0zqmOISnjir2oDEsR.jpg"
+        },
+        {
+          "id": "tt0170016",
+          "type": "movie",
+          "name": "O Grinch",
+          "poster": "https://image.tmdb.org/t/p/w500/iVvFVBcdUMPgPCnLFICzBEwZxgZ.jpg"
+        },
+        {
+          "id": "tt2709692",
+          "type": "movie",
+          "name": "O Grinch",
+          "poster": "https://image.tmdb.org/t/p/w500/hGnQmQARgtXtoesIGAsmmTbMKfH.jpg"
+        },
+        {
+          "id": "tt0338348",
+          "type": "movie",
+          "name": "O Expresso Polar",
+          "poster": "https://image.tmdb.org/t/p/w500/adXE99ie9wBdpdvdrB2HDpl9aoV.jpg"
+        },
+        {
+          "id": "tt0319343",
+          "type": "movie",
+          "name": "Um Duende em Nova York",
+          "poster": "https://image.tmdb.org/t/p/w500/zZVJr3jAueYRSiaKx98gzzRpFGp.jpg"
+        },
+        {
+          "id": "tt4729430",
+          "type": "movie",
+          "name": "Klaus",
+          "poster": "https://image.tmdb.org/t/p/w500/guyZW9AQdTMp2F4esttjyIMMK1k.jpg"
+        },
+        {
+          "id": "tt0116705",
+          "type": "movie",
+          "name": "Um Herói de Brinquedo",
+          "poster": "https://image.tmdb.org/t/p/w500/1nKrrZKnN6Ae1BJpiXYu9ugSadF.jpg"
+        },
+        {
+          "id": "tt6611324",
+          "type": "movie",
+          "name": "Protegendo Estrelas",
+          "poster": "https://image.tmdb.org/t/p/w500/lcjabMgrRfWGs81vq9vGK0tERDo.jpg"
+        },
+        {
+          "id": "tt38773219",
+          "type": "movie",
+          "name": "Ebenezer e os Fantasmas do Natal",
+          "poster": "https://image.tmdb.org/t/p/w500/7MBeM27NNcCYUszjTNYJUycPDhV.jpg"
+        },
+        {
+          "id": "tt39316936",
+          "type": "movie",
+          "name": "Correndo para o Natal",
+          "poster": "https://image.tmdb.org/t/p/w500/38xHqU2bKbsXs0KD8bXtrDFpc8n.jpg"
+        },
+        {
+          "id": "tt38515310",
+          "type": "movie",
+          "name": "O Natal Perfeito de um Cachorro",
+          "poster": "https://image.tmdb.org/t/p/w500/2YhgEEGYOQfl3CzoRcYys8b6JxH.jpg"
+        }
+      ]
+    }
+  ]
+}
