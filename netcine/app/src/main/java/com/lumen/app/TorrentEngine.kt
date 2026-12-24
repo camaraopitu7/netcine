@@ -26,9 +26,9 @@ import java.nio.channels.FileChannel
  * as peças na ordem em que o player precisa delas.
  */
 internal object TorrentEngine {
-    private const val METADATA_TIMEOUT_MS = 25_000L
+    private const val METADATA_TIMEOUT_MS = 15_000L
     private const val HANDLE_TIMEOUT_MS = 8_000L
-    private const val READ_TIMEOUT_MS = 35_000L
+    private const val READ_TIMEOUT_MS = 20_000L
     private const val DEADLINE_AHEAD = 5
 
     private const val DHT_NODES =
@@ -252,7 +252,7 @@ internal object TorrentEngine {
             sp.setEnableLsd(true)
             sp.setMaxMetadataSize(4 * 1024 * 1024)
             sp.setDhtBootstrapNodes(DHT_NODES)
-            sp.setString(settings_pack.string_types.user_agent.swigValue(), "Netcine/1.1.11")
+            sp.setString(settings_pack.string_types.user_agent.swigValue(), "Netcine/1.1.12")
             sp.uploadRateLimit(64 * 1024)
             sp.downloadRateLimit(0)
             val m = SessionManager()

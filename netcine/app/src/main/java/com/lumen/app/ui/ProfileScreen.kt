@@ -452,12 +452,5 @@ private fun PrefsPage(vm: AppViewModel) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel)) {
             MenuRow("access", "Acessibilidade", "") { vm.openPage("acessibilidade") }
         }
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel).padding(14.dp)) {
-            Text("Legendas", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            Text(
-                "Ficam desligadas por padrão. Se o áudio não estiver em português, o Netcine liga a legenda em português sozinho, quando houver.",
-                color = Muted, fontSize = 12.5.sp,
-            )
-        }
     }
 }

@@ -38,6 +38,11 @@ class AppSettings(context: Context) {
     var adDescription: Boolean
         get() = if (p.contains("ad_desc")) p.getBoolean("ad_desc", false) else deviceAudioDescriptionOn(app)
         set(v) { p.edit().putBoolean("ad_desc", v).apply() }
+
+    /** Legendas ligadas por padrão no player (a pessoa ativa em Acessibilidade). */
+    var subtitlesOn: Boolean
+        get() = p.getBoolean("subs_on", false)
+        set(v) { p.edit().putBoolean("subs_on", v).apply() }
 }
 
 /** True quando o aparelho já está com a audiodescrição habilitada nas opções de acessibilidade. */

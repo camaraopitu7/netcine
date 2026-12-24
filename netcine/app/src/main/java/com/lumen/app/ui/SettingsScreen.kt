@@ -127,7 +127,6 @@ fun SettingsScreen(vm: AppViewModel) {
             DeveloperCard { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/camaraopitu7")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
             Section("Reprodução de vídeo")
             SRow("cloud", "Uso de dados da rede celular", if (vm.wifiOnlyPlay) "Somente Wi-Fi" else "Automático") { dataPick = true }
-            SRow("lang", "Legendas", "Desligadas por padrão. Se o áudio não estiver em português, a legenda em português liga sozinha, quando houver.")
 
             Section("Acessibilidade")
             SRow(

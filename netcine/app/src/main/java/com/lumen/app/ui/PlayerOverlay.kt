@@ -789,7 +789,8 @@ fun PlayerOverlay(
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(mediaFactory(context, req))
                     // Um único retry curto para tropeços de rede; se continuar ruim, troca de fonte.
-                    .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(1)),
+                    // Torrent não repete: cada nova tentativa baixa metadata de novo e atrasa o failover.
+                    .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(if (req.torrent) 0 else 1)),
             )
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
@@ -1042,14 +1043,16 @@ fun PlayerOverlay(
                         applyTrack(sameLang ?: normalPref)
                     }
                 }
-                // Áudio fora do idioma preferido do perfil: liga a legenda no idioma escolhido, se existir.
+                // Legendas começam ligadas no idioma preferido do perfil quando a opção
+                // de Acessibilidade está ativa; desligada, ficam desligadas até escolha
+                // no menu do player.
                 if (!autoSubDone) {
                     val text = trackOpts(t, C.TRACK_TYPE_TEXT, "Legenda")
-                    val audio = sel
-                    if (audio != null && text.isNotEmpty() && subLang != "off") {
+                    if (text.isNotEmpty()) {
                         autoSubDone = true
-                        if (!langIs(audio.langCode(), audioLang)) {
-                            val sub = text.firstOrNull { langIs(it.langCode(), subLang) }
+                        if (req.subtitlesOn) {
+                            val want = subLang.takeIf { it != "off" } ?: "pt"
+                            val sub = text.firstOrNull { langIs(it.langCode(), want) } ?: text.firstOrNull()
                             if (sub != null) {
                                 exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
                                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -1255,9 +1258,10 @@ fun PlayerOverlay(
     // a bolinha girando para sempre.
     LaunchedEffect(buffering, started, error) {
         if (buffering && !started && error == null) {
-            // Uma fonte que não começa em 8 segundos já era: troca sozinho para
-            // a próxima, em vez de deixar a bolinha girando.
-            delay(8_000)
+            // Fonte comum: 8 segundos sem começar já é fonte ruim. Torrent precisa de
+            // mais tempo para achar peers e baixar a primeira peça antes de o vídeo abrir.
+            val delayMs = if (req.torrent) 45_000L else 8_000L
+            delay(delayMs)
             if (buffering && !started && error == null && exo.playWhenReady) {
                 if (!failNow()) error = "Não consegui iniciar este vídeo. Tente outra fonte."
             }
@@ -1267,7 +1271,7 @@ fun PlayerOverlay(
     // Já estava tocando e o buffer travou de vez: em vez de ficar parado, tenta outra fonte.
     LaunchedEffect(buffering, started, error) {
         if (buffering && started && error == null) {
-            delay(7_000)
+            delay(if (req.torrent) 20_000 else 7_000)
             if (buffering && started && error == null && exo.playWhenReady) {
                 if (!failNow()) error = "A reprodução travou nesta fonte. Tente novamente ou escolha outra."
             }

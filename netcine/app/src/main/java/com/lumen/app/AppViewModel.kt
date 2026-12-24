@@ -84,6 +84,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var notificationsOn by mutableStateOf(appSettings.notifications); private set
     /** Audiodescrição ligada neste aparelho (desligada por padrão; segue a opção do sistema). */
     var adOn by mutableStateOf(appSettings.adDescription); private set
+    /** Legendas ligadas por padrão no player (desligadas por padrão). */
+    var subsOn by mutableStateOf(appSettings.subtitlesOn); private set
+    fun changeSubtitles(v: Boolean) {
+        if (subsOn == v) return
+        subsOn = v
+        appSettings.subtitlesOn = v
+    }
     fun changeAdMode(v: Boolean) {
         if (adOn == v) return
         adOn = v
@@ -91,6 +98,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(safeHandler) {
             runCatching { repo.syncAdAddons(v) }
             clearStreamCaches()
+            // Carrega os manifests dos add-ons de AD agora: assim a próxima busca
+            // já inclui essas fontes, sem depender do recarregamento em segundo plano.
+            runCatching { repo.loadAddons() }.getOrNull()?.let { fresh ->
+                if (adOn == v) addons = fresh
+            }
             reload()
         }
     }
@@ -341,6 +353,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var playJob: Job? = null
     /** Geração da tentativa de reprodução atual: evita que um job cancelado mexa no estado novo. */
     private var playToken = 0L
+    /** Evita repetir o aviso de que não há fonte com audiodescrição na mesma reprodução. */
+    private var adFallbackNotified = false
     /** Muda a cada troca/saída de perfil: invalida respostas atrasadas do perfil antigo. */
     private var profileSession = 0L
     // Lidas e escritas por corrotinas diferentes (detalhe, player, catálogos).
@@ -3394,7 +3408,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             putStreamCache(key, r.items)
                             if (!deferred.isCompleted) {
                                 val hasDub = !wantsPt || r.items.any { it.dubbed }
-                                if (hasDub || r.final) {
+                                val hasAd = r.items.any { it.audioDescription }
+                                if (hasDub || hasAd || r.final) {
                                     deferred.complete(r.items)
                                 } else if (graceJob == null) {
                                     // Primeiro lote só com outros idiomas: dá um instante para o
@@ -3569,7 +3584,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // cedo demais e deixar a pessoa sem nada para assistir.
         var list = withTimeoutOrNull(8_500) { pending.await() } ?: cachedStreamList(key) ?: emptyList()
         if (!wantsAd) return list
-        if (list.any { it.audioDescription } || streamInfo[key]?.final == true) return list
+        val wantsPt = prefersPtAudio()
+        // Com AD ligada, sai da espera extra assim que ela chega; se os add-ons
+        // de AD já responderam sem AD, só sai se houver uma fonte boa na mão
+        // (nunca vazio, e esperando dublagem quando o perfil prefere português).
+        fun ready(items: List<StreamItem>, info: Repository.StreamsResult?): Boolean =
+            items.any { it.audioDescription } ||
+                info?.final == true ||
+                (info?.pendingAd == 0 && items.isNotEmpty() && (!wantsPt || items.any { it.dubbed }))
+        if (ready(list, streamInfo[key])) return list
         // Com AD ligada, dá um instante para os add-ons de audiodescrição
         // (Torrentio/Magnetar) antes de cair para uma fonte sem AD. Se a espera
         // inicial consumiu o teto, ainda dá 5 s extras (até 13,5 s no total).
@@ -3578,7 +3601,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (streamJobs[key]?.isActive != true) break
             delay(150)
             cachedStreamList(key)?.let { list = it }
-            if (list.any { it.audioDescription } || streamInfo[key]?.final == true) break
+            if (ready(list, streamInfo[key])) break
         }
         return cachedStreamList(key) ?: list
     }
@@ -4648,6 +4671,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (!reuse && isAdTitle(m) && s.torrent && !s.adPortuguese) {
                 toast("Sem audiodescrição em português para este título agora. Reproduzindo a versão com audiodescrição em inglês/outro idioma.")
             }
+            // Avisa uma vez quando a fonte escolhida não tem audiodescrição (nem
+            // torrent, nem faixa), em vez de cair calado na versão comum.
+            if (!reuse) adFallbackNotified = false
+            if (!live && isAdTitle(m) && !s.audioDescription && !adFallbackNotified) {
+                adFallbackNotified = true
+                toast("Sem fonte com audiodescrição para este título agora. Reproduzindo a versão normal.")
+            }
             playing = PlayRequest(
                 url = s.url,
                 title = title,
@@ -4673,6 +4703,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 art = m.background ?: m.poster,
                 hasNext = nextVideo() != null,
                 adOn = isAdTitle(m),
+                subtitlesOn = subsOn,
                 live = live,
                 ageRating = m.ageRating,
                 hls = s.hls,

@@ -688,6 +688,8 @@ class Repository(private val context: Context) {
         val failedAddons: Int,
         val others: Int = 0,
         val final: Boolean = false,
+        /** Add-ons de audiodescrição que ainda não responderam. */
+        val pendingAd: Int = 0,
     )
 
     private fun resolutionOf(text: String): Int = when {
@@ -831,12 +833,14 @@ class Repository(private val context: Context) {
             send(StreamsResult(emptyList(), 0, 0, 0, final = true))
             return@channelFlow
         }
+        val adAsked = asked.count { it.transportUrl in AD_ADDONS }
         val lock = Any()
         val raw = ArrayList<JSONObject>()
         var torrents = 0
         var others = 0
         var failed = 0
         var done = 0
+        var adDone = 0
         // Reaproveita o ranking quando um add-on falha ou só devolve torrents:
         // antes cada resposta refazia o parse/sort de toda a lista no núcleo.
         var rankedCache: List<StreamItem> = emptyList()
@@ -868,12 +872,17 @@ class Repository(private val context: Context) {
                             torrents += r.torrents
                             others += r.others
                         }
+                        if (a.transportUrl in AD_ADDONS) adDone++
                         done++
                         if (raw.size != rankedCount) {
                             rankedCache = rankStreams(raw)
                             rankedCount = raw.size
                         }
-                        StreamsResult(rankedCache, asked.size, torrents, failed, others, done == asked.size)
+                        StreamsResult(
+                            rankedCache, asked.size, torrents, failed, others,
+                            final = done == asked.size,
+                            pendingAd = adAsked - adDone,
+                        )
                     }
                     send(snap)
                 }
