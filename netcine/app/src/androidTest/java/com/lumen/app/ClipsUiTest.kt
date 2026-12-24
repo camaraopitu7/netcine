@@ -1,5 +1,6 @@
 package com.lumen.app
 
+import androidx.compose.ui.test.assertExists
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -17,6 +18,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -181,6 +183,49 @@ class ClipsUiTest {
             }.isSuccess
         }
         compose.onNodeWithText(secondTitle, substring = true).assertIsDisplayed()
+    }
+
+    /**
+     * O clipe seguinte precisa já estar composto e preparado antes do swipe:
+     * assim o player dele entra pronto quando o paginador assenta, sem a tela
+     * ficar congelada/carregando depois do gesto.
+     */
+    @Test
+    fun clipsScreenPreComposesNextPageBeforeSwipe() {
+        assumeTrue("fixture HLS ausente", readAsset("hls/index.m3u8") != null)
+        val names = listOf("Filme Gama Teste", "Filme Delta Teste")
+        installHlsDispatcher(names)
+        val posterUri = localPosterUri()
+        val metas = names.mapIndexed { i, n ->
+            metaFor(n, 250 + i).copy(poster = posterUri)
+        }
+        instrumentation.runOnMainSync {
+            vm.refreshClipFeed(metas, UserData("Teste"))
+        }
+        assertEquals(2, waitForFeed(2, 15_000L))
+        val titles = mutableListOf<String>()
+        instrumentation.runOnMainSync {
+            vm.clipFeed.take(2).forEach { titles += vm.title(it) }
+        }
+        compose.setContent { ClipsScreen(vm) }
+        compose.waitUntil(8_000L) {
+            runCatching {
+                compose.onNodeWithText(titles[0], substring = true).assertIsDisplayed()
+            }.isSuccess
+        }
+        compose.waitUntil(5_000L) {
+            // A página vizinha já composta existe na árvore semântica mesmo fora da tela.
+            runCatching {
+                compose.onNodeWithText(titles[1], substring = true).assertExists()
+            }.isSuccess
+        }
+        compose.onRoot().performTouchInput { swipeUp() }
+        compose.waitUntil(8_000L) {
+            runCatching {
+                compose.onNodeWithText(titles[1], substring = true).assertIsDisplayed()
+            }.isSuccess
+        }
+        compose.onNodeWithText(titles[1], substring = true).assertIsDisplayed()
     }
 
     /**

@@ -242,6 +242,77 @@ class TrailerFlowTest {
     }
 
     @Test
+    fun fastRoundPicksDubbedWithExtraTitleWord() = runBlocking {
+        val name = "Deserto Vermelho Teste"
+        fake.onSearch = { q ->
+            if (q.contains("dublado", ignoreCase = true)) {
+                listOf(
+                    FakeVideo(
+                        id = "dub-filme", title = "$name Filme Trailer Dublado", language = "pt",
+                        owner = "Canal Comum", verified = false, views = 10L,
+                    ),
+                )
+            } else {
+                listOf(
+                    FakeVideo(
+                        id = "orig-ingles", title = "$name Official Trailer", language = "en",
+                        owner = "Estudio Oficial", verified = true, views = 500_000L,
+                    ),
+                )
+            }
+        }
+        val m = metaFor(name, 20)
+        vm.loadTrailer(m, fast = true)
+        val c = clipOf(m)
+        assertNotNull(c)
+        assertEquals("dm:dub-filme", c!!.id)
+        assertTrue(TrailerPolicy.isDubbed(c))
+    }
+
+    @Test
+    fun openingClipsUpgradesFallbackToDubbed() {
+        val name = "Clipe Dublado Teste"
+        fake.onSearch = { q ->
+            if (q.contains("oficial dublado", ignoreCase = true) ||
+                q.contains("final dublado", ignoreCase = true)
+            ) {
+                listOf(
+                    FakeVideo(
+                        id = "clipDub", title = "$name Trailer Oficial Dublado", language = "pt",
+                        owner = "Canal Comum", verified = false, views = 10L,
+                    ),
+                )
+            } else {
+                listOf(
+                    FakeVideo(
+                        id = "clipOrig", title = "$name Trailer Oficial", language = "en",
+                        owner = "Canal Comum", verified = false, views = 10L,
+                    ),
+                )
+            }
+        }
+        val m = metaFor(name, 21).copy(poster = "https://exemplo.invalid/poster.jpg")
+        onMain { vm.refreshClipFeed(listOf(m), UserData("Teste")) }
+        assertTrue(
+            "feed não publicou o clipe",
+            awaitUntil(10_000L) {
+                var ready = false
+                onMain { ready = !vm.clipsLoading && vm.clipFeed.any { it.id == m.id } }
+                ready
+            },
+        )
+        assertEquals("dm:clipOrig", clipOf(m)?.id)
+        assertFalse(TrailerPolicy.isDubbed(clipOf(m)!!))
+        onMain { vm.selectTab(1) }
+        assertTrue(
+            "abrir Clipes não subiu o fallback para dublado",
+            awaitUntil(10_000L) { clipOf(m)?.id == "dm:clipDub" },
+        )
+        assertEquals("dm:clipDub", clipOf(m)?.id)
+        assertTrue(TrailerPolicy.isDubbed(clipOf(m)!!))
+    }
+
+    @Test
     fun clipsFeedPublishesFallbackAndGrowsBeyondThirty() {
         val count = 34
         val names = (1..count).map { "Feed Teste %02d".format(it) }

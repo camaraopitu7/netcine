@@ -131,4 +131,72 @@ class TrailerPolicyTest {
         assertTrue(TrailerPolicy.isSpanishClip(clip("dm:e3", "Duna Trailer Oficial", language = "es")))
         assertFalse(TrailerPolicy.isSpanishClip(clip("dm:e4", "Duna Trailer Dublado", language = "pt")))
     }
+
+    @Test
+    fun dubbedWithExtraTitleWordBeatsOriginal() {
+        val dubbed = clip(
+            "dm:dub-filme", "Duna Filme Trailer Dublado", language = "pt", owner = "Canal Comum",
+        )
+        val original = clip(
+            "dm:orig-filme", "Duna - Trailer Oficial", language = "en", owner = "Filmow", verified = true,
+        )
+        val aliases = listOf("Duna", "Dune")
+        assertTrue(TrailerPolicy.clipRelevant(aliases, dubbed, "2021", false))
+        val ranked = TrailerPolicy.bestLanguageClips(
+            TrailerPolicy.rankedRelevant(listOf(original, dubbed), aliases, "2021", false) { true },
+        )
+        assertEquals("dm:dub-filme", ranked.first().id)
+        assertTrue(TrailerPolicy.isDubbed(ranked.first()))
+    }
+
+    @Test
+    fun unverifiedCreatorPromoInDescriptionIsRejectedButVerifiedCreatorIsKept() {
+        val spam = clip(
+            "dm:spam", "Duna Trailer Dublado",
+            description = "Bem-Vindo ao Portal Super Filmes! Link abaixo é do nosso bot de Filmes e Séries. " +
+                "INSCREVA-SE e acesse nossos canais.",
+            owner = "Portal Filmes", verified = false,
+        )
+        assertFalse(TrailerPolicy.clipRelevant(listOf("Duna"), spam, "2021", false))
+        val filmow = clip(
+            "dm:filmow", "Duna: Parte 2 | Trailer 2 Dublado",
+            description = "Assista ao novo trailer. Se você é fã de cinema, INSCREVA-SE! " +
+                "Baixe nossos apps: Android https://goo.gl/exemplo",
+            owner = "Filmow", verified = true,
+        )
+        assertTrue(
+            TrailerPolicy.clipRelevant(
+                listOf("Duna: Parte 2", "Dune: Part Two"), filmow, "2024", false,
+            ),
+        )
+    }
+
+    @Test
+    fun introLogoVinhetaAndPropagandaTitlesAreRejected() {
+        val aliases = listOf("Duna")
+        listOf(
+            "Duna Trailer Dublado | Intro",
+            "Duna Trailer Dublado com Logotipo",
+            "Duna Trailer Dublado - Vinheta",
+            "Duna Trailer Dublado - Propaganda",
+            "Duna Trailer Dublado (Marca d'Água)",
+            "Duna Trailer Dublado - Abertura",
+        ).forEachIndexed { i, title ->
+            assertFalse(
+                title,
+                TrailerPolicy.clipRelevant(aliases, clip("dm:ruido-$i", title), "2021", false),
+            )
+        }
+    }
+
+    @Test
+    fun cleanVerifiedSourceBeatsUnverifiedWithSameTitleAndLanguage() {
+        val aliases = listOf("Matrix")
+        val unverified = clip("dm:u", "Matrix Trailer Dublado", owner = "Canal Comum", verified = false)
+        val verified = clip("dm:v", "Matrix Trailer Dublado", owner = "Warner Bros", verified = true)
+        val ranked = TrailerPolicy.bestLanguageClips(
+            TrailerPolicy.rankedRelevant(listOf(unverified, verified), aliases, "1999", false) { true },
+        )
+        assertEquals("dm:v", ranked.first().id)
+    }
 }
