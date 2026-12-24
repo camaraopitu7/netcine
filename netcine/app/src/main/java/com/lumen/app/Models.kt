@@ -143,6 +143,16 @@ data class StreamItem(
     val hls: Boolean = false,
     /** A URL entrega manifesto DASH (.mpd): o player usa o leitor DASH. */
     val dash: Boolean = false,
+    /** Fonte torrent: [url] é um ímã (magnet:) reproduzido pelo motor embutido. */
+    val torrent: Boolean = false,
+    /** A audiodescrição desta fonte está em português do Brasil. */
+    val adPortuguese: Boolean = false,
+    /** Hash do torrent (40 caracteres hexadecimais), quando [torrent]. */
+    val infoHash: String = "",
+    /** Índice do arquivo de vídeo dentro do torrent (-1 = escolher o maior). */
+    val torrentFileIdx: Int = -1,
+    /** Nome do arquivo de vídeo dentro do torrent, quando o add-on informa. */
+    val torrentFileName: String = "",
 )
 
 data class SubtitleItem(val lang: String, val url: String)
@@ -186,6 +196,10 @@ data class PlayRequest(
     val episode: Int = 0,
     /** Capa retrato do título (para a prévia vertical do compartilhamento). */
     val poster: String? = null,
+    /** Fonte torrent: o player lê o vídeo pelo motor embutido (libtorrent4j). */
+    val torrent: Boolean = false,
+    val torrentFileIdx: Int = -1,
+    val torrentFileName: String = "",
     /** Recorte compartilhado: quando clipEndMs > clipStartMs, o player toca só esse trecho. */
     val clipStartMs: Long = 0L,
     val clipEndMs: Long = 0L,

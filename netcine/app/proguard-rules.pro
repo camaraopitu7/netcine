@@ -12,6 +12,9 @@
 -keep class org.jellyfin.media3.** { *; }
 -keep class androidx.media3.exoplayer.** { *; }
 
+# Motor de torrent (libtorrent4j): as classes do app chamam o JNI e o SWIG.
+-keep class org.libtorrent4j.** { *; }
+
 # Dados lidos com org.json e classes do app que aparecem em logs/diagnóstico.
 -keepattributes Signature, InnerClasses, EnclosingMethod, *Annotation*
 -keepnames class com.lumen.app.**

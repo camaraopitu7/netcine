@@ -3510,6 +3510,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             provider = o.optString("provider"),
             hls = o.optBoolean("hls"),
             dash = o.optBoolean("dash"),
+            torrent = o.optBoolean("torrent"),
+            adPortuguese = o.optBoolean("adPortuguese"),
+            infoHash = o.optString("infoHash"),
+            torrentFileIdx = o.optInt("torrentFileIdx", -1),
+            torrentFileName = o.optString("torrentFileName"),
         )
     }
 
@@ -3532,6 +3537,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .put("provider", s.provider)
             .put("hls", s.hls)
             .put("dash", s.dash)
+            .put("torrent", s.torrent)
+            .put("adPortuguese", s.adPortuguese)
+            .put("infoHash", s.infoHash)
+            .put("torrentFileIdx", s.torrentFileIdx)
+            .put("torrentFileName", s.torrentFileName)
             .put("t", System.currentTimeMillis())
             .put("headers", JSONObject(s.headers as Map<*, *>))
         prefs.edit().putString("lastsrc::$key", o.toString()).apply()
@@ -3543,26 +3553,47 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun firstStreams(m: Meta, id: String): List<StreamItem> {
         val key = streamsKey(m.type, id)
+        val wantsAd = isAdTitle(m)
+        val began = System.currentTimeMillis()
         cachedStreamList(key)?.let { cached ->
-            // Com áudio preferido em português, um cache que só tem fontes em outro
-            // idioma ainda pode melhorar: espera o lote dublado em vez de abrir dublado não.
-            if (!prefersPtAudio() || cached.any { it.dubbed }) return cached
+            // Com AD ligada, um cache sem AD só é reaproveitado quando a busca já
+            // terminou (ou parou); com áudio preferido em português, um cache sem
+            // dublagem só é reaproveitado nas mesmas condições.
+            if (wantsAd) {
+                if (cached.any { it.audioDescription } || streamInfo[key]?.final == true) return cached
+            } else if (!prefersPtAudio() || cached.any { it.dubbed }) return cached
         }
         val pending = warmStreams(m.type, id)
         // Espera o primeiro add-on com link direto (o FenixFlix costuma responder
         // em ~1 s). O teto cobre o tempo limite de um add-on lento sem desistir
         // cedo demais e deixar a pessoa sem nada para assistir.
-        return withTimeoutOrNull(8_500) { pending.await() } ?: cachedStreamList(key) ?: emptyList()
+        var list = withTimeoutOrNull(8_500) { pending.await() } ?: cachedStreamList(key) ?: emptyList()
+        if (!wantsAd) return list
+        if (list.any { it.audioDescription } || streamInfo[key]?.final == true) return list
+        // Com AD ligada, dá um instante para os add-ons de audiodescrição
+        // (Torrentio/Magnetar) antes de cair para uma fonte sem AD. Se a espera
+        // inicial consumiu o teto, ainda dá 5 s extras (até 13,5 s no total).
+        val until = maxOf(began + 9_500L, System.currentTimeMillis() + 5_000L)
+        while (System.currentTimeMillis() < until) {
+            if (streamJobs[key]?.isActive != true) break
+            delay(150)
+            cachedStreamList(key)?.let { list = it }
+            if (list.any { it.audioDescription } || streamInfo[key]?.final == true) break
+        }
+        return cachedStreamList(key) ?: list
     }
 
     /** Explica com clareza por que não há vídeo, em vez de uma mensagem genérica. */
     private fun noSourceMessage(type: String, id: String): String {
         val info = streamInfo["$type|$id"]
+        val wantsAd = curMeta?.let { isAdTitle(it) } == true
         return when {
             info == null || info.askedAddons == 0 ->
                 "Nenhum add-on instalado entrega vídeo para este título. Em Minha Netcine > Add-ons, instale um que entregue links diretos."
+            wantsAd && info.torrents > 0 ->
+                "Não encontrei nenhum torrent com audiodescrição para este título agora. Tente de novo em instantes ou desligue a audiodescrição em Perfil › Acessibilidade para assistir na versão normal."
             info.torrents > 0 ->
-                "Os add-ons só acharam links de torrent, que o Netcine não toca. Use um add-on que entregue links diretos (por exemplo, um configurado com seu serviço de debrid)."
+                "Os add-ons só acharam torrents, que o Netcine reproduz apenas com a audiodescrição ligada. Ligue a audiodescrição em Perfil › Acessibilidade ou use um add-on de links diretos."
             info.failedAddons >= info.askedAddons ->
                 "Os add-ons de vídeo não responderam agora. O servidor deles pode estar fora do ar — tente de novo em instantes ou instale outro add-on em Minha Netcine > Configurações do aplicativo > Add-ons."
             info.others > 0 ->
@@ -4213,12 +4244,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** A melhor fonte primeiro, mantendo a ordem do ranking e jogando servidores ruins para o fim. */
     private fun pick(streams: List<StreamItem>): List<StreamItem> = orderByHealth(streams)
 
-    /** Na reprodução, título com audiodescrição ligada prefere fontes que oferecem AD. */
+    /** Na reprodução, título com audiodescrição ligada prefere fontes com AD: pt-BR antes de inglês/outras. */
     private fun pickStreams(m: Meta, streams: List<StreamItem>): List<StreamItem> {
         val ordered = orderByHealth(streams)
-        if (!isAdTitle(m)) return ordered
+        if (!isAdTitle(m)) return ordered.filter { !it.torrent }
         val (ad, normal) = ordered.partition { it.audioDescription }
-        return ad + normal
+        val adOrdered = ad.sortedByDescending { it.adPortuguese }
+        return adOrdered + normal
     }
 
     /** Toca direto: continua de onde parou, ou começa do primeiro episódio. */
@@ -4446,6 +4478,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         failedStreamUrls.add(failed.url)
         markProviderBad(failed)
         forgetRemembered(key)
+        if (failed.torrent) runCatching { TorrentEngine.release() }
         // O player ainda pode estar exibindo a fonte que falhou: não tenta de novo a mesma URL.
         val curUrl = playing?.url
         fun usable(s: StreamItem): Boolean =
@@ -4505,7 +4538,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun playableUrl(url: String): Boolean =
         url.startsWith("http://", true) || url.startsWith("https://", true) ||
-            url.startsWith("content://", true) || url.startsWith("file://", true)
+            url.startsWith("content://", true) || url.startsWith("file://", true) ||
+            url.startsWith("magnet:", true)
 
     private suspend fun startPlayback(
         m: Meta,
@@ -4546,8 +4580,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val remembered = if (live) null else lastSource(key)?.takeIf {
                         // Se a pessoa prefere português, não reabre direto numa fonte
                         // lembrada sem dublagem quando outra fonte dublada pode existir.
-                        // Com AD ligada, também só reaproveita fonte que oferece AD.
-                        (!prefersPtAudio() || it.dubbed) && (!wantsAd || it.audioDescription)
+                        // Com AD ligada, só reaproveita fonte AD (e pt-BR quando é a
+                        // preferência); com AD desligada, só fonte sem AD.
+                        val adOk = if (wantsAd) {
+                            it.audioDescription && (!prefersPtAudio() || it.adPortuguese)
+                        } else {
+                            !it.audioDescription
+                        }
+                        (!prefersPtAudio() || it.dubbed) && adOk
                     }
                     if (remembered != null) {
                         // Fonte que já tocou neste aparelho: o vídeo abre na hora,
@@ -4600,6 +4640,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             )
             val clip = activeClip?.takeIf { !live && it.second > it.first }
             val localName = TitleLocalizer.localizeName(m.name, m.id, m.releaseInfo, m.genres)
+            // Prepara o motor de torrent para a fonte nova: mantém só o torrent
+            // que vai tocar (ou nenhum, quando a fonte é HTTP).
+            runCatching {
+                if (s.torrent) TorrentEngine.releaseUnless(s.infoHash) else TorrentEngine.release()
+            }
+            if (!reuse && isAdTitle(m) && s.torrent && !s.adPortuguese) {
+                toast("Sem audiodescrição em português para este título agora. Reproduzindo a versão com audiodescrição em inglês/outro idioma.")
+            }
             playing = PlayRequest(
                 url = s.url,
                 title = title,
@@ -4637,6 +4685,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 season = video?.season ?: 0,
                 episode = video?.episode ?: 0,
                 poster = m.poster,
+                torrent = s.torrent,
+                torrentFileIdx = s.torrentFileIdx,
+                torrentFileName = s.torrentFileName,
                 clipStartMs = clip?.first ?: 0L,
                 clipEndMs = clip?.second ?: 0L,
             )
@@ -4744,6 +4795,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         preparing = false
         playing = null
         activeClip = null
+        runCatching { TorrentEngine.release() }
         onPlaybackIdle()
     }
 

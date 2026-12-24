@@ -150,6 +150,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -164,6 +165,7 @@ import com.lumen.app.Http
 import com.lumen.app.ImeBackHandler
 import com.lumen.app.PlayRequest
 import com.lumen.app.ProfilePrefs
+import com.lumen.app.TorrentDataSource
 import com.lumen.app.cast.Cast
 import com.lumen.app.primaryLangCode
 import kotlinx.coroutines.delay
@@ -171,7 +173,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 /** Cabeçalhos da mídia: vários servidores recusam players que não se apresentam como navegador. */
-internal fun mediaFactory(context: Context, req: PlayRequest): DefaultDataSource.Factory {
+internal fun mediaFactory(context: Context, req: PlayRequest): DataSource.Factory {
+    if (req.torrent) {
+        return TorrentDataSource.Factory(context.applicationContext, req.torrentFileIdx, req.torrentFileName)
+    }
     val playHeaders = HashMap(req.headers)
     if (playHeaders.keys.none { it.equals("User-Agent", true) }) {
         playHeaders["User-Agent"] = Http.PLAYER_UA
@@ -320,6 +325,20 @@ private fun isAdFormat(f: Format, groupId: String? = null): Boolean {
 }
 
 private fun TrackOpt.langCode(): String = group.getTrackFormat(index).language.orEmpty()
+
+/**
+ * Faixa de audiodescrição preferida: mesmo idioma do perfil, depois idioma
+ * original da obra, depois inglês e, por fim, qualquer faixa AD real — assim
+ * uma release com AD só em inglês continua tocando com audiodescrição.
+ */
+private fun pickAdTrack(adTracks: List<TrackOpt>, audioLang: String, originalLang: String?): TrackOpt? {
+    if (adTracks.isEmpty()) return null
+    val origCode = primaryLangCode(originalLang)
+    return adTracks.firstOrNull { langIs(it.langCode(), audioLang) }
+        ?: adTracks.firstOrNull { origCode != null && primaryLangCode(it.langCode()) == origCode }
+        ?: adTracks.firstOrNull { langIs(it.langCode(), "en") }
+        ?: adTracks.firstOrNull()
+}
 
 private fun sameTrack(a: TrackOpt, b: TrackOpt): Boolean =
     a.index == b.index && a.group.mediaTrackGroup === b.group.mediaTrackGroup
@@ -738,10 +757,26 @@ fun PlayerOverlay(
         // uma pausa para reabastecer, volta com 0,8 s em vez de esperar mais.
         val load = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                if (req.live) 600 else 8_000,
-                if (req.live) 10_000 else 50_000,
-                if (req.live) 200 else 250,
-                if (req.live) 450 else 500,
+                when {
+                    req.live -> 600
+                    req.torrent -> 4_000
+                    else -> 8_000
+                },
+                when {
+                    req.live -> 10_000
+                    req.torrent -> 24_000
+                    else -> 50_000
+                },
+                when {
+                    req.live -> 200
+                    req.torrent -> 400
+                    else -> 250
+                },
+                when {
+                    req.live -> 450
+                    req.torrent -> 650
+                    else -> 500
+                },
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -981,11 +1016,10 @@ fun PlayerOverlay(
                     val adTracks = all.filter { it.ad }
                     val normalTracks = all.filter { !it.ad }
                     val normalPref = normalTracks.firstOrNull { langIs(it.langCode(), audioLang) } ?: normalTracks.firstOrNull()
-                    // AD preferida: mesmo idioma escolhido; depois o idioma original da obra.
-                    // Sem faixa AD nesses idiomas, fica no áudio normal (sem escolha arbitrária).
-                    val origCode = primaryLangCode(origLang)
-                    val adPref = adTracks.firstOrNull { langIs(it.langCode(), audioLang) }
-                        ?: adTracks.firstOrNull { origCode != null && primaryLangCode(it.langCode()) == origCode }
+                    // AD preferida: mesmo idioma escolhido; depois o idioma original da obra;
+                    // por fim inglês ou qualquer outra faixa AD real (fallback).
+                    // Sem nenhuma faixa AD, fica no áudio normal (sem escolha arbitrária).
+                    val adPref = pickAdTrack(adTracks, audioLang, origLang)
                     val cur = sel
                     if (!autoAudioDone) {
                         autoAudioDone = true
@@ -1061,8 +1095,9 @@ fun PlayerOverlay(
     }
 
     // Com uma TV conectada, o vídeo vai para ela e o player local fica parado.
+    // Torrent com AD roda só no aparelho (a TV não lê o magnet).
     LaunchedEffect(Cast.connected, req.key) {
-        if (Cast.connected) {
+        if (Cast.connected && !req.torrent) {
             exo.pause()
             Cast.play(req)
         }
@@ -1722,7 +1757,7 @@ fun PlayerOverlay(
                         req.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
                     )
-                    CastButton(23.dp)
+                    if (!req.torrent) CastButton(23.dp)
                     // Na televisão não há toque para desbloquear: o botão de bloqueio fica só no celular.
                     if (!BuildConfig.TV) IconTap("unlock", 26.dp, onFocus = { touch++ }) {
                         locked = true
@@ -1775,8 +1810,9 @@ fun PlayerOverlay(
                     if (!req.live) SeekIcon("forward", fxFwd, onFocus = { touch++; visible = true }) { seekBy(10_000L); fxFwd++; touch++ }
                 }
 
-                // prévia da cena enquanto arrasta a barra
-                if (!req.live && seeking) {
+                // prévia da cena enquanto arrasta a barra (torrent não tem prévia:
+                // abrir outro leitor iria disputar as peças do mesmo arquivo)
+                if (!req.live && !req.torrent && seeking) {
                     BoxWithConstraints(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(end = 76.dp, bottom = 112.dp)) {
                         val tw = 176.dp
                         val x = (maxWidth * fractionState.value - tw / 2).coerceIn(0.dp, (maxWidth - tw).coerceAtLeast(0.dp))
@@ -2937,12 +2973,9 @@ private fun BoxScope.LangPanel(
         if (audio.isEmpty()) return -1
         val sel = audio.indexOfFirst { it.selected }
         if (adOn) {
-            // AD preferida: mesmo idioma escolhido; depois o idioma original da obra.
-            // Sem faixa AD nesses idiomas, fica no áudio normal.
-            val origCode = primaryLangCode(originalLang)
-            val pref = audio.firstOrNull { it.ad && langIs(it.langCode(), preferredLang) }
-                ?: audio.firstOrNull { it.ad && origCode != null && primaryLangCode(it.langCode()) == origCode }
-                ?: audio.firstOrNull { it.ad }
+            // AD preferida: mesmo idioma escolhido; depois o idioma original da obra;
+            // por fim inglês ou qualquer faixa AD real.
+            val pref = pickAdTrack(audio.filter { it.ad }, preferredLang, originalLang)
             if (pref != null) return audio.indexOf(pref)
         }
         if (sel >= 0 && !audio[sel].ad) return sel

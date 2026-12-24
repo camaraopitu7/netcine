@@ -629,7 +629,99 @@ object AddonApi {
         return JUNK_STREAM_TEXT.any { it in text }
     }
 
-    /** Devolve só streams com link direto, já no formato que o núcleo em Rust espera. */
+    private val FALLBACK_TRACKERS = listOf(
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://open.demonii.com:1337/announce",
+        "udp://open.stealth.si:80/announce",
+        "udp://tracker.torrent.eu.org:451/announce",
+        "udp://explodie.org:6969/announce",
+        "udp://exodus.desync.com:6969/announce",
+        "udp://tracker.openbittorrent.com:6969/announce",
+        "udp://tracker.moeking.me:6969/announce",
+        "udp://tracker.tiny-vps.com:6969/announce",
+        "udp://tracker.dler.org:6969/announce",
+        "http://tracker.openbittorrent.com:80/announce",
+    )
+
+    private fun normalizeHash(raw: String?): String? {
+        val h = raw?.trim()?.lowercase().orEmpty()
+        return if (h.length == 40 && h.all { it.isDigit() || it in 'a'..'f' }) h else null
+    }
+
+    private fun hashFromMagnet(magnet: String?): String? {
+        if (magnet == null) return null
+        val m = Regex("(?i)xt=urn:btih:([a-z0-9]+)").find(magnet) ?: return null
+        val raw = m.groupValues[1]
+        if (raw.length == 40) return normalizeHash(raw)
+        if (raw.length != 32) return null
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+        var buffer = 0
+        var bits = 0
+        val out = ArrayList<Byte>(20)
+        for (c in raw.uppercase()) {
+            val v = alphabet.indexOf(c)
+            if (v < 0) return null
+            buffer = (buffer shl 5) or v
+            bits += 5
+            if (bits >= 8) {
+                bits -= 8
+                out.add(((buffer shr bits) and 0xFF).toByte())
+            }
+        }
+        if (out.size < 20) return null
+        return out.take(20).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    private fun collectTrackers(s: JSONObject, hints: JSONObject?, magnet: String?): List<String> {
+        val found = LinkedHashSet<String>()
+        fun add(raw: String?) {
+            var t = raw?.trim().orEmpty()
+            if (t.startsWith("tracker:", true)) t = t.substring("tracker:".length).trim()
+            if (t.startsWith("udp://", true) || t.startsWith("http://", true) || t.startsWith("https://", true)) {
+                found.add(t)
+            }
+        }
+        fun addArray(v: Any?) {
+            when (v) {
+                is JSONArray -> for (i in 0 until v.length()) add(v.optString(i))
+                is String -> v.split(',', ' ', '\n').forEach { add(it) }
+            }
+        }
+        addArray(s.opt("sources"))
+        addArray(hints?.opt("sources"))
+        addArray(s.opt("trackers"))
+        addArray(hints?.opt("trackers"))
+        if (!magnet.isNullOrBlank()) {
+            runCatching { Uri.parse(magnet).getQueryParameters("tr").forEach { add(it) } }
+        }
+        val list = found.toList().take(30).ifEmpty { FALLBACK_TRACKERS }
+        return list
+    }
+
+    private fun buildMagnet(hash: String, name: String, trackers: List<String>): String {
+        val sb = StringBuilder("magnet:?xt=urn:btih:").append(hash)
+        val dn = name.trim().take(120)
+        if (dn.isNotEmpty()) sb.append("&dn=").append(Uri.encode(dn))
+        trackers.forEach { sb.append("&tr=").append(Uri.encode(it)) }
+        return sb.toString()
+    }
+
+    private val ptAudioRe = Regex(
+        "(?i)(?:^|[^a-z])(?:pt[-_ ]?br|ptbr|pt|por|pob)(?:$|[^a-z])|" +
+            "portugu[eê]s|portuguese|dublado|dublada|🇧🇷|🇵🇹"
+    )
+
+    private fun isPortuguese(audioLangs: JSONArray, text: String): Boolean {
+        for (i in 0 until audioLangs.length()) {
+            val l = audioLangs.optString(i).trim().lowercase()
+            if (l == "pt" || l.startsWith("pt-") || l.startsWith("pt_") ||
+                l == "por" || l == "pob" || l == "portuguese" || l == "portugues" || l == "português"
+            ) return true
+        }
+        return ptAudioRe.containsMatchIn(text)
+    }
+
+    /** Devolve só streams com link direto ou torrent com audiodescrição, no formato do ranking. */
     suspend fun streams(a: Addon, type: String, id: String): RawStreams = withContext(Dispatchers.Default) {
         val o = JSONObject(Http.get(endpoint(a, "stream/$type/${pathId(id)}"), retries = 1))
         val arr = o.optJSONArray("streams") ?: run {
@@ -643,21 +735,132 @@ object AddonApi {
         var others = 0
         for (i in 0 until arr.length()) {
             val s = arr.optJSONObject(i) ?: continue
-            var url = s.str("url")?.let { absoluteUrl(a.baseUrl, it) }?.takeIf { it.startsWith("http", true) }
-            if (url == null) {
-                // Alguns add-ons entregam o vídeo em externalUrl (ex.: MP4 direto).
-                val ext = s.str("externalUrl")?.let { absoluteUrl(a.baseUrl, it) }
-                if (ext != null && ext.startsWith("http", true) && isDirectVideo(ext)) url = ext
+            val hints = s.optJSONObject("behaviorHints")
+            val rawUrl = s.str("url")
+            val rawMagnet = rawUrl?.takeIf { it.startsWith("magnet:", true) }
+            val directRaw = rawUrl?.takeIf { !it.startsWith("magnet:", true) }
+            val extUrl = if (directRaw == null) {
+                s.str("externalUrl")?.let { absoluteUrl(a.baseUrl, it) }
+                    ?.takeIf { it.startsWith("http", true) && isDirectVideo(it) }
+            } else null
+            val infoHash = normalizeHash(s.str("infoHash") ?: hints?.str("infoHash")) ?: hashFromMagnet(rawMagnet)
+            val descText = listOfNotNull(
+                s.str("description"), s.str("filename"), s.str("file"), s.str("path"),
+                hints?.str("filename"), hints?.str("bingeGroup"),
+            ).joinToString(" ")
+
+            // Vários add-ons marcam a audiodescrição em campos próprios (booleanos,
+            // números ou texto, na fonte ou em behaviorHints) ou no nome/descrição.
+            fun adValue(obj: JSONObject?, key: String): Boolean {
+                if (obj == null || !obj.has(key) || obj.isNull(key)) return false
+                return when (val v = obj.opt(key)) {
+                    is Boolean -> v
+                    is Number -> v.toInt() != 0
+                    is String -> {
+                        val t = v.trim().lowercase()
+                        t.isNotEmpty() && t != "false" && t != "0" && t != "no" && t != "none" && t != "null"
+                    }
+                    is JSONArray -> (0 until v.length()).any { j ->
+                        val t = v.optString(j).trim().lowercase()
+                        t.isNotEmpty() && t != "false" && t != "0"
+                    }
+                    else -> false
+                }
             }
+            val adKeys = listOf(
+                "audioDescription", "audio_description", "audioDesc", "audiodescricao",
+                "audiodescrição", "audio-descricao", "hasAudioDescription", "has_ad",
+                "hasAd", "isAd", "is_ad", "ad", "adAudio", "ad_audio",
+            )
+            val adFlag = adKeys.any { adValue(s, it) || adValue(hints, it) } || AudioDescription.matches(
+                descText + " " + (s.str("name") ?: "") + " " + (s.str("title") ?: "") + " " + (rawUrl ?: ""),
+            )
+
+            // Idiomas de áudio declarados pelo add-on (ex.: FenixFlix manda
+            // ["pt-BR"]). Ajuda a reconhecer dublagem sem depender só do texto.
+            val audioLangs = JSONArray()
+            fun addLangs(v: Any?) {
+                when (v) {
+                    is JSONArray -> for (j in 0 until v.length()) {
+                        val t = v.optString(j).trim()
+                        if (t.isNotEmpty() && t != "null") audioLangs.put(t)
+                    }
+                    is String -> v.split(',', ';', '/', '|').forEach { part ->
+                        val t = part.trim()
+                        if (t.isNotEmpty()) audioLangs.put(t)
+                    }
+                }
+            }
+            addLangs(s.opt("audioLanguages"))
+            addLangs(s.opt("audio_languages"))
+            addLangs(s.opt("language"))
+            addLangs(s.opt("audioLanguage"))
+            addLangs(s.opt("audio_language"))
+            addLangs(hints?.opt("audioLanguages"))
+            addLangs(hints?.opt("audio_languages"))
+
+            val allText = listOfNotNull(
+                s.str("name"), s.str("title"), descText, s.str("description"), s.str("filename"),
+                s.str("file"), hints?.str("filename"),
+            ).joinToString(" ") + " " + audioLangs.toString()
+            val ptAudio = adFlag && isPortuguese(audioLangs, allText)
+
+            val httpUrl = directRaw?.let { absoluteUrl(a.baseUrl, it) }?.takeIf { it.startsWith("http", true) }
+            val playableHttp = if (httpUrl == null && directRaw == null && extUrl != null) extUrl else httpUrl
+
+            // Torrent (magnet/infoHash): só entra o que tem audiodescrição real.
+            // Link HTTP direto continua tendo prioridade, mesmo que o add-on traga infoHash junto.
+            if (rawMagnet != null || (playableHttp == null && infoHash != null)) {
+                if (infoHash == null) {
+                    others++
+                    continue
+                }
+                if (!adFlag) {
+                    torrents++
+                    continue
+                }
+                val fileName = listOfNotNull(
+                    s.str("filename"), hints?.str("filename"), s.str("file"),
+                ).firstOrNull { it.isNotBlank() }.orEmpty()
+                val fileIdx = if (s.has("fileIdx") && !s.isNull("fileIdx")) s.optInt("fileIdx", -1) else -1
+                val trackers = collectTrackers(s, hints, rawMagnet)
+                val magnetName = fileName.ifBlank {
+                    (s.str("title") ?: s.str("name") ?: infoHash).substringBefore('\n')
+                }
+                val magnet = buildMagnet(infoHash, magnetName, trackers)
+                val addonKey = a.id.ifBlank { a.name }
+                val binge = hints?.optString("bingeGroup")?.trim().orEmpty()
+                val provider = if (binge.isNotEmpty()) "$addonKey:$binge" else addonKey
+                out += JSONObject()
+                    .put("addon", a.name)
+                    .put("name", s.str("name") ?: "")
+                    .put("title", s.str("title") ?: "")
+                    .put("description", s.str("description") ?: s.str("filename") ?: "")
+                    .put("url", magnet)
+                    .put("headers", JSONObject())
+                    .put("provider", provider)
+                    .put("hls", false)
+                    .put("dash", false)
+                    .put("audioDescription", true)
+                    .put("adPortuguese", ptAudio)
+                    .put("audioLanguages", audioLangs)
+                    .put("notWebReady", false)
+                    .put("torrent", true)
+                    .put("infoHash", infoHash)
+                    .put("torrentFileIdx", fileIdx)
+                    .put("torrentFileName", fileName)
+                continue
+            }
+
+            var url = playableHttp
             if (url == null) {
-                if (s.str("infoHash") != null) torrents++ else others++
+                others++
                 continue
             }
             if (isJunkStream(url, s)) {
                 others++
                 continue
             }
-            val hints = s.optJSONObject("behaviorHints")
             val headers = JSONObject()
             fun addHeaders(h: JSONObject?) {
                 h?.keys()?.forEach { k ->
@@ -681,10 +884,6 @@ object AddonApi {
             // Alguns add-ons servem HLS em caminhos sem ".m3u8" (o FenixFlix usa
             // ".../m"). O player precisa saber para escolher o leitor de HLS.
             val cleanPath = url.substringBefore('?').substringBefore('#').trimEnd('/')
-            val descText = listOfNotNull(
-                s.str("description"), s.str("filename"), s.str("file"), s.str("path"),
-                hints?.str("filename"), hints?.str("bingeGroup"),
-            ).joinToString(" ")
             val hls = cleanPath.endsWith("/m", true) || cleanPath.endsWith(".m3u8", true) ||
                 cleanPath.endsWith("/mast", true) || cleanPath.contains("/hls", true) ||
                 ((s.str("name") ?: "") + " " + (s.str("title") ?: "")).lowercase().contains("hls")
@@ -695,55 +894,6 @@ object AddonApi {
             val dash = cleanPath.contains(".mpd", true) ||
                 "application/dash+xml" in dashText ||
                 Regex("""(?:^|[^a-z])dash(?:[^a-z]|$)""").containsMatchIn(dashText)
-            // Vários add-ons marcam a audiodescrição em campos próprios (booleanos,
-            // números ou texto, na fonte ou em behaviorHints) ou no nome/descrição.
-            fun adValue(obj: JSONObject?, key: String): Boolean {
-                if (obj == null || !obj.has(key) || obj.isNull(key)) return false
-                return when (val v = obj.opt(key)) {
-                    is Boolean -> v
-                    is Number -> v.toInt() != 0
-                    is String -> {
-                        val t = v.trim().lowercase()
-                        t.isNotEmpty() && t != "false" && t != "0" && t != "no" && t != "none" && t != "null"
-                    }
-                    is JSONArray -> (0 until v.length()).any { i ->
-                        val t = v.optString(i).trim().lowercase()
-                        t.isNotEmpty() && t != "false" && t != "0"
-                    }
-                    else -> false
-                }
-            }
-            val adKeys = listOf(
-                "audioDescription", "audio_description", "audioDesc", "audiodescricao",
-                "audiodescrição", "audio-descricao", "hasAudioDescription", "has_ad",
-                "hasAd", "isAd", "is_ad", "ad", "adAudio", "ad_audio",
-            )
-            val adFlag = adKeys.any { adValue(s, it) || adValue(hints, it) } || AudioDescription.matches(
-                descText + " " + (s.str("name") ?: "") + " " + (s.str("title") ?: "") + " " + url,
-            )
-
-            // Idiomas de áudio declarados pelo add-on (ex.: FenixFlix manda
-            // ["pt-BR"]). Ajuda a reconhecer dublagem sem depender só do texto.
-            val audioLangs = JSONArray()
-            fun addLangs(v: Any?) {
-                when (v) {
-                    is JSONArray -> for (i in 0 until v.length()) {
-                        val s = v.optString(i).trim()
-                        if (s.isNotEmpty() && s != "null") audioLangs.put(s)
-                    }
-                    is String -> v.split(',', ';', '/', '|').forEach { part ->
-                        val s = part.trim()
-                        if (s.isNotEmpty()) audioLangs.put(s)
-                    }
-                }
-            }
-            addLangs(s.opt("audioLanguages"))
-            addLangs(s.opt("audio_languages"))
-            addLangs(s.opt("language"))
-            addLangs(s.opt("audioLanguage"))
-            addLangs(s.opt("audio_language"))
-            addLangs(hints?.opt("audioLanguages"))
-            addLangs(hints?.opt("audio_languages"))
 
             out += JSONObject()
                 .put("addon", a.name)
@@ -756,6 +906,7 @@ object AddonApi {
                 .put("hls", hls)
                 .put("dash", dash)
                 .put("audioDescription", adFlag)
+                .put("adPortuguese", ptAudio)
                 .put("audioLanguages", audioLangs)
                 .put("notWebReady", hints?.optBoolean("notWebReady", false) ?: false)
         }

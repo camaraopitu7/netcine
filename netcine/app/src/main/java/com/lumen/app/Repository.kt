@@ -1,6 +1,7 @@
 package com.lumen.app
 
 import android.content.Context
+import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
@@ -63,8 +64,11 @@ const val IRACEMAFLIX = "https://iracemaflix-addon.eu.cc/manifest.json"
 const val HYPER = "https://hyper.stravo.site/local/manifest.json"
 const val STREMY = "https://stremy.eu/manifest.json"
 const val TARBOOSH = "https://tarboosh.wixct.cc/manifest.json"
-private const val AD_PACK_VERSION = 1
-private val AD_ADDONS = listOf(HYPER, STREMY, TARBOOSH)
+private const val AD_PACK_VERSION = 2
+// Fontes com faixas/arquivos de audiodescrição. O Torrentio entra só aqui:
+// fora do pacote de AD continua fora dos padrões, mas traz releases com AD
+// em inglês (e, quando existirem, em português).
+private val AD_ADDONS = listOf(HYPER, STREMY, TARBOOSH, TORRENTIO)
 
 // Os padrões atuais: só fontes que respondem e ajudam de verdade na busca,
 // nos catálogos ou na reprodução. Add-ons de torrent sem debrid e os que
@@ -686,16 +690,116 @@ class Repository(private val context: Context) {
         val final: Boolean = false,
     )
 
-    /** Converte o que os add-ons mandaram na lista ordenada pelo núcleo. */
+    private fun resolutionOf(text: String): Int = when {
+        "2160" in text || "4k" in text || "uhd" in text -> 2160
+        "1080" in text -> 1080
+        "720" in text -> 720
+        "480" in text || "576" in text -> 480
+        "360" in text -> 360
+        else -> 0
+    }
+
+    private fun qualityLabel(res: Int): String = when (res) {
+        2160 -> "4K"; 1080 -> "1080p"; 720 -> "720p"; 480 -> "480p"; 360 -> "360p"; else -> ""
+    }
+
+    private val seedersRe = Regex("👤\\s*(\\d+)")
+
+    private fun mergeMagnetTrackers(primary: String, extra: String): String {
+        if (primary.isBlank() || extra.isBlank()) return primary
+        val seen = LinkedHashSet<String>()
+        runCatching { Uri.parse(primary).getQueryParameters("tr").forEach { seen += it } }
+        val missing = ArrayList<String>()
+        runCatching {
+            Uri.parse(extra).getQueryParameters("tr").forEach { t ->
+                if (seen.add(t)) missing += t
+            }
+        }
+        if (missing.isEmpty()) return primary
+        val sb = StringBuilder(primary)
+        missing.forEach { sb.append("&tr=").append(Uri.encode(it)) }
+        return sb.toString()
+    }
+
+    /** Torrents com audiodescrição: português primeiro, depois os demais (inglês etc.). */
+    private fun rankAdTorrents(raw: List<JSONObject>): List<StreamItem> {
+        val valid = raw.filter { o ->
+            o.optBoolean("torrent") &&
+                o.optBoolean("audioDescription") &&
+                o.optString("url").startsWith("magnet:", true) &&
+                o.optString("infoHash").length == 40
+        }
+        val sorted = valid.sortedWith(
+            compareByDescending<JSONObject> { it.optBoolean("adPortuguese") }
+                .thenByDescending { o ->
+                    resolutionOf((o.optString("name") + " " + o.optString("title") + " " +
+                        o.optString("torrentFileName")).lowercase())
+                }
+                .thenByDescending { o -> seedersRe.find(o.optString("title"))?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0 }
+        )
+        // Mantém a ordem do ranking e, para o mesmo torrent vindo de dois add-ons,
+        // fica com a versão que informa o nome do arquivo e junta os trackers das duas.
+        val byHash = LinkedHashMap<String, JSONObject>()
+        for (o in sorted) {
+            val h = o.optString("infoHash")
+            val cur = byHash[h]
+            if (cur == null) {
+                byHash[h] = o
+                continue
+            }
+            val keep = if (cur.optString("torrentFileName").isBlank() &&
+                o.optString("torrentFileName").isNotBlank()
+            ) o else cur
+            val other = if (keep === o) cur else o
+            val merged = mergeMagnetTrackers(keep.optString("url"), other.optString("url"))
+            if (merged != keep.optString("url")) keep.put("url", merged)
+            byHash[h] = keep
+        }
+        return byHash.values.map { o ->
+            val text = (o.optString("name") + " " + o.optString("title") + " " +
+                o.optString("torrentFileName")).lowercase()
+            val res = resolutionOf(text)
+            val ptAd = o.optBoolean("adPortuguese")
+            StreamItem(
+                source = o.optString("addon"),
+                name = o.optString("name").trim(),
+                title = listOf(o.optString("title"), o.optString("description"))
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n"),
+                url = o.optString("url"),
+                quality = qualityLabel(res),
+                dubbed = ptAd,
+                audioDescription = true,
+                headers = emptyMap(),
+                provider = o.optString("provider"),
+                hls = false,
+                dash = false,
+                torrent = true,
+                adPortuguese = ptAd,
+                infoHash = o.optString("infoHash"),
+                torrentFileIdx = o.optInt("torrentFileIdx", -1),
+                torrentFileName = o.optString("torrentFileName"),
+            )
+        }
+    }
+
+    /** Converte o que os add-ons mandaram: HTTP pelo núcleo, torrents AD em Kotlin. */
     private fun rankStreams(raw: List<JSONObject>): List<StreamItem> {
+        val http = ArrayList<JSONObject>()
+        val torrents = ArrayList<JSONObject>()
+        for (o in raw) {
+            if (o.optBoolean("torrent") || o.optString("url").startsWith("magnet:", true)) torrents += o
+            else http += o
+        }
         val ranked = runCatching {
-            JSONArray(NativeCore.rankStreams(JSONArray(raw).toString()))
+            JSONArray(NativeCore.rankStreams(JSONArray(http).toString()))
         }.getOrDefault(JSONArray())
-        return (0 until ranked.length()).mapNotNull { i ->
-            val o = ranked.optJSONObject(i) ?: return@mapNotNull null
+        val out = ArrayList<StreamItem>()
+        for (i in 0 until ranked.length()) {
+            val o = ranked.optJSONObject(i) ?: continue
             val headers = HashMap<String, String>()
             o.optJSONObject("headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
-            StreamItem(
+            out += StreamItem(
                 source = o.optString("addon"),
                 name = o.optString("name").trim(),
                 title = listOf(o.optString("title"), o.optString("description"))
@@ -709,8 +813,11 @@ class Repository(private val context: Context) {
                 provider = o.optString("provider"),
                 hls = o.optBoolean("hls"),
                 dash = o.optBoolean("dash"),
+                adPortuguese = o.optBoolean("adPortuguese"),
             )
         }
+        out += rankAdTorrents(torrents)
+        return out
     }
 
     /**

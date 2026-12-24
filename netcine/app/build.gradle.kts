@@ -10,6 +10,30 @@ val phoneVersionName = providers.gradleProperty("netcine.phone.versionName").get
 val tvVersionCode = providers.gradleProperty("netcine.tv.versionCode").get().toInt()
 val tvVersionName = providers.gradleProperty("netcine.tv.versionName").get()
 
+// libtorrent4j: o motor de torrent do app. As classes Java vêm do Maven Central;
+// os binários nativos (.so) vêm nos jars android-arm/android-arm64, dentro de lib/,
+// e precisam ser copiados para jniLibs para entrarem no APK.
+val torrentNative by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+val torrentJniRoot = layout.buildDirectory.dir("generated/torrentJniLibs")
+val extractTorrentNative by tasks.registering(Copy::class) {
+    // Provider resolvido só na execução, depois das dependências declaradas.
+    from(torrentNative.elements.map { jars -> jars.map { zipTree(it.asFile) } })
+    include("lib/arm64-v8a/**", "lib/armeabi-v7a/**")
+    includeEmptyDirs = false
+    into(torrentJniRoot)
+}
+// Garante que os .so já estejam extraídos antes de o AGP empacotar as bibliotecas nativas.
+tasks.configureEach {
+    if (name == "preBuild" ||
+        (name.startsWith("merge") && name.endsWith("JniLibFolders"))
+    ) {
+        dependsOn(extractTorrentNative)
+    }
+}
+
 android {
     namespace = "com.lumen.app"
     compileSdk = 37
@@ -100,6 +124,12 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDir(java.io.File(torrentJniRoot.get().asFile, "lib"))
+        }
+    }
 }
 
 kotlin { compilerOptions { freeCompilerArgs.add("-opt-in=dev.chrisbanes.haze.ExperimentalHazeApi") } }
@@ -128,6 +158,11 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // Motor de torrent embutido (reprodução de fontes com audiodescrição).
+    implementation("org.libtorrent4j:libtorrent4j:2.1.0-39")
+    torrentNative("org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-39")
+    torrentNative("org.libtorrent4j:libtorrent4j-android-arm:2.1.0-39")
 
     // Google Cast: transmitir o vídeo para a TV (Chromecast e TVs com Google Cast).
     implementation("com.google.android.gms:play-services-cast-framework:21.5.0")
