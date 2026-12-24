@@ -50,6 +50,7 @@ class ClipsUiTest {
         users.save(UserData("Teste"), addToKnown = true)
         users.lastUser = "Teste"
         users.signedOut = false
+        isolateAppAddonsForTests(ctx)
         fake = FakeDailymotion { emptyList() }
         fake.start()
         instrumentation.runOnMainSync { vm = AppViewModel(ctx as android.app.Application) }

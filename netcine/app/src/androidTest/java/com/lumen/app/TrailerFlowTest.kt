@@ -37,6 +37,7 @@ class TrailerFlowTest {
         fake = FakeDailymotion { emptyList() }
         fake.start()
         val app = ApplicationProvider.getApplicationContext<Application>()
+        isolateAppAddonsForTests(app)
         instrumentation.runOnMainSync { vm = AppViewModel(app) }
     }
 
@@ -231,14 +232,15 @@ class TrailerFlowTest {
         onMain { vm.refreshClipFeed(metas, UserData("Teste")) }
         var loading = true
         var size = 0
-        val ok = awaitUntil(90_000L) {
+        val done = awaitUntil(90_000L) {
             onMain {
                 loading = vm.clipsLoading
                 size = vm.clipFeed.size
             }
-            !loading && size >= 31
+            !loading
         }
-        assertTrue("feed parou em $size item(ns), loading=$loading", ok)
+        assertTrue("feed ainda estava carregando o feed: size=$size", done)
+        assertTrue("feed deveria passar de 30, veio $size", size >= 31)
         val feed = mutableListOf<Meta>()
         onMain { feed += vm.clipFeed }
         assertTrue("feed deveria passar de 30, veio ${feed.size}", feed.size >= 31)

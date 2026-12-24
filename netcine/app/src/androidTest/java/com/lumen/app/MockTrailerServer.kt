@@ -71,6 +71,27 @@ class FakeDailymotion(
     }
 }
 
+
+/**
+ * Isola o AppViewModel dos add-ons padrão do app durante os testes: sem catálogos
+ * externos, o reload em segundo plano não monta um feed de Clipes paralelo que
+ * cancelaria o feed do teste nem faria buscas extras no Dailymotion simulado.
+ */
+fun isolateAppAddonsForTests(ctx: android.content.Context) {
+    ctx.getSharedPreferences("netcine", android.content.Context.MODE_PRIVATE).edit()
+        .putString("addons", "[]")
+        .putBoolean("stream_defaults_071", true)
+        .putBoolean("stream_defaults_109", true)
+        .putBoolean("stream_defaults_114", true)
+        .putBoolean("stream_defaults_115", true)
+        .putBoolean("stream_defaults_116", true)
+        .putBoolean("stream_defaults_117", true)
+        .putBoolean("ad_desc", false)
+        .putString("ad_auto_addons", "[]")
+        .putInt("ad_pack_version", 0)
+        .commit()
+}
+
 fun metaFor(name: String, index: Int = 0, type: String = "movie") = Meta(
     id = "local:$type:$index:$name",
     type = type,
