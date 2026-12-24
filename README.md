@@ -16,12 +16,14 @@ Netcine é um aplicativo gratuito de streaming para Android. Ele reúne filmes e
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/celular-inicio.jpg" width="230" alt="Tela inicial no celular"><br><sub>Início (celular)</sub></td>
-    <td align="center"><img src="docs/screenshots/celular-detalhes.jpg" width="230" alt="Detalhes no celular"><br><sub>Detalhes (celular)</sub></td>
-    <td align="center"><img src="docs/screenshots/celular-player.jpg" width="230" alt="Player no celular"><br><sub>Player (celular)</sub></td>
+    <td align="center"><img src="docs/screenshots/celular-perfis.jpg" width="220" alt="Perfis no celular"><br><sub>Perfis (celular)</sub></td>
+    <td align="center"><img src="docs/screenshots/celular-inicio.jpg" width="220" alt="Início no celular"><br><sub>Início (celular)</sub></td>
+    <td align="center"><img src="docs/screenshots/celular-detalhes.jpg" width="220" alt="Detalhes no celular"><br><sub>Detalhes (celular)</sub></td>
   </tr>
   <tr>
-    <td align="center" colspan="3"><img src="docs/screenshots/tv-inicio.jpg" width="360" alt="Tela inicial na TV"> <img src="docs/screenshots/tv-detalhes.jpg" width="360" alt="Detalhes na TV"><br><sub>Início e Detalhes (TV)</sub></td>
+    <td align="center"><img src="docs/screenshots/tv-perfis.jpg" width="260" alt="Perfis na TV"><br><sub>Perfis (TV)</sub></td>
+    <td align="center"><img src="docs/screenshots/tv-inicio.jpg" width="260" alt="Início na TV"><br><sub>Início (TV)</sub></td>
+    <td align="center"><img src="docs/screenshots/tv-detalhes.jpg" width="260" alt="Detalhes na TV"><br><sub>Detalhes (TV)</sub></td>
   </tr>
 </table>
 
@@ -33,18 +35,14 @@ O código do aplicativo está nesta página, pronto para baixar e analisar:
 - `netcine/core/` — núcleo auxiliar em Rust
 - `release-notes/` — notas de cada lançamento, usadas na publicação automática
 
-## Download
+## Como baixar
 
-Baixe a versão mais recente em **[Releases](../../releases/latest)**.
+Baixe a versão mais recente em **[Lançamentos](../../releases/latest)**.
 
-O arquivo do celular se chama `Netcine-Android-<versão>.apk` e o da TV se chama `Netcine-TV-<versão>.apk`.
+- **Netcine Android** — celular e tablet
+- **Netcine TV** — televisão
 
-### Como instalar
-
-1. Baixe o `Netcine-Android-<versão>.apk` (celular) ou o `Netcine-TV-<versão>.apk` (TV) em Releases.
-2. Abra o arquivo e permita a instalação de fontes desconhecidas quando o Android pedir.
-
-Não é preciso criar conta.
+Abra o arquivo baixado e permita a instalação de fontes desconhecidas quando o Android pedir. Não é preciso criar conta.
 
 ## O que o aplicativo oferece
 

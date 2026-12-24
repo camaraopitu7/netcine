@@ -65,6 +65,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -377,7 +378,9 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
 
     LaunchedEffect(start) {
         if (!start) return@LaunchedEffect
-        intro.animateTo(1.8f, tween(if (BuildConfig.TV) 1300 else 1650, easing = LinearEasing))
+        // Celular: entrada um pouco mais curta e adiantada, para os perfis já
+        // estarem se acomodando enquanto o logo da abertura some.
+        intro.animateTo(1.8f, tween(if (BuildConfig.TV) 1300 else 1320, easing = LinearEasing))
     }
     // A capa já aparece enquanto a abertura ainda está saindo: nada de tela preta.
     LaunchedEffect(banners.isNotEmpty()) {
@@ -405,7 +408,8 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = bgAlpha.value))
+            // Fundo lido só no desenho: o fade final não recompõe a tela inteira.
+            .drawBehind { drawRect(Color.Black.copy(alpha = bgAlpha.value)) }
             .then(if (BuildConfig.TV) Modifier.focusProperties { canFocus = false } else Modifier)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { /* bloqueia o que está por baixo */ },
     ) {
@@ -563,6 +567,10 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
             // fileira continua no centro da tela (nada jogado para o canto), e
             // Adicionar/Editar forma um grupo centralizado na fileira de baixo.
             var order = 0
+            // No celular os tiles começam antes e terminam juntos, acompanhando o
+            // fade do logo. Na TV ficam os mesmos tempos de sempre.
+            val stagger = if (BuildConfig.TV) 0.07f else 0.04f
+            val span = if (BuildConfig.TV) 0.7f else 0.58f
             (if (BuildConfig.TV) listOf(tvRow) else listOf(topRow, bottomRow)).forEach { row ->
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = if (BuildConfig.TV) 18.dp else 4.dp),
@@ -572,10 +580,12 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                         if (idx > 0) Spacer(Modifier.width(if (BuildConfig.TV) 34.dp else 14.dp))
                         val myOrder = order++
                         // os de baixo/direita entram primeiro, subindo e ganhando opacidade
-                        val d = (totalTiles - 1 - myOrder) * 0.07f
-                        val p = EaseOut.transform(((intro.value - d) / 0.7f).coerceIn(0f, 1f))
+                        val d = (totalTiles - 1 - myOrder) * stagger
+                        // intro.value é lido dentro do graphicsLayer: a animação de
+                        // entrada roda só na fase de desenho, sem recompor os perfis.
                         Box(
                             Modifier.width(if (BuildConfig.TV) 136.dp else 106.dp).graphicsLayer {
+                                val p = EaseOut.transform(((intro.value - d) / span).coerceIn(0f, 1f))
                                 val fade = if (t is Tile.Person && t.name == chosen) 1f else uiAlpha.value
                                 alpha = p * fade
                                 translationY = (1f - p) * 34.dp.toPx()
@@ -680,16 +690,27 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                 }
                 val sMid = 176f / 78f
                 val sNav = 26f / 78f
-                val cx = if (fly.value > 0f) lerp(midC.x, navC.x, fly.value) else lerp(startC.x, midC.x, sel.value)
-                val cy = if (fly.value > 0f) lerp(midC.y, navC.y, fly.value) else lerp(startC.y, midC.y, sel.value)
-                val sc = if (fly.value > 0f) lerp(sMid, sNav, fly.value) else lerp(1f, sMid, sel.value)
                 val sizePx = with(density) { AVATAR.toPx() }
-                val a = if (fly.value > 0.88f) 1f - (fly.value - 0.88f) / 0.12f else 1f
+                // Posição, escala e alpha são lidos no offset/graphicsLayer: o
+                // avatar voa a 60 fps sem recompor a tela de perfis a cada quadro.
                 Box(
                     Modifier
-                        .offset { IntOffset((cx - sizePx / 2f).roundToInt(), (cy - sizePx / 2f).roundToInt()) }
+                        .offset {
+                            val f = fly.value
+                            val s = sel.value
+                            val cx = if (f > 0f) lerp(midC.x, navC.x, f) else lerp(startC.x, midC.x, s)
+                            val cy = if (f > 0f) lerp(midC.y, navC.y, f) else lerp(startC.y, midC.y, s)
+                            IntOffset((cx - sizePx / 2f).roundToInt(), (cy - sizePx / 2f).roundToInt())
+                        }
                         .size(AVATAR)
-                        .graphicsLayer { scaleX = sc; scaleY = sc; alpha = a },
+                        .graphicsLayer {
+                            val f = fly.value
+                            val s = sel.value
+                            val sc = if (f > 0f) lerp(sMid, sNav, f) else lerp(1f, sMid, s)
+                            scaleX = sc
+                            scaleY = sc
+                            alpha = if (f > 0.88f) 1f - (f - 0.88f) / 0.12f else 1f
+                        },
                 ) { ProfileAvatar(who, AVATAR) }
             }
         }

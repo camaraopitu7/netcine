@@ -99,7 +99,6 @@ import com.lumen.app.ui.NetcineTheme
 import com.lumen.app.ui.Muted
 import com.lumen.app.ui.PlayerOverlay
 import android.view.KeyEvent
-import com.lumen.app.ui.ProfileGate
 import com.lumen.app.ui.ProfilePicker
 import com.lumen.app.ui.ProfileSheet
 import com.lumen.app.ui.ProfileAvatar
@@ -230,11 +229,13 @@ fun NetcineRoot(vm: AppViewModel) {
             var picker by rememberSaveable { mutableStateOf(true) }
             LaunchedEffect(vm.user == null) { if (vm.user == null) picker = true }
 
-            // O conteúdo já fica montado atrás no celular; a escolha de perfil entra por cima.
+            // O conteúdo do perfil já fica montado atrás no celular; a escolha de perfil
+            // entra por cima. Sem perfil ativo, fica só um fundo preto (não há por que
+            // montar outra tela de perfis escondida atrás da escolha).
             // Na TV, enquanto a escolha está aberta, nada do fundo é montado: o controle remoto
             // não consegue escapar para botões escondidos atrás dela.
-            if (!BuildConfig.TV || !picker) {
-                if (vm.user != null) MainContent(vm) else ProfileGate(vm)
+            if (vm.user != null && (!BuildConfig.TV || !picker)) {
+                MainContent(vm)
             } else {
                 Box(Modifier.fillMaxSize().background(Color.Black))
             }
@@ -250,7 +251,16 @@ fun NetcineRoot(vm: AppViewModel) {
                 exit = fadeOut(tween(Motion.ExitMs)) +
                     scaleOut(tween(Motion.ExitMs, easing = Motion.Pop), targetScale = 0.985f),
             ) {
-                ProfilePicker(vm, start = !splash || handoff) { picker = false }
+                // Enquanto o logo cobre a tela, a escolha de perfil já é montada e
+                // prepara as capas, mas não é desenhada: poupa trabalho durante a
+                // abertura. No handoff ela aparece por baixo do fade do logo.
+                Box(
+                    Modifier.fillMaxSize().graphicsLayer {
+                        alpha = if (splash && !handoff) 0f else 1f
+                    },
+                ) {
+                    ProfilePicker(vm, start = !splash || handoff) { picker = false }
+                }
             }
 
             AnimatedVisibility(visible = splash, exit = fadeOut(tween(360))) {

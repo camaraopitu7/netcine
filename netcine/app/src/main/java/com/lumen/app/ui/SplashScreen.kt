@@ -27,7 +27,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -35,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
@@ -101,9 +101,13 @@ fun SplashScreen(onHandoff: () -> Unit = {}, onDone: () -> Unit) {
         // segura o logo até a primeira capa estar pronta, para não aparecer tela preta
         withTimeoutOrNull(2400) { snapshotFlow { StartupGate.bannerReady }.first { it } }
         // A escolha de perfil já começa a entrar enquanto o preto some
-        // (cruzamento suave, sem piscar a tela de perfis depois).
+        // (cruzamento suave, sem piscar a tela de perfis depois). No celular,
+        // deixamos os perfis começarem a subir um instante antes do fade: o
+        // logo some enquanto eles já estão se acomodando, em vez de revelar
+        // uma tela ainda vazia.
         onHandoff()
-        fade.animateTo(0f, tween(380, easing = FastOutSlowInEasing))
+        delay(70)
+        fade.animateTo(0f, tween(460, easing = Motion.Decel))
         onDone()
     }
 
@@ -111,7 +115,7 @@ fun SplashScreen(onHandoff: () -> Unit = {}, onDone: () -> Unit) {
         Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .alpha(fade.value)
+            .graphicsLayer { alpha = fade.value }
             .then(if (com.lumen.app.BuildConfig.TV) Modifier.focusProperties { canFocus = false } else Modifier)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { /* bloqueia toques */ },
         contentAlignment = Alignment.Center,

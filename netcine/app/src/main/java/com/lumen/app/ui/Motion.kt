@@ -17,8 +17,8 @@ object Motion {
     /** Aparecer (fade/escala) com desaceleração. */
     val Decel = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
 
-    const val EnterMs = 380
-    const val ExitMs = 300
-    const val FadeInMs = 220
-    const val FadeOutMs = 120
+    const val EnterMs = 340
+    const val ExitMs = 260
+    const val FadeInMs = 200
+    const val FadeOutMs = 110
 }
