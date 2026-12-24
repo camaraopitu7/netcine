@@ -169,13 +169,10 @@ fun TrailerPlayer(
     }
 
     val active = playing && lifeOn
-    // Página vizinha ou tela coberta: não resolve endereço nem cria ExoPlayer.
-    // Só prepara de fato quando o clipe vira o atual (ou o play é apertado nos
-    // detalhes). Depois de montado, pausar mantém o player para retomar na hora.
-    var engaged by remember(clip.id) { mutableStateOf(active) }
-    LaunchedEffect(active) { if (active) engaged = true }
-    if (!engaged) return
-
+    // Resolve e prepara o player assim que o clipe é composto (inclusive a
+    // página vizinha, que entra em pausa): o próximo clipe já está pronto no
+    // swipe, como na 1.1.8, sem criar mais de um player por vizinho. Pausar
+    // depois de montado mantém o player para retomar na hora.
     LaunchedEffect(clip.id, retryNonce) {
         if (failed) return@LaunchedEffect
         if (stream == null) {

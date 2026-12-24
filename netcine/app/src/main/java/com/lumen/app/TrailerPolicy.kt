@@ -81,6 +81,9 @@ object TrailerPolicy {
         "temporada", "season", "parte", "part", "capitulo", "chapter", "episodio", "episode",
         "volume", "vol", "nova", "novo", "new", "oficial", "official", "final", "hd", "4k",
         "dublado", "legendado", "l", "e",
+        // Palavras que aparecem entre o nome do título e "Trailer" em canais
+        // como "Duna Filme Trailer Dublado"; sem elas o dublado era descartado.
+        "filme", "filmes", "movie", "movies", "video", "clipe", "clip", "dub",
     )
     val clipArticles = setOf("the", "a", "o", "os", "as", "um", "uma")
     val clipPartWords = setOf("parte", "part", "chapter", "capitulo", "volume", "vol")
@@ -131,12 +134,39 @@ object TrailerPolicy {
     // legítimos (ex.: "Spotlight" não é "spot", "Prometheus" não é "promo").
     val clipBadWords = Regex(
         "\\b(?:spot|spots|promo|promos|promocao|promocional|comercial|propaganda|" +
-            "anuncio|anuncios|vinheta|contagem\\s+regressiva|countdown|" +
+            "anuncio|anuncios|vinheta|intro|intros|introducao|abertura|" +
+            "logotipo|logotipos|logo|logos|marca\\s+d\\s+agua|watermark|" +
+            "reupload|re\\s+upload|reenvio|upado|upada|contagem\\s+regressiva|countdown|" +
             "em\\s+breve|" +
             "dia\\s+\\d{1,2}|\\d{1,2}\\s+(?:de\\s+)?[a-z]+\\s+(?:no|nos|nas|em|de)\\s+(?:streaming|cinemas|cinema|tv)|" +
             "disponivel\\s+(?:dia|em|a\\s+partir|no|na)|assista\\s+(?:dia|em|a\\s+partir)|" +
             "coming\\s+soon|somente\\s+em|apenas\\s+em)\\b",
     )
+
+    /**
+     * Descrição de canal/criador não verificado pedindo inscrição, like, bot ou
+     * desviando para outro portal: normalmente é reupload com vinheta/logo e
+     * propaganda no começo ou no fim do vídeo. Canais verificados (Filmow,
+     * AdoroCinema, distribuidoras) podem ter rodapé promocional sem que o
+     * trailer deixe de ser limpo, então só bloqueia quando não é verificado.
+     */
+    private val creatorSpamMarks = listOf(
+        "youtube", "youtu be", "se inscreva", "inscreva se", "sininho",
+        "curta e compartilhe", "like e compartilhe", "compartilhe o video",
+        "ative o", "notificacoes", "no canal", "do canal", "nosso canal",
+        "nossos canais", "meu canal", "link abaixo", "bot de filmes",
+        "bot de series", "bot de animes", "acessar bot", "portal super filmes",
+        "portal de filmes", "baixe nosso app", "baixe nossos apps",
+        "baixe o app", "baixe nosso aplicativo", "nossa pagina",
+        "instagram", "facebook", "telegram", "tiktok", "whatsapp",
+    )
+
+    fun isCreatorSpam(description: String?, verified: Boolean): Boolean {
+        if (verified) return false
+        val d = SearchRank.norm(description.orEmpty())
+        if (d.isEmpty()) return false
+        return creatorSpamMarks.any { d.contains(it) }
+    }
 
     /**
      * Nome que vem antes de "Trailer/Teaser/Dublado..." no título do vídeo, com os
@@ -295,6 +325,9 @@ object TrailerPolicy {
         if (lang == "pt" || lang == "por" || lang == "pt-br") s += 12
         if (isSpanishClip(c)) s -= 160
         else if (lang in setOf("es", "fr", "it", "de", "ja", "ko", "ru", "ar")) s -= 40
+        // Preferência por fontes verificadas/limpas, sem excluir canal pequeno:
+        // em empate de idioma e título, o oficial fica na frente.
+        if (c.verified) s += 18 else s -= 6
         if (t.contains("oficial") || t.contains("official")) s += 12
         if (Regex("\\bofficial trailer\\b|\\btrailer oficial\\b").containsMatchIn(t)) s += 22
         // O trailer principal vale mais que teaser, "special look" ou chamada curta;
@@ -421,7 +454,8 @@ object TrailerPolicy {
         if (clipBad.any { t.contains(it) }) return true
         if (clipBadWords.containsMatchIn(t)) return true
         val d = clipDesc(c)
-        return clipDescBad.any { d.contains(it) }
+        if (clipDescBad.any { d.contains(it) }) return true
+        return !c.verified && isCreatorSpam(c.description, verified = false)
     }
 
     fun hasClickbaitName(aliases: List<String>, c: TrailerClip): Boolean {

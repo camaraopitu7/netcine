@@ -216,20 +216,18 @@ fun ClipsScreen(vm: AppViewModel) {
         VerticalPager(
             state = state,
             modifier = Modifier.fillMaxSize(),
-            // Só a página visível (e a que está entrando no gesto) fica montada:
-            // nada de vários ExoPlayers/TextureViews decodificando ao mesmo tempo.
-            beyondViewportPageCount = 0,
+            // Mantém composta a página vizinha (como na 1.1.8): o player do
+            // próximo clipe já entra preparado no swipe, sem congelar a tela.
+            beyondViewportPageCount = 1,
             key = { picks.getOrNull(it)?.id ?: it },
         ) { page ->
             val m = picks.getOrNull(page) ?: return@VerticalPager
             val current = page == state.currentPage
             val near = abs(page - state.currentPage) <= 1
-            val scrolling = state.isScrollInProgress
             var userPaused by remember(m.id) { mutableStateOf(false) }
-            // Durante o gesto/assentamento do paginador nenhum player novo é criado:
-            // o decoder e a superfície entram só quando a página para, para o arrasto
-            // não perder quadros no meio do swipe.
-            val active = current && !covered && !userPaused && !scrolling
+            // A página atual já nasce ativa durante o gesto (padrão da 1.1.8):
+            // o próximo player está preparado e assume sem esperar o swipe assentar.
+            val active = current && !covered && !userPaused
             val clip = vm.trailerClip(m)
             val ctl = remember(m.id) { TrailerController() }
             var shown by remember(m.id, clip?.id) { mutableStateOf(false) }

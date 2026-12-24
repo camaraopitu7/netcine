@@ -119,7 +119,7 @@ object TrailerSources {
     // timeout de rede não pode condenar um trailer válido por vários minutos.
     // O player em primeiro plano ignora esse bloqueio (force = true).
     private const val FAILED_TTL_MS = 20_000L
-    private const val RESOLVE_TIMEOUT_MS = 9_000L
+    private const val RESOLVE_TIMEOUT_MS = 8_000L
     private val filmstripCache = LruCache<String, Bitmap>(6)
     private val filmstripFailed = ConcurrentHashMap<String, Long>()
 
@@ -624,12 +624,7 @@ object TrailerSources {
                 val verified = o.optBoolean("owner.verified", false)
                 val views = o.optLong("views_total", 0L)
                 val descRaw = jstr(o, "description")
-                val desc = SearchRank.norm(descRaw.orEmpty())
-                val creator = !verified && listOf(
-                    "youtube", "youtu be", "se inscreva", "inscreva se", "sininho",
-                    "curta e compartilhe", "like e compartilhe", "no canal", "do canal",
-                    "nosso canal", "meu canal",
-                ).any { desc.contains(it) }
+                val creator = TrailerPolicy.isCreatorSpam(descRaw, verified)
                 list += TrailerClip(
                     id = "dm:$vid",
                     title = title,
@@ -794,8 +789,8 @@ object TrailerSources {
 
     private suspend fun resolveDailymotion(videoId: String): TrailerStream? {
         if (videoId.isBlank()) return null
-        // Duas voltas: se o CDN recusar o cookie/endereço (403), pede outro metadata
-        // ao Dailymotion e tenta de novo com cookie novo antes de desistir.
+        // Duas voltas: se o metadata falhar de forma passageira, tenta de novo
+        // antes de desistir. O 403 do CDN fica com o retry do próprio player.
         for (attempt in 0 until 2) {
             val req = Request.Builder()
                 .url("$dmWebBase/player/metadata/video/${Uri.encode(videoId)}")
@@ -841,26 +836,10 @@ object TrailerSources {
             }
             val master = hlsUrls.firstOrNull { it.startsWith("https://", true) || it.startsWith("http://", true) }
             if (master != null) {
-                // Confere o master antes de entregar ao player. Uma recusa explícita
-                // (4xx ou corpo que não é HLS) renova o cookie e tenta de novo. Em
-                // queda passageira/sem tempo, entrega o master para o ExoPlayer tentar
-                // com o próprio controle de erro, sem atrasar o trailer da tela.
-                val masterReq = Request.Builder().url(master).apply {
-                    headers.forEach { (k, v) -> header(k, v) }
-                }.build()
-                val checked = try {
-                    withTimeoutOrNull(4_000L) { fetchReply(mediaClient, masterReq) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    null
-                }
-                val rejected = checked != null &&
-                    (checked.code in 400..499 || (checked.code in 200..299 && !checked.body.contains("#EXTM3U")))
-                if (rejected) {
-                    if (attempt == 0) continue
-                    return null
-                }
+                // Entrega o master direto ao ExoPlayer: sondar o HLS aqui dobrava
+                // a latência (até 4 s por tentativa) e ainda renovava o metadata
+                // quando o CDN recusava a sonda. O player já tem nova tentativa
+                // própria com cookie/endereço renovados se o CDN recusar de fato.
                 return TrailerStream(
                     url = master,
                     hls = true,

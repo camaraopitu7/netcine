@@ -24,7 +24,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
@@ -996,35 +995,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val aliasJob = if (fast) null else async { aliasesFor(m, year) }
         val collected = ArrayList<TrailerClip>()
         var anyOk = false
-        // Dispara a rodada em paralelo e devolve cedo só quando já achou dublado;
-        // se não houver, espera as consultas da rodada e o chamador decide o fallback.
+        // Dispara a rodada em paralelo e espera todas as consultas: sair cedo ao
+        // ver o primeiro dublado descartava um dublado melhor/mais limpo que
+        // ainda estava chegando de outra consulta. Se houver dublado, devolve a
+        // melhor escolha; se não, o chamador decide o fallback.
         suspend fun runRound(queries: List<String>, targetNames: List<String>): List<TrailerClip>? =
             coroutineScope {
                 if (queries.isEmpty()) return@coroutineScope null
-                val results = Channel<List<TrailerClip>?>(Channel.UNLIMITED)
-                val jobs = queries.map { q -> launch { results.send(search(q, 8)) } }
-                var early: List<TrailerClip>? = null
-                var received = 0
-                while (received < queries.size && early == null) {
-                    val raw = results.receive()
-                    received++
+                val raws = queries.map { q -> async { search(q, 8) } }.awaitAll()
+                raws.forEach { raw ->
                     if (raw != null) {
                         anyOk = true
                         collected += raw
                     }
-                    // A pontuação/relevância percorre as listas retornadas: sai da
-                    // thread principal para o swipe continuar fluido durante a busca.
-                    val ranked = withContext(Dispatchers.Default) {
-                        rankedRelevant(collected, targetNames, year, isSeries, ::ok)
-                    }
-                    if (ranked.any { isDubbed(it) }) {
-                        early = withContext(Dispatchers.Default) {
-                            labelClips(bestLanguageClips(ranked).take(3))
-                        }
-                        jobs.forEach { it.cancel() }
-                    }
                 }
-                early
+                // A pontuação/relevância percorre as listas retornadas: sai da
+                // thread principal para o swipe continuar fluido durante a busca.
+                val ranked = withContext(Dispatchers.Default) {
+                    rankedRelevant(collected, targetNames, year, isSeries, ::ok)
+                }
+                val hits = withContext(Dispatchers.Default) {
+                    labelClips(bestLanguageClips(ranked).take(3))
+                }
+                if (hits.any { isDubbed(it) }) hits else null
             }
         suspend fun fallback(namesUsed: List<String>): List<TrailerClip> = withContext(Dispatchers.Default) {
             val ranked = rankedRelevant(collected, namesUsed, year, isSeries, ::ok)
@@ -1485,7 +1478,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun warmClips(limit: Int = 2) {
         val base = clipFeed.ifEmpty { recs }
         val picks = base.filter { it.poster != null || it.background != null }.take(limit)
-        picks.forEach { m -> warmTrailer(m) }
+        // Ao abrir Clipes, se o topo veio com fallback original do feed, sobe para
+        // dublado em segundo plano sem atrasar o primeiro clipe.
+        picks.forEach { m -> warmTrailer(m, fast = true, upgrade = true) }
     }
 
     /** Aquece os trailers dos primeiros títulos do Início, que são os mais abertos. */
@@ -1507,12 +1502,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Aquece um título para o feed de clipes: procura o trailer e já resolve o stream. */
-    private fun warmTrailer(m: Meta, fast: Boolean = true) {
+    private fun warmTrailer(m: Meta, fast: Boolean = true, upgrade: Boolean = false) {
         if (Artwork.isChannel(m) || m.name.isBlank()) return
         val key = trailerKey(m)
         if (!warmedTrailers.add(key)) {
             // Já aquecido: garante só o endereço, caso o trailer já tenha chegado.
             trailerClip(m)?.let { c ->
+                if (upgrade && !isDubbed(c)) upgradeTrailerIfNeeded(m)
                 if (TrailerSources.cached(c.id) == null) {
                     viewModelScope.launch(safeHandler) {
                         awaitPlaybackIdle()
@@ -1535,9 +1531,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val c = trailerClip(m)
             if (c == null) {
                 warmedTrailers.remove(key)
-            } else if (TrailerSources.cached(c.id) == null) {
-                awaitPlaybackIdle()
-                runCatching { TrailerSources.resolve(c) }
+            } else {
+                if (upgrade && !isDubbed(c)) upgradeTrailerIfNeeded(m)
+                if (TrailerSources.cached(c.id) == null) {
+                    awaitPlaybackIdle()
+                    runCatching { TrailerSources.resolve(c) }
+                }
             }
         }
     }
