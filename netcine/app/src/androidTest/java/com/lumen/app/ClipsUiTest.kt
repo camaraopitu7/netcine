@@ -45,6 +45,7 @@ class ClipsUiTest {
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
         TrailerSources.resetForTest(clearPrefs = true)
         ctx.getSharedPreferences("netcine_users", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        ctx.getSharedPreferences("lumen_users", android.content.Context.MODE_PRIVATE).edit().clear().commit()
         val users = UserStore(ctx)
         users.save(UserData("Teste"), addToKnown = true)
         users.lastUser = "Teste"
@@ -62,7 +63,7 @@ class ClipsUiTest {
     @Test
     fun clipsScreenShowsTrailerItemAndAdvancesToNext() {
         assumeTrue("fixture HLS ausente", readAsset("hls/index.m3u8") != null)
-        val names = listOf("Primeiro Clipe Teste", "Segundo Clipe Teste")
+        val names = listOf("Filme Alfa Teste", "Filme Beta Teste")
         fake.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.requestUrl?.encodedPath.orEmpty()
@@ -124,12 +125,15 @@ class ClipsUiTest {
             if (size >= 2) break
             android.os.SystemClock.sleep(50)
         }
+        var feedSize = 0
+        instrumentation.runOnMainSync { feedSize = vm.clipFeed.size }
+        assertTrue("feed de clipes ficou com $feedSize item(ns)", feedSize >= 2)
         compose.setContent { ClipsScreen(vm) }
         compose.waitUntil(8_000L) {
-            compose.onAllNodesWithText("Primeiro Clipe Teste", substring = true)
+            compose.onAllNodesWithText("Filme Alfa Teste", substring = true)
                 .fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("Primeiro Clipe Teste", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Filme Alfa Teste", substring = true).assertIsDisplayed()
         assertTrue(
             compose.onAllNodesWithText("Sem trailer disponível para este título.", substring = true)
                 .fetchSemanticsNodes().isEmpty(),
@@ -137,9 +141,9 @@ class ClipsUiTest {
         compose.onRoot().performTouchInput { swipeUp() }
         compose.waitUntil(8_000L) {
             runCatching {
-                compose.onNodeWithText("Segundo Clipe Teste", substring = true).assertIsDisplayed()
+                compose.onNodeWithText("Filme Beta Teste", substring = true).assertIsDisplayed()
             }.isSuccess
         }
-        compose.onNodeWithText("Segundo Clipe Teste", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Filme Beta Teste", substring = true).assertIsDisplayed()
     }
 }

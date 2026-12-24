@@ -50,14 +50,10 @@ class TrailerFlowTest {
     private fun awaitUntil(timeoutMs: Long = 10_000L, condition: () -> Boolean): Boolean {
         val end = SystemClock.uptimeMillis() + timeoutMs
         while (SystemClock.uptimeMillis() < end) {
-            var ok = false
-            onMain { ok = condition() }
-            if (ok) return true
+            if (condition()) return true
             SystemClock.sleep(50)
         }
-        var ok = false
-        onMain { ok = condition() }
-        return ok
+        return condition()
     }
 
     private fun clipOf(m: Meta): TrailerClip? {
@@ -74,7 +70,7 @@ class TrailerFlowTest {
 
     @Test
     fun dubbedFromUnknownChannelWinsOverVerifiedOfficial() = runBlocking {
-        val name = "Dublado Filme Teste"
+        val name = "Aventura Azul Teste"
         fake.onSearch = { q ->
             if (q.contains("dublado", ignoreCase = true)) {
                 listOf(
@@ -184,7 +180,7 @@ class TrailerFlowTest {
 
     @Test
     fun detailsUpgradeFallbackToDubbedInBackground() = runBlocking {
-        val name = "Melhora Dublada Teste"
+        val name = "Cidade Dourada Teste"
         fake.onSearch = { q ->
             val dubbedQuery = q.contains("oficial dublado", ignoreCase = true) ||
                 q.contains("final dublado", ignoreCase = true)
