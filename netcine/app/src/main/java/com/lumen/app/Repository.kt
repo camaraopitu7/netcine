@@ -29,18 +29,46 @@ const val STREAM_ADDON_TIMEOUT_MS = 7_500L
 const val CINEMETA = "https://v3-cinemeta.strem.io/manifest.json"
 const val OPENSUBTITLES = "https://opensubtitles-v3.strem.io/manifest.json"
 
-// Add-on de link direto em português que funciona sem configuração. Garante
-// que o "Assistir" toque de verdade logo na primeira instalação.
-const val FENIXFLIX = "https://fenixflix.fenixhub.online/manifest.json"
+// Add-ons padrão já pré-configurados: priorizam filmes e séries dublados em
+// português do Brasil, 1080p/720p (melhor equilíbrio entre qualidade e
+// velocidade) e fontes com mais sementes. As URLs antigas ficam abaixo apenas
+// para a migração trocá-las uma vez pelos padrões configurados.
+private const val LEGACY_FENIXFLIX = "https://fenixflix.fenixhub.online/manifest.json"
+private const val LEGACY_TORRENTIO = "https://torrentio.strem.fun/manifest.json"
+private const val LEGACY_STREAMING_CATALOGS =
+    "https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/manifest.json"
+private const val LEGACY_BRAZUCA =
+    "https://94c8cb9f702d-brazuca-torrents.baby-beamup.club/manifest.json"
+private const val LEGACY_MAGNETAR = "https://7e2a912be9c9-magnetar.baby-beamup.club/manifest.json"
+private const val LEGACY_TORRENTCLAW = "https://torrentclaw.com/api/stremio/manifest.json"
+
+// FenixFlix: só dublado (com fallback automático se não houver), 1080p/720p/480p,
+// sem 4K/CAM para abrir mais rápido. Todos os catálogos, inclusive os novos episódios.
+const val FENIXFLIX = "https://fenixflix.fenixhub.online/" +
+    "qualities=1080p,720p,sd%7Caudio=dublado%7C" +
+    "catalogs=populares_movie,populares_series,recentes_movie,recentes_series,sazonal_movie,episodios_novos%7C" +
+    "fallback=1/manifest.json"
 
 // Add-ons da lista "Top 10 Stremio Addons" (menos a USA TV, que é de canais
 // dos Estados Unidos). Todos os manifests abaixo respondem 200 e foram testados.
-const val TORRENTIO = "https://torrentio.strem.fun/manifest.json"
+// Torrentio: idioma português primeiro, melhores sementes, sem CAM/legendas/480p,
+// limite de 50 fontes (as dubladas ficam todas na frente).
+const val TORRENTIO = "https://torrentio.strem.fun/" +
+    "sort=seeders%7Clanguage=portuguese%7Cqualityfilter=cam,scr,other,unknown,480p%7C" +
+    "minseeders=1%7Climit=50/manifest.json"
 const val COMET = "https://comet.elfhosted.com/manifest.json"
 const val MEDIAFUSION = "https://mediafusion.elfhosted.com/manifest.json"
 const val TRAKT_TV = "https://2ecbbd610840-trakt.baby-beamup.club/manifest.json"
-const val STREAMING_CATALOGS = "https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/manifest.json"
-const val BRAZUCA = "https://94c8cb9f702d-brazuca-torrents.baby-beamup.club/manifest.json"
+// Streaming Catalogs: Netflix, Disney+, Prime Video, Apple TV+ e HBO Max, com os
+// Top 10 Mundiais e do Brasil para os catálogos ficarem em pt-BR.
+const val STREAMING_CATALOGS =
+    "https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/" +
+        "bmZ4LGRucCxhbXAsYXRwLGhibTo6QlI6MTc2NjYwMDAwMDAwMDoxOjE6QlI/manifest.json"
+// Brazuca Torrents: mesmo formato de configuração do Torrentio, com prioridade
+// para português e sementes, sem CAM/legendas/480p.
+const val BRAZUCA = "https://94c8cb9f702d-brazuca-torrents.baby-beamup.club/" +
+    "sort=seeders%7Clanguage=portuguese%7Cqualityfilter=cam,scr,other,unknown,480p%7C" +
+    "minseeders=1%7Climit=50/manifest.json"
 // A Cyberflix foi descontinuada (a instância pública saiu do ar). A AIOMetadata
 // é da mesma equipe e cobre os mesmos catálogos; o add-on do TMDB entra junto
 // porque já funciona sem configuração e traz catálogos de verdade.
@@ -50,9 +78,15 @@ const val TMDB = "https://94c8cb9f702d-tmdb-addon.baby-beamup.club/manifest.json
 // Fontes adicionadas depois de testar a lista comunitária (outubro/2026):
 // Stravo entrega catálogos e links MP4 diretos; Magnetar, TorrentClaw e NoTorrent
 // ampliam os catálogos de filmes/séries; CNCVerse traz outra rota de stream.
+// Stravo já usa o perfil "local", indicado para aplicativos instaláveis.
 const val STRAVO = "https://stravo.site/local/manifest.json"
-const val MAGNETAR = "https://7e2a912be9c9-magnetar.baby-beamup.club/manifest.json"
-const val TORRENTCLAW = "https://torrentclaw.com/api/stremio/manifest.json"
+// Magnetar: região Brasil, português (Portugal/Brasil), 4K/1080p/720p, torrents
+// e links diretos, ordenados por sementes. Token Base64URL gerado pela config oficial.
+const val MAGNETAR = "https://7e2a912be9c9-magnetar.baby-beamup.club/" +
+    "eyJyZWdpb24iOiJCUiIsImxpbmtNb2RlIjoiYm90aCIsInF1YWxpdGllcyI6WyIyMTYwcCIsIjEwODBwIiwiNzIwcCJdLCJsYW5ndWFnZXMiOlsicG9ydHVndWVzIiwicG9ydHVndWVzLWJyIl0sImxhbmd1YWdlVmVyc2lvbiI6Miwic29ydCI6InNlZWRlcnMiLCJsaW1pdCI6NTB9/manifest.json"
+// TorrentClaw: idioma pt-BR, títulos em português, qualidade mínima 720p e mais sementes.
+const val TORRENTCLAW = "https://addon.torrentclaw.com/api/stremio/" +
+    "eyJsYW5nIjoicHQtQlIiLCJtZXRhTGFuZyI6InB0IiwicXVhbGl0eSI6IjcyMHAiLCJzb3J0Ijoic2VlZGVycyJ9/manifest.json"
 const val NOTORRENT = "https://addon.notorrent2.workers.dev/manifest.json"
 const val CNCVERSE = "https://cncverse.dpdns.org/u/p_0w1h8kl2m1r1eu/manifest.json"
 // Catálogos e links com faixa em português (inclusive caminhos "pt_Português.m3u8").
@@ -88,6 +122,17 @@ private val DEFAULT_ADDONS = listOf(
     BRAZUCA,
 )
 
+// URLs antigas dos padrões que ganharam configuração. A migração stream_defaults_120
+// troca cada uma pela versão configurada uma única vez, sem duplicar add-ons.
+private val CONFIGURED_DEFAULT_URLS = mapOf(
+    LEGACY_FENIXFLIX to FENIXFLIX,
+    LEGACY_TORRENTIO to TORRENTIO,
+    LEGACY_STREAMING_CATALOGS to STREAMING_CATALOGS,
+    LEGACY_BRAZUCA to BRAZUCA,
+    LEGACY_MAGNETAR to MAGNETAR,
+    LEGACY_TORRENTCLAW to TORRENTCLAW,
+)
+
 data class CatalogRef(val addon: Addon, val catalog: CatalogDef)
 
 class Repository(private val context: Context) {
@@ -121,7 +166,7 @@ class Repository(private val context: Context) {
         // vez; quem quiser reinstalar algum dos antigos pode usar o catálogo.
         if (!prefs.getBoolean("stream_defaults_114", false)) {
             val retired = setOf(
-                TORRENTIO, COMET, MEDIAFUSION, AIOMETADATA, TMDB, TRAKT_TV,
+                LEGACY_TORRENTIO, TORRENTIO, COMET, MEDIAFUSION, AIOMETADATA, TMDB, TRAKT_TV,
             )
             val urls = installedUrls()
             val kept = urls.filter { it !in retired }
@@ -148,6 +193,22 @@ class Repository(private val context: Context) {
             val urls = installedUrls()
             if (TORRENTIO !in urls) save(urls + TORRENTIO)
             prefs.edit().putBoolean("stream_defaults_117", true).apply()
+        }
+        // Padrões pré-configurados (pt-BR dublado, 1080p/720p, mais sementes):
+        // troca as URLs antigas pelas configuradas uma única vez, preservando a
+        // ordem e os add-ons extras da pessoa, sem duplicar nada.
+        if (!prefs.getBoolean("stream_defaults_120", false)) {
+            val urls = installedUrls()
+            val converted = LinkedHashSet<String>()
+            val replaced = ArrayList<String>()
+            for (u in urls) {
+                val mapped = CONFIGURED_DEFAULT_URLS[u] ?: u
+                if (mapped != u) replaced += u
+                converted += mapped
+            }
+            if (replaced.isNotEmpty() || converted.size != urls.size) save(converted.toList())
+            replaced.forEach { prefs.edit().remove(cacheKey(it)).apply() }
+            prefs.edit().putBoolean("stream_defaults_120", true).apply()
         }
         // O pacote de audiodescrição segue a opção do aparelho/app: só entra
         // quando ligada e nunca é instalado em quem está com ela desligada.

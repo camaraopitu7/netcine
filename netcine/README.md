@@ -11,13 +11,9 @@ Código-fonte do aplicativo **Netcine** para Android.
 - `core/` — núcleo auxiliar em Rust
 - `gradle.properties` — versões do celular e da TV, lidas pelo build e pela publicação
 
-## Apoie o Netcine
-
-Doações via Pix estão na opção **Apoie o Netcine** do aplicativo (em Configurações do aplicativo no celular e em Preferências na TV), com QR code e botão para copiar o código Pix.
-
 ## Desenvolvedor
 
-Desenvolvido por [@camaraopitu7](https://github.com/camaraopitu7) — assinatura **RNϟ**. No aplicativo, o crédito aparece no topo de **Configurações do aplicativo**, com um botão para o GitHub.
+Desenvolvido por [@camaraopitu7](https://github.com/camaraopitu7) **RN®**.
 
 ## Novidades dos detalhes
 
@@ -41,7 +37,6 @@ Desenvolvido por [@camaraopitu7](https://github.com/camaraopitu7) — assinatura
 - O trailer é buscado e pré-carregado em segundo plano, e a lista fica guardada no aparelho para abrir mais rápido.
 - O topo dos detalhes tem uma faixa preta fina com voltar à esquerda e transmitir à direita, e o trailer começa logo abaixo dela.
 - A opção **Acessibilidade**, nas configurações do celular e nas preferências da TV, reúne a Audiodescrição e futuros recursos de acessibilidade.
-- O crédito do desenvolvedor fica no topo das configurações, em um cartão compacto com "Desenvolvedor do Netcine", @camaraopitu7, assinatura RNϟ e botão GitHub.
 
 ## Build
 

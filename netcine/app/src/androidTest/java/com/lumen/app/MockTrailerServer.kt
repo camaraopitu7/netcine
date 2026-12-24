@@ -86,6 +86,7 @@ fun isolateAppAddonsForTests(ctx: android.content.Context) {
         .putBoolean("stream_defaults_115", true)
         .putBoolean("stream_defaults_116", true)
         .putBoolean("stream_defaults_117", true)
+        .putBoolean("stream_defaults_120", true)
         .putBoolean("ad_desc", false)
         .putString("ad_auto_addons", "[]")
         .putInt("ad_pack_version", 0)
