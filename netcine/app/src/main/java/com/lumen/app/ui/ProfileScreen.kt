@@ -412,7 +412,7 @@ private fun HelpPage(vm: AppViewModel) {
         )
         HelpBlock(
             "Alguns add-ons não tocam",
-            "O Netcine toca links diretos (MP4, MKV, WebM, HLS). Add-ons que só entregam torrent não conseguem tocar. " +
+            "O Netcine toca os vídeos dos add-ons instalados no próprio player do aplicativo. " +
                 "Se o add-on pedir configuração, use o botão “Configurar no site” e instale de novo o link gerado.",
         )
         HelpBlock(

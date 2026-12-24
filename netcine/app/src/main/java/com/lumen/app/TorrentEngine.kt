@@ -104,6 +104,18 @@ internal object TorrentEngine {
                         if (p > lastPiece) break
                         h.setPieceDeadline(p, i * 1500)
                     }
+                    // Abertura (ou volta ao começo): o MKV guarda o índice no
+                    // fim do arquivo. Agenda também as últimas peças, sem
+                    // atrasar as primeiras, para o player reconhecer duração
+                    // e permitir saltos logo no início.
+                    if (piece == firstPiece) {
+                        val headEnd = minOf(lastPiece, piece + TorrentEngine.DEADLINE_AHEAD - 1)
+                        for (i in 0 until TorrentEngine.DEADLINE_AHEAD) {
+                            val tail = lastPiece - i
+                            if (tail <= headEnd) break
+                            h.setPieceDeadline(tail, 1800 + i * 900)
+                        }
+                    }
                 }
             }
         }
@@ -252,7 +264,7 @@ internal object TorrentEngine {
             sp.setEnableLsd(true)
             sp.setMaxMetadataSize(4 * 1024 * 1024)
             sp.setDhtBootstrapNodes(DHT_NODES)
-            sp.setString(settings_pack.string_types.user_agent.swigValue(), "Netcine/1.1.12")
+            sp.setString(settings_pack.string_types.user_agent.swigValue(), "Netcine/1.1.13")
             sp.uploadRateLimit(64 * 1024)
             sp.downloadRateLimit(0)
             val m = SessionManager()

@@ -153,6 +153,8 @@ data class StreamItem(
     val torrentFileIdx: Int = -1,
     /** Nome do arquivo de vídeo dentro do torrent, quando o add-on informa. */
     val torrentFileName: String = "",
+    /** Semeadores conhecidos do torrent; -1 quando o add-on não informa. */
+    val seeders: Int = -1,
 )
 
 data class SubtitleItem(val lang: String, val url: String)

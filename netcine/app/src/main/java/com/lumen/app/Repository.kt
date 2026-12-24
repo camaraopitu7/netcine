@@ -64,11 +64,10 @@ const val IRACEMAFLIX = "https://iracemaflix-addon.eu.cc/manifest.json"
 const val HYPER = "https://hyper.stravo.site/local/manifest.json"
 const val STREMY = "https://stremy.eu/manifest.json"
 const val TARBOOSH = "https://tarboosh.wixct.cc/manifest.json"
-private const val AD_PACK_VERSION = 2
-// Fontes com faixas/arquivos de audiodescrição. O Torrentio entra só aqui:
-// fora do pacote de AD continua fora dos padrões, mas traz releases com AD
-// em inglês (e, quando existirem, em português).
-private val AD_ADDONS = listOf(HYPER, STREMY, TARBOOSH, TORRENTIO)
+private const val AD_PACK_VERSION = 3
+// Fontes com faixas/arquivos de audiodescrição. O Torrentio saiu daqui e virou
+// fonte geral padrão: entrega torrents dublados e em 4K mesmo com a AD desligada.
+private val AD_ADDONS = listOf(HYPER, STREMY, TARBOOSH)
 
 // Os padrões atuais: só fontes que respondem e ajudam de verdade na busca,
 // nos catálogos ou na reprodução. Add-ons de torrent sem debrid e os que
@@ -77,6 +76,7 @@ private val DEFAULT_ADDONS = listOf(
     CINEMETA,
     OPENSUBTITLES,
     FENIXFLIX,
+    TORRENTIO,
     STREAMING_CATALOGS,
     STRAVO,
     MAGNETAR,
@@ -141,6 +141,13 @@ class Repository(private val context: Context) {
             val urls = installedUrls()
             if (IRACEMAFLIX !in urls) save(urls + IRACEMAFLIX)
             prefs.edit().putBoolean("stream_defaults_116", true).apply()
+        }
+        // O Torrentio vira fonte geral padrão (dublado em pt-BR, 4K e reserva
+        // quando o link direto falha), sem depender da audiodescrição.
+        if (!prefs.getBoolean("stream_defaults_117", false)) {
+            val urls = installedUrls()
+            if (TORRENTIO !in urls) save(urls + TORRENTIO)
+            prefs.edit().putBoolean("stream_defaults_117", true).apply()
         }
         // O pacote de audiodescrição segue a opção do aparelho/app: só entra
         // quando ligada e nunca é instalado em quem está com ela desligada.
@@ -264,18 +271,21 @@ class Repository(private val context: Context) {
             if (prefs.getInt("ad_pack_version", 0) == AD_PACK_VERSION) return
             val added = AD_ADDONS.filter { it !in urls }
             if (added.isNotEmpty()) save(urls + added)
-            val autoNext = (auto + added).distinct()
+            // O Torrentio virou fonte geral padrão: nunca entra na lista de remoção do pacote.
+            val autoNext = (auto + added).filter { it != TORRENTIO }.distinct()
             prefs.edit()
                 .putString("ad_auto_addons", JSONArray(autoNext).toString())
                 .putInt("ad_pack_version", AD_PACK_VERSION)
                 .apply()
         } else {
             // Só sai o que o pacote marcou como instalado automaticamente; o que
-            // a pessoa instalou por conta própria permanece.
-            if (auto.isNotEmpty()) {
-                val kept = urls.filter { it !in auto }
+            // a pessoa instalou por conta própria (e o Torrentio, agora padrão) permanece.
+            val removable = auto.filter { it != TORRENTIO }
+            if (removable.isNotEmpty()) {
+                val gone = removable.toSet()
+                val kept = urls.filter { it !in gone }
                 if (kept.size != urls.size) save(kept)
-                auto.forEach { prefs.edit().remove(cacheKey(it)).apply() }
+                removable.forEach { prefs.edit().remove(cacheKey(it)).apply() }
             }
             prefs.edit()
                 .putString("ad_auto_addons", "[]")
@@ -723,21 +733,55 @@ class Repository(private val context: Context) {
         return sb.toString()
     }
 
-    /** Torrents com audiodescrição: português primeiro, depois os demais (inglês etc.). */
-    private fun rankAdTorrents(raw: List<JSONObject>): List<StreamItem> {
+    /**
+     * Torrents gerais e de AD: dublados em pt-BR primeiro, depois a qualidade
+     * (1080p/4K...) com bons seeds; cópias CAM/TS e torrents sem seeds descem
+     * na ordem, mas continuam na lista (a escolha automática evita-os).
+     * Para o mesmo torrent vindo de dois add-ons, junta os trackers.
+     */
+    private fun rankTorrents(raw: List<JSONObject>): List<StreamItem> {
         val valid = raw.filter { o ->
             o.optBoolean("torrent") &&
-                o.optBoolean("audioDescription") &&
                 o.optString("url").startsWith("magnet:", true) &&
                 o.optString("infoHash").length == 40
         }
+        fun ptOf(o: JSONObject): Boolean =
+            o.optBoolean("dubbed") || o.optBoolean("adPortuguese")
+        fun seedOf(o: JSONObject): Int =
+            if (o.has("seeders") && !o.isNull("seeders")) {
+                o.optInt("seeders", -1)
+            } else {
+                seedersRe.find(o.optString("title"))?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
+            }
+        fun searchText(o: JSONObject): String =
+            (o.optString("name") + " " + o.optString("title") + " " +
+                o.optString("description") + " " + o.optString("torrentFileName")).lowercase()
+        fun score(o: JSONObject): Int {
+            val text = searchText(o)
+            val res = resolutionOf(text)
+            var s = when (res) {
+                2160 -> 380
+                1080 -> 400
+                720 -> 300
+                480 -> 150
+                360 -> 80
+                else -> 120
+            }
+            if (ptOf(o)) s += 1000
+            if (badMarks.any { it in text }) s -= 600
+            s += when (val seeds = seedOf(o)) {
+                -1 -> 0
+                0 -> -500
+                else -> minOf(seeds, 300)
+            }
+            return s
+        }
         val sorted = valid.sortedWith(
-            compareByDescending<JSONObject> { it.optBoolean("adPortuguese") }
+            compareByDescending<JSONObject> { score(it) }
                 .thenByDescending { o ->
-                    resolutionOf((o.optString("name") + " " + o.optString("title") + " " +
-                        o.optString("torrentFileName")).lowercase())
+                    resolutionOf(searchText(o))
                 }
-                .thenByDescending { o -> seedersRe.find(o.optString("title"))?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0 }
+                .thenByDescending { o -> seedOf(o) }
         )
         // Mantém a ordem do ranking e, para o mesmo torrent vindo de dois add-ons,
         // fica com a versão que informa o nome do arquivo e junta os trackers das duas.
@@ -755,13 +799,16 @@ class Repository(private val context: Context) {
             val other = if (keep === o) cur else o
             val merged = mergeMagnetTrackers(keep.optString("url"), other.optString("url"))
             if (merged != keep.optString("url")) keep.put("url", merged)
+            if (cur.optBoolean("dubbed") || o.optBoolean("dubbed")) keep.put("dubbed", true)
+            if (cur.optBoolean("audioDescription") || o.optBoolean("audioDescription")) keep.put("audioDescription", true)
+            if (cur.optBoolean("adPortuguese") || o.optBoolean("adPortuguese")) keep.put("adPortuguese", true)
+            if (seedOf(other) > seedOf(keep)) keep.put("seeders", seedOf(other))
             byHash[h] = keep
         }
         return byHash.values.map { o ->
-            val text = (o.optString("name") + " " + o.optString("title") + " " +
-                o.optString("torrentFileName")).lowercase()
+            val text = searchText(o)
             val res = resolutionOf(text)
-            val ptAd = o.optBoolean("adPortuguese")
+            val pt = ptOf(o)
             StreamItem(
                 source = o.optString("addon"),
                 name = o.optString("name").trim(),
@@ -770,22 +817,27 @@ class Repository(private val context: Context) {
                     .joinToString("\n"),
                 url = o.optString("url"),
                 quality = qualityLabel(res),
-                dubbed = ptAd,
-                audioDescription = true,
+                dubbed = pt,
+                audioDescription = o.optBoolean("audioDescription"),
                 headers = emptyMap(),
                 provider = o.optString("provider"),
                 hls = false,
                 dash = false,
                 torrent = true,
-                adPortuguese = ptAd,
+                adPortuguese = o.optBoolean("adPortuguese"),
                 infoHash = o.optString("infoHash"),
                 torrentFileIdx = o.optInt("torrentFileIdx", -1),
                 torrentFileName = o.optString("torrentFileName"),
+                seeders = seedOf(o),
             )
         }
     }
 
-    /** Converte o que os add-ons mandaram: HTTP pelo núcleo, torrents AD em Kotlin. */
+    private val badMarks = listOf(
+        "hdcam", "camrip", "telesync", "hdts", "telecine", " cam ",
+    )
+
+    /** Converte o que os add-ons mandaram: HTTP pelo núcleo, torrents gerais e AD em Kotlin. */
     private fun rankStreams(raw: List<JSONObject>): List<StreamItem> {
         val http = ArrayList<JSONObject>()
         val torrents = ArrayList<JSONObject>()
@@ -818,7 +870,7 @@ class Repository(private val context: Context) {
                 adPortuguese = o.optBoolean("adPortuguese"),
             )
         }
-        out += rankAdTorrents(torrents)
+        out += rankTorrents(torrents)
         return out
     }
 

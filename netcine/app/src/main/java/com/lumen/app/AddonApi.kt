@@ -721,7 +721,37 @@ object AddonApi {
         return ptAudioRe.containsMatchIn(text)
     }
 
-    /** Devolve só streams com link direto ou torrent com audiodescrição, no formato do ranking. */
+    // Marcas fortes de áudio em português (dublagem/PT-BR). "pt" solto fica de
+    // fora: em nomes de arquivo "Pt.1" costuma ser "parte 1".
+    private val ptDubbedRe = Regex(
+        "(?i)(?:^|[^a-z0-9])(?:pt[-_. ]?br|ptbr)(?:$|[^a-z0-9])|" +
+            "dublado|dublada|dublagem|dub\\s*pt|" +
+            "(?:á|a)udio\\s+(?:em\\s+)?portugu[eê]s|" +
+            "portugu[eê]s\\s*(?:do\\s*)?brasil"
+    )
+    private val subLineRe = Regex("(?i)(?:\\bmulti\\s+subs?\\b|\\bsubs?\\b|\\bsubtitles?\\b|\\blegendas?\\b)")
+    private val seederRe = Regex("👤\\s*(\\d+)")
+
+    /** Reconhece áudio dublado em português do Brasil, inclusive em torrents gerais. */
+    private fun hasPortugueseAudio(audioLangs: JSONArray, text: String): Boolean {
+        for (i in 0 until audioLangs.length()) {
+            val l = audioLangs.optString(i).trim().lowercase()
+            if (l == "pt" || l.startsWith("pt-") || l.startsWith("pt_") ||
+                l == "por" || l == "pob" || l == "portuguese" || l == "portugues" || l == "português"
+            ) return true
+        }
+        if (ptDubbedRe.containsMatchIn(text)) return true
+        // O Torrentio lista os idiomas de áudio em linhas próprias, com bandeiras.
+        // Linhas de legendas ("Multi Subs") não contam como áudio dublado.
+        for (line in text.lineSequence()) {
+            if (!line.contains("🇧🇷") && !line.contains("🇵🇹")) continue
+            if (subLineRe.containsMatchIn(line)) continue
+            return true
+        }
+        return false
+    }
+
+    /** Devolve streams com link direto ou torrents (gerais ou com audiodescrição), no formato do ranking. */
     suspend fun streams(a: Addon, type: String, id: String): RawStreams = withContext(Dispatchers.Default) {
         val o = JSONObject(Http.get(endpoint(a, "stream/$type/${pathId(id)}"), retries = 1))
         val arr = o.optJSONArray("streams") ?: run {
@@ -803,26 +833,44 @@ object AddonApi {
                 s.str("name"), s.str("title"), descText, s.str("description"), s.str("filename"),
                 s.str("file"), hints?.str("filename"),
             ).joinToString(" ") + " " + audioLangs.toString()
-            val ptAudio = adFlag && isPortuguese(audioLangs, allText)
+            val ptAudio = hasPortugueseAudio(audioLangs, allText)
+            val adPortuguese = adFlag && (isPortuguese(audioLangs, allText) || ptAudio)
 
             val httpUrl = directRaw?.let { absoluteUrl(a.baseUrl, it) }?.takeIf { it.startsWith("http", true) }
             val playableHttp = if (httpUrl == null && directRaw == null && extUrl != null) extUrl else httpUrl
 
-            // Torrent (magnet/infoHash): só entra o que tem audiodescrição real.
+            // Torrent (magnet/infoHash): entram os gerais e os de audiodescrição.
             // Link HTTP direto continua tendo prioridade, mesmo que o add-on traga infoHash junto.
             if (rawMagnet != null || (playableHttp == null && infoHash != null)) {
                 if (infoHash == null) {
                     others++
                     continue
                 }
-                if (!adFlag) {
-                    torrents++
-                    continue
-                }
+                torrents++
                 val fileName = listOfNotNull(
                     s.str("filename"), hints?.str("filename"), s.str("file"),
                 ).firstOrNull { it.isNotBlank() }.orEmpty()
-                val fileIdx = if (s.has("fileIdx") && !s.isNull("fileIdx")) s.optInt("fileIdx", -1) else -1
+                val fileIdx = when {
+                    !s.has("fileIdx") || s.isNull("fileIdx") -> -1
+                    else -> s.optInt("fileIdx", -1).let {
+                        if (it >= 0) it else s.optString("fileIdx").trim().toIntOrNull() ?: -1
+                    }
+                }
+                fun intField(obj: JSONObject?, keys: List<String>): Int? {
+                    if (obj == null) return null
+                    for (k in keys) {
+                        if (!obj.has(k) || obj.isNull(k)) continue
+                        when (val v = obj.opt(k)) {
+                            is Number -> return v.toInt()
+                            is String -> v.trim().toIntOrNull()?.let { return it }
+                        }
+                    }
+                    return null
+                }
+                val seeders = intField(s, listOf("seeders", "seeds", "seed"))
+                    ?: intField(hints, listOf("seeders", "seeds", "seed"))
+                    ?: seederRe.find(s.str("title") ?: "")?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?: -1
                 val trackers = collectTrackers(s, hints, rawMagnet)
                 val magnetName = fileName.ifBlank {
                     (s.str("title") ?: s.str("name") ?: infoHash).substringBefore('\n')
@@ -841,14 +889,16 @@ object AddonApi {
                     .put("provider", provider)
                     .put("hls", false)
                     .put("dash", false)
-                    .put("audioDescription", true)
-                    .put("adPortuguese", ptAudio)
+                    .put("audioDescription", adFlag)
+                    .put("adPortuguese", adPortuguese)
+                    .put("dubbed", ptAudio)
                     .put("audioLanguages", audioLangs)
                     .put("notWebReady", false)
                     .put("torrent", true)
                     .put("infoHash", infoHash)
                     .put("torrentFileIdx", fileIdx)
                     .put("torrentFileName", fileName)
+                    .put("seeders", seeders)
                 continue
             }
 
@@ -906,7 +956,7 @@ object AddonApi {
                 .put("hls", hls)
                 .put("dash", dash)
                 .put("audioDescription", adFlag)
-                .put("adPortuguese", ptAudio)
+                .put("adPortuguese", adPortuguese)
                 .put("audioLanguages", audioLangs)
                 .put("notWebReady", hints?.optBoolean("notWebReady", false) ?: false)
         }

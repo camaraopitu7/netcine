@@ -380,6 +380,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Espera curta por uma fonte dublada antes de começar com uma fonte em outro idioma. */
     private val dubWaitMs = 2_500L
 
+    /** Espera curta por um link direto quando só chegaram torrents; direto tem prioridade. */
+    private val directWaitMs = 3_500L
+
     private fun putStreamCache(key: String, items: List<StreamItem>) {
         streamCache[key] = items
         streamCacheAt[key] = System.currentTimeMillis()
@@ -3261,9 +3264,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Já começa a preparar as fontes do título (e legendas) antes mesmo de o
         // restante da tela carregar, para o "Assistir" abrir sem espera.
         if (Artwork.isLive(m.id, m.type) || m.type == "movie") {
-            warmPlayback(m.type, m.id)
+            warmPlayback(m.type, m.id, isAdTitle(m))
         } else if (m.videos.isNotEmpty()) {
-            target(m).video?.let { warmPlayback(m.type, it.id) }
+            target(m).video?.let { warmPlayback(m.type, it.id, isAdTitle(m)) }
         }
         // A tela de detalhes procura o trailer principal assim que aparece e só
         // depois carrega a lista completa em segundo plano, sem competir com o
@@ -3280,7 +3283,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     warmTranslations(merged)
                     enrichCredits(d, merged)
                     // Já prepara fontes e legendas do episódio que vai continuar.
-                    target(merged).video?.let { v -> warmPlayback(merged.type, v.id) }
+                    target(merged).video?.let { v -> warmPlayback(merged.type, v.id, isAdTitle(merged)) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -3294,7 +3297,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // séries que já vieram com episódios aquecem o que vai continuar.
                 val seeded = if (Artwork.isLive(m.id, m.type) || m.type == "movie") m.id else null
                 if (seeded == null && m.videos.isNotEmpty()) {
-                    target(m).video?.let { warmPlayback(m.type, it.id) }
+                    target(m).video?.let { warmPlayback(m.type, it.id, isAdTitle(m)) }
                 }
                 // Um add-on lento ou fora do ar não pode deixar o esqueleto preso para sempre.
                 val full = withTimeoutOrNull(12_000) {
@@ -3344,7 +3347,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     mergedShown.type == "movie" -> mergedShown.id
                     else -> target(mergedShown).video?.id
                 }
-                if (warmId != null) warmPlayback(mergedShown.type, warmId)
+                if (warmId != null) warmPlayback(mergedShown.type, warmId, isAdTitle(mergedShown))
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -3381,20 +3384,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * já libera o player; os add-ons mais lentos continuam chegando e ampliando a
      * lista para uma troca automática, sem repetir requisições já feitas.
      */
-    private fun warmStreams(type: String, id: String): CompletableDeferred<List<StreamItem>> {
+    private fun warmStreams(
+        type: String,
+        id: String,
+        wantsAd: Boolean = false,
+    ): CompletableDeferred<List<StreamItem>> {
         val key = streamsKey(type, id)
         // Se já existe uma busca em andamento, entra nela (mesmo que um lote parcial
         // já esteja no cache): o resultado pode melhorar quando outra fonte responder.
         val active = streamWaiters[key]
         if (active != null && !active.isCompleted) return active
+        if (active != null && streamJobs[key]?.isActive == true) return active
         val wantsPt = prefersPtAudio()
         cachedStreamList(key)?.let { cached ->
             // Com áudio preferido em português, um cache sem dublagem só é
-            // reaproveitado se a busca já terminou (ou ainda está em andamento,
-            // depois do tempo de espera). Cache antigo de outro perfil é renovado.
-            if (!wantsPt || cached.any { it.dubbed } ||
-                streamJobs[key]?.isActive == true || streamInfo[key]?.final == true
-            ) return CompletableDeferred(cached)
+            // reaproveitado se a busca já terminou. Lote só com torrents espera:
+            // o link direto tem prioridade quando existir.
+            val playable = cached.filter(::autoPlayableSource)
+            val directOk = playable.any { !it.torrent && (!wantsPt || it.dubbed) }
+            val adOk = wantsAd && playable.any { it.audioDescription }
+            if (directOk || adOk || streamInfo[key]?.final == true) return CompletableDeferred(cached)
         }
         val deferred = CompletableDeferred<List<StreamItem>>()
         streamWaiters[key] = deferred
@@ -3407,16 +3416,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         if (r.items.isNotEmpty()) {
                             putStreamCache(key, r.items)
                             if (!deferred.isCompleted) {
-                                val hasDub = !wantsPt || r.items.any { it.dubbed }
-                                val hasAd = r.items.any { it.audioDescription }
-                                if (hasDub || hasAd || r.final) {
+                                val playable = r.items.filter(::autoPlayableSource)
+                                val directOk = playable.any { !it.torrent && (!wantsPt || it.dubbed) }
+                                val adOk = wantsAd && playable.any { it.audioDescription }
+                                if (directOk || adOk || r.final) {
                                     deferred.complete(r.items)
                                 } else if (graceJob == null) {
-                                    // Primeiro lote só com outros idiomas: dá um instante para o
-                                    // add-on dublado responder e libera o player de qualquer forma
-                                    // se ele não chegar (mantendo a lista completa em segundo plano).
+                                    // Primeiro lote só com torrents ou em outro idioma: dá um
+                                    // instante para o link direto/dublado responder e libera o
+                                    // player de qualquer forma se ele não chegar.
+                                    val waitMs = if (playable.isNotEmpty() && playable.none { !it.torrent }) {
+                                        directWaitMs
+                                    } else {
+                                        dubWaitMs
+                                    }
                                     graceJob = viewModelScope.launch(safeHandler) {
-                                        delay(dubWaitMs)
+                                        delay(waitMs)
                                         if (!deferred.isCompleted) {
                                             deferred.complete(cachedStreamList(key) ?: r.items)
                                         }
@@ -3468,8 +3483,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Aquece fontes e legendas de algo que está prestes a tocar. */
-    private fun warmPlayback(type: String, id: String) {
-        warmStreams(type, id)
+    private fun warmPlayback(type: String, id: String, wantsAd: Boolean = false) {
+        warmStreams(type, id, wantsAd)
         warmSubs(type, id)
     }
 
@@ -3530,6 +3545,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             infoHash = o.optString("infoHash"),
             torrentFileIdx = o.optInt("torrentFileIdx", -1),
             torrentFileName = o.optString("torrentFileName"),
+            seeders = o.optInt("seeders", -1),
         )
     }
 
@@ -3557,6 +3573,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .put("infoHash", s.infoHash)
             .put("torrentFileIdx", s.torrentFileIdx)
             .put("torrentFileName", s.torrentFileName)
+            .put("seeders", s.seeders)
             .put("t", System.currentTimeMillis())
             .put("headers", JSONObject(s.headers as Map<*, *>))
         prefs.edit().putString("lastsrc::$key", o.toString()).apply()
@@ -3569,29 +3586,39 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun firstStreams(m: Meta, id: String): List<StreamItem> {
         val key = streamsKey(m.type, id)
         val wantsAd = isAdTitle(m)
+        val wantsPt = prefersPtAudio()
         val began = System.currentTimeMillis()
+        fun directReady(items: List<StreamItem>): Boolean {
+            val direct = items.filter { autoPlayableSource(it) && !it.torrent }
+            return if (wantsPt) direct.any { it.dubbed } else direct.isNotEmpty()
+        }
+        fun adReady(items: List<StreamItem>): Boolean =
+            items.any { autoPlayableSource(it) && it.audioDescription }
         cachedStreamList(key)?.let { cached ->
             // Com AD ligada, um cache sem AD só é reaproveitado quando a busca já
-            // terminou (ou parou); com áudio preferido em português, um cache sem
-            // dublagem só é reaproveitado nas mesmas condições.
+            // terminou. Fora da AD, espera o link direto (e dublado, se o perfil
+            // prefere português) em vez de começar por um torrent que chegou antes.
+            if (streamInfo[key]?.final == true) return cached
             if (wantsAd) {
-                if (cached.any { it.audioDescription } || streamInfo[key]?.final == true) return cached
-            } else if (!prefersPtAudio() || cached.any { it.dubbed }) return cached
+                if (adReady(cached)) return cached
+            } else if (directReady(cached)) {
+                return cached
+            }
         }
-        val pending = warmStreams(m.type, id)
+        val pending = warmStreams(m.type, id, wantsAd)
         // Espera o primeiro add-on com link direto (o FenixFlix costuma responder
         // em ~1 s). O teto cobre o tempo limite de um add-on lento sem desistir
         // cedo demais e deixar a pessoa sem nada para assistir.
         var list = withTimeoutOrNull(8_500) { pending.await() } ?: cachedStreamList(key) ?: emptyList()
         if (!wantsAd) return list
-        val wantsPt = prefersPtAudio()
         // Com AD ligada, sai da espera extra assim que ela chega; se os add-ons
         // de AD já responderam sem AD, só sai se houver uma fonte boa na mão
         // (nunca vazio, e esperando dublagem quando o perfil prefere português).
         fun ready(items: List<StreamItem>, info: Repository.StreamsResult?): Boolean =
-            items.any { it.audioDescription } ||
+            adReady(items) ||
                 info?.final == true ||
-                (info?.pendingAd == 0 && items.isNotEmpty() && (!wantsPt || items.any { it.dubbed }))
+                (info?.pendingAd == 0 && items.any { autoPlayableSource(it) } &&
+                    (!wantsPt || items.any { autoPlayableSource(it) && it.dubbed }))
         if (ready(list, streamInfo[key])) return list
         // Com AD ligada, dá um instante para os add-ons de audiodescrição
         // (Torrentio/Magnetar) antes de cair para uma fonte sem AD. Se a espera
@@ -3610,13 +3637,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun noSourceMessage(type: String, id: String): String {
         val info = streamInfo["$type|$id"]
         val wantsAd = curMeta?.let { isAdTitle(it) } == true
+        val hasAdSource = info?.items?.any { autoPlayableSource(it) && it.audioDescription } == true
         return when {
             info == null || info.askedAddons == 0 ->
                 "Nenhum add-on instalado entrega vídeo para este título. Em Minha Netcine > Add-ons, instale um que entregue links diretos."
-            wantsAd && info.torrents > 0 ->
-                "Não encontrei nenhum torrent com audiodescrição para este título agora. Tente de novo em instantes ou desligue a audiodescrição em Perfil › Acessibilidade para assistir na versão normal."
-            info.torrents > 0 ->
-                "Os add-ons só acharam torrents, que o Netcine reproduz apenas com a audiodescrição ligada. Ligue a audiodescrição em Perfil › Acessibilidade ou use um add-on de links diretos."
+            wantsAd && !hasAdSource && info.items.any { it.audioDescription || it.torrent } ->
+                "Não encontrei nenhuma fonte com audiodescrição para este título agora. Tente de novo em instantes ou desligue a audiodescrição em Perfil › Acessibilidade para assistir na versão normal."
+            info.torrents > 0 || info.items.any { !autoPlayableSource(it) } ->
+                "As fontes encontradas para este título estão sem sinal suficiente agora. Tente de novo em instantes."
             info.failedAddons >= info.askedAddons ->
                 "Os add-ons de vídeo não responderam agora. O servidor deles pode estar fora do ar — tente de novo em instantes ou instale outro add-on em Minha Netcine > Configurações do aplicativo > Add-ons."
             info.others > 0 ->
@@ -4264,16 +4292,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return if (bad.isEmpty()) streams else ok + bad
     }
 
-    /** A melhor fonte primeiro, mantendo a ordem do ranking e jogando servidores ruins para o fim. */
-    private fun pick(streams: List<StreamItem>): List<StreamItem> = orderByHealth(streams)
+    private val badSourceMarks = listOf(
+        "hdcam", "camrip", "telesync", "hdts", "telecine", " cam ",
+    )
 
-    /** Na reprodução, título com audiodescrição ligada prefere fontes com AD: pt-BR antes de inglês/outras. */
+    /** Cópia CAM/TS ou torrent sem sementes conhecidas: fica na lista, mas não é escolha automática. */
+    private fun autoPlayableSource(s: StreamItem): Boolean {
+        val text = (s.name + " " + s.title + " " + s.torrentFileName).lowercase()
+        if (badSourceMarks.any { it in text }) return false
+        if (s.torrent && s.seeders == 0) return false
+        return true
+    }
+
+    /** Downloads usam só links diretos: torrent não é baixado pelo gerenciador de downloads. */
+    private fun pick(streams: List<StreamItem>): List<StreamItem> =
+        orderByHealth(streams).filter { !it.torrent }
+
+    /**
+     * Ordem automática da reprodução: link direto primeiro, torrent como
+     * complemento/reserva; dublado em pt-BR na frente em cada grupo. Com
+     * audiodescrição ligada, fontes com AD vêm antes (e a versão normal fica
+     * de reserva). CAM/TS e torrent sem sementes não são escolhidos sozinhos.
+     */
     private fun pickStreams(m: Meta, streams: List<StreamItem>): List<StreamItem> {
-        val ordered = orderByHealth(streams)
-        if (!isAdTitle(m)) return ordered.filter { !it.torrent }
+        val ordered = orderByHealth(streams).filter(::autoPlayableSource)
+        fun directThenTorrent(list: List<StreamItem>): List<StreamItem> {
+            val (direct, torrents) = list.partition { !it.torrent }
+            return direct.sortedByDescending { it.dubbed } +
+                torrents.sortedByDescending { it.dubbed }
+        }
+        if (!isAdTitle(m)) return directThenTorrent(ordered)
         val (ad, normal) = ordered.partition { it.audioDescription }
-        val adOrdered = ad.sortedByDescending { it.adPortuguese }
-        return adOrdered + normal
+        return directThenTorrent(ad) + directThenTorrent(normal)
     }
 
     /** Toca direto: continua de onde parou, ou começa do primeiro episódio. */
@@ -4288,9 +4338,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 // Antes mesmo de buscar episódios, já aquece a fonte que vai tocar.
                 if (Artwork.isLive(m.id, m.type) || m.type == "movie") {
-                    warmPlayback(m.type, m.id)
+                    warmPlayback(m.type, m.id, isAdTitle(m))
                 } else if (m.videos.isNotEmpty()) {
-                    target(m).video?.let { warmPlayback(m.type, it.id) }
+                    target(m).video?.let { warmPlayback(m.type, it.id, isAdTitle(m)) }
                 }
                 var full = m
                 if (m.type == "series" && m.videos.isEmpty()) {
@@ -4353,7 +4403,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 // O episódio escolhido pode ter mudado ao completar os dados: aquece a fonte dele.
                 if (merged.type != "movie" && !Artwork.isLive(merged.id, merged.type)) {
-                    t.video?.id?.let { warmPlayback(merged.type, it) }
+                    t.video?.id?.let { warmPlayback(merged.type, it, isAdTitle(merged)) }
                 }
                 startPlayback(merged, t.video, 0)
             } catch (e: CancellationException) {
@@ -4412,7 +4462,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (m.type != "series" || Artwork.isLive(m.id, m.type)) return
         val v = m.videos.firstOrNull { it.id == videoId } ?: return
         if (downloads.localUri(v.id) != null) return
-        warmPlayback(m.type, v.id)
+        warmPlayback(m.type, v.id, isAdTitle(m))
     }
 
     /** Baixa um episódio da série que está aberta no player. */
@@ -4467,7 +4517,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (downloads.localUri(n.id) != null) return
         // Busca fontes e legendas do próximo episódio em segundo plano; o cache
         // evita repetir a busca quando ele começar de fato.
-        warmPlayback(m.type, n.id)
+        warmPlayback(m.type, n.id, isAdTitle(m))
     }
 
     fun playNext() {
@@ -4527,7 +4577,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             playJob = viewModelScope.launch(safeHandler) {
                 preparing = true
                 val fresh = withTimeoutOrNull(6_000) {
-                    runCatching { warmStreams(m.type, key).await() }.getOrNull()
+                    runCatching { warmStreams(m.type, key, isAdTitle(m)).await() }.getOrNull()
                 } ?: cachedStreamList(cacheKey)
                 val list = fresh
                     ?.let { pickStreams(m, it).filter(::usable) }
@@ -4617,7 +4667,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         // enquanto as demais fontes continuam sendo buscadas em segundo plano.
                         cand = listOf(remembered)
                         candPending = true
-                        warmStreams(m.type, key)
+                        warmStreams(m.type, key, isAdTitle(m))
                     } else {
                         candPending = false
                         val list = firstStreams(m, key)
@@ -4668,7 +4718,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 if (s.torrent) TorrentEngine.releaseUnless(s.infoHash) else TorrentEngine.release()
             }
-            if (!reuse && isAdTitle(m) && s.torrent && !s.adPortuguese) {
+            if (!reuse && isAdTitle(m) && s.torrent && s.audioDescription && !s.adPortuguese) {
                 toast("Sem audiodescrição em português para este título agora. Reproduzindo a versão com audiodescrição em inglês/outro idioma.")
             }
             // Avisa uma vez quando a fonte escolhida não tem audiodescrição (nem
