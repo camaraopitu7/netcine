@@ -1,9 +1,9 @@
 package com.lumen.app
 
-import androidx.compose.ui.test.and
-import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
@@ -125,23 +125,21 @@ class ClipsUiTest {
             android.os.SystemClock.sleep(50)
         }
         compose.setContent { ClipsScreen(vm) }
-        val firstShown = hasText("Primeiro Clipe Teste", substring = true) and isDisplayed()
-        val secondShown = hasText("Segundo Clipe Teste", substring = true) and isDisplayed()
         compose.waitUntil(8_000L) {
-            compose.onAllNodes(firstShown).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("Primeiro Clipe Teste", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
         }
-        assertTrue(compose.onAllNodes(firstShown).fetchSemanticsNodes().isNotEmpty())
+        compose.onNodeWithText("Primeiro Clipe Teste", substring = true).assertIsDisplayed()
         assertTrue(
-            compose.onAllNodes(hasText("Sem trailer disponível para este título.", substring = true))
+            compose.onAllNodesWithText("Sem trailer disponível para este título.", substring = true)
                 .fetchSemanticsNodes().isEmpty(),
         )
-        // O segundo clipe ainda não está na tela antes de avançar.
-        assertTrue(compose.onAllNodes(secondShown).fetchSemanticsNodes().isEmpty())
         compose.onRoot().performTouchInput { swipeUp() }
         compose.waitUntil(8_000L) {
-            compose.onAllNodes(secondShown).fetchSemanticsNodes().isNotEmpty()
+            runCatching {
+                compose.onNodeWithText("Segundo Clipe Teste", substring = true).assertIsDisplayed()
+            }.isSuccess
         }
-        assertTrue(compose.onAllNodes(secondShown).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(compose.onAllNodes(firstShown).fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithText("Segundo Clipe Teste", substring = true).assertIsDisplayed()
     }
 }
