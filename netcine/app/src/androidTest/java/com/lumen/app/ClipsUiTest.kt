@@ -111,8 +111,18 @@ class ClipsUiTest {
                 return MockResponse().setResponseCode(404)
             }
         }
+        // Imagem local real: a capa carrega sem cair no texto de reserva (que
+        // repetiria o título na árvore de semântica).
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val posterFile = java.io.File(ctx.cacheDir, "poster_teste.png")
+        val png = android.util.Base64.decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+            android.util.Base64.DEFAULT,
+        )
+        posterFile.writeBytes(png)
+        val posterUri = android.net.Uri.fromFile(posterFile).toString()
         val metas = names.mapIndexed { i, n ->
-            metaFor(n, 200 + i).copy(poster = "https://example.invalid/poster$i.jpg")
+            metaFor(n, 200 + i).copy(poster = posterUri)
         }
         instrumentation.runOnMainSync {
             assertNotNull(vm.user)
