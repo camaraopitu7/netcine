@@ -61,14 +61,13 @@ class ClipsUiTest {
         fake.shutdown()
     }
 
-    @Test
-    fun clipsScreenShowsTrailerItemAndAdvancesToNext() {
-        assumeTrue("fixture HLS ausente", readAsset("hls/index.m3u8") != null)
-        val names = listOf("Filme Alfa Teste", "Filme Beta Teste")
+    /** Dailymotion simulado com busca por [names] e HLS local para qualquer metadata. */
+    private fun installHlsDispatcher(names: List<String>, searchCount: java.util.concurrent.atomic.AtomicInteger? = null) {
         fake.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.requestUrl?.encodedPath.orEmpty()
                 if (path == "/videos") {
+                    searchCount?.incrementAndGet()
                     val q = request.requestUrl?.queryParameter("search").orEmpty()
                     val hit = names.firstOrNull { q.contains(it, ignoreCase = true) }
                     val arr = JSONArray()
@@ -112,8 +111,11 @@ class ClipsUiTest {
                 return MockResponse().setResponseCode(404)
             }
         }
-        // Imagem local real: a capa carrega sem cair no texto de reserva (que
-        // repetiria o título na árvore de semântica).
+    }
+
+    // Imagem local real: a capa carrega sem cair no texto de reserva (que
+    // repetiria o título na árvore de semântica).
+    private fun localPosterUri(): String {
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
         val posterFile = java.io.File(ctx.cacheDir, "poster_teste.png")
         val png = android.util.Base64.decode(
@@ -121,7 +123,26 @@ class ClipsUiTest {
             android.util.Base64.DEFAULT,
         )
         posterFile.writeBytes(png)
-        val posterUri = android.net.Uri.fromFile(posterFile).toString()
+        return android.net.Uri.fromFile(posterFile).toString()
+    }
+
+    private fun waitForFeed(minSize: Int, timeoutMs: Long = 20_000L): Int {
+        val end = android.os.SystemClock.uptimeMillis() + timeoutMs
+        var size = 0
+        while (android.os.SystemClock.uptimeMillis() < end) {
+            instrumentation.runOnMainSync { size = vm.clipFeed.size }
+            if (size >= minSize) break
+            android.os.SystemClock.sleep(50)
+        }
+        return size
+    }
+
+    @Test
+    fun clipsScreenShowsTrailerItemAndAdvancesToNext() {
+        assumeTrue("fixture HLS ausente", readAsset("hls/index.m3u8") != null)
+        val names = listOf("Filme Alfa Teste", "Filme Beta Teste")
+        installHlsDispatcher(names)
+        val posterUri = localPosterUri()
         val metas = names.mapIndexed { i, n ->
             metaFor(n, 200 + i).copy(poster = posterUri)
         }
@@ -129,13 +150,7 @@ class ClipsUiTest {
             assertNotNull(vm.user)
             vm.refreshClipFeed(metas, vm.user!!)
         }
-        val end = android.os.SystemClock.uptimeMillis() + 15_000L
-        while (android.os.SystemClock.uptimeMillis() < end) {
-            var size = 0
-            instrumentation.runOnMainSync { size = vm.clipFeed.size }
-            if (size >= 2) break
-            android.os.SystemClock.sleep(50)
-        }
+        waitForFeed(2, 15_000L)
         var feedSize = 0
         var firstTitle = ""
         var secondTitle = ""
@@ -166,5 +181,62 @@ class ClipsUiTest {
             }.isSuccess
         }
         compose.onNodeWithText(secondTitle, substring = true).assertIsDisplayed()
+    }
+
+    /**
+     * Regressão da rolagem travada: com um feed grande já publicado, passar por
+     * vários clipes não pode reiniciar buscas completas de trailer (o feed já
+     * confirmou cada título; a rolagem só pré-carrega a rodada curta/cache).
+     */
+    @Test
+    fun clipsScreenScrollsLargeFeedWithoutSearchStorm() {
+        assumeTrue("fixture HLS ausente", readAsset("hls/index.m3u8") != null)
+        val names = (1..8).map { "Clipe Rolo %02d".format(it) }
+        val searches = java.util.concurrent.atomic.AtomicInteger(0)
+        installHlsDispatcher(names, searches)
+        val posterUri = localPosterUri()
+        val metas = names.mapIndexed { i, n -> metaFor(n, 300 + i).copy(poster = posterUri) }
+        instrumentation.runOnMainSync {
+            assertNotNull(vm.user)
+            vm.refreshClipFeed(metas, vm.user!!)
+        }
+        // Espera o feed inteiro ser confirmado e sai do carregando.
+        val end = android.os.SystemClock.uptimeMillis() + 30_000L
+        var size = 0
+        while (android.os.SystemClock.uptimeMillis() < end) {
+            var loading = true
+            instrumentation.runOnMainSync {
+                loading = vm.clipsLoading
+                size = vm.clipFeed.size
+            }
+            if (!loading && size >= names.size) break
+            android.os.SystemClock.sleep(50)
+        }
+        assertTrue("feed de clipes ficou com $size item(ns)", size >= names.size)
+        val titles = mutableListOf<String>()
+        instrumentation.runOnMainSync {
+            vm.clipFeed.take(4).forEach { titles += vm.title(it) }
+        }
+        val beforeSearches = searches.get()
+        compose.setContent { ClipsScreen(vm) }
+        compose.waitUntil(10_000L) {
+            runCatching {
+                compose.onNodeWithText(titles[0], substring = true).assertIsDisplayed()
+            }.isSuccess
+        }
+        for (i in 1..3) {
+            compose.onRoot().performTouchInput { swipeUp() }
+            compose.waitUntil(10_000L) {
+                runCatching {
+                    compose.onNodeWithText(titles[i], substring = true).assertIsDisplayed()
+                }.isSuccess
+            }
+            compose.onNodeWithText(titles[i], substring = true).assertIsDisplayed()
+        }
+        val extraSearches = searches.get() - beforeSearches
+        assertTrue(
+            "rolar os clipes disparou buscas extras demais: $extraSearches",
+            extraSearches <= 8,
+        )
     }
 }

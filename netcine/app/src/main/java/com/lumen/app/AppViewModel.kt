@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -224,7 +225,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (tabStack.size > 30) tabStack.removeAt(0)
         tab = index
         // Aba de clipes: já deixa os primeiros trailers e vídeos prontos antes da tela abrir.
-        if (index == 1) warmClips(4)
+        // Só os dois primeiros: o restante entra pela janela de pré-carga da própria tela,
+        // sem uma rajada de buscas ao trocar de aba.
+        if (index == 1) warmClips(2)
         downloadsOpen = false
         page = null
         pageStack.clear()
@@ -418,12 +421,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val trFailed = mutableStateMapOf<String, Boolean>()
     private val trGate = Semaphore(4)
 
-    // trailers: id do título -> id do clipe principal encontrado ("" quando não existe)
-    private val trailerCache = mutableStateMapOf<String, String>()
+    // trailers: estado por título (id do clipe principal + lista), separado por chave.
+    // Cada título tem o próprio estado Compose: confirmar um trailer em segundo plano
+    // não invalida a página atual dos Clipes nem outras telas abertas.
+    private data class TrailerSlot(
+        val id: String? = null,          // null = ainda não consultado; "" = sem resultado
+        val list: List<TrailerClip>? = null,
+    )
+    private val trailerSlots = ConcurrentHashMap<String, MutableState<TrailerSlot>>()
+    private fun trailerSlot(key: String): TrailerSlot = trailerSlots[key]?.value ?: TrailerSlot()
+    private fun trailerState(key: String): MutableState<TrailerSlot> =
+        trailerSlots.computeIfAbsent(key) { mutableStateOf(TrailerSlot()) }
+    private fun updateTrailerSlot(key: String, transform: (TrailerSlot) -> TrailerSlot) {
+        val state = trailerState(key)
+        val next = transform(state.value)
+        if (next != state.value) state.value = next
+    }
     private val streamInfo = ConcurrentHashMap<String, Repository.StreamsResult>()
-
-    // Lista completa da aba "Trailers e mais" (vários trailers/temporadas).
-    private val trailerLists = mutableStateMapOf<String, List<TrailerClip>>()
     private val trailerListCache = ConcurrentHashMap<String, List<TrailerClip>>()
     /** Quando a busca de trailer terminou sem resultado (sucesso vazio ou falha): permite tentar de novo depois. */
     private val trailerMissAt = ConcurrentHashMap<String, Long>()
@@ -434,9 +448,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val trailerTransientRetryMs = 20 * 1000L
     private fun markTrailerMiss(key: String, retryMs: Long = trailerRetryMs) {
         if (hasActiveTrailerJob(key)) return
-        if (trailerCache[key].isNullOrEmpty() && trailerLists[key].isNullOrEmpty()) {
-            trailerCache[key] = ""
-            trailerLists[key] = emptyList()
+        val cur = trailerSlot(key)
+        if (cur.id.isNullOrEmpty() && cur.list.isNullOrEmpty()) {
+            updateTrailerSlot(key) { it.copy(id = "", list = emptyList()) }
             trailerMissAt[key] = System.currentTimeMillis()
             trailerMissTtl[key] = retryMs
         }
@@ -898,9 +912,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Clipe principal do título (já pronto para o player), ou null se ainda não há trailer. */
     fun trailerClip(m: Meta): TrailerClip? {
-        val key = trailerKey(m)
-        val list = trailerLists[key] ?: return null
-        val id = trailerCache[key]
+        // Lê apenas o estado do próprio título: trailer chegando para outro item do
+        // feed não recompõe a página atual.
+        val slot = trailerState(trailerKey(m)).value
+        val list = slot.list ?: return null
+        val id = slot.id
         return list.firstOrNull { it.id == id } ?: list.firstOrNull()
     }
 
@@ -908,12 +924,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Verdadeiro enquanto a busca do trailer deste título ainda não terminou. */
     fun trailerPending(m: Meta): Boolean {
-        val key = trailerKey(m)
-        return trailerCache[key] == null && trailerLists[key] == null
+        val slot = trailerState(trailerKey(m)).value
+        return slot.id == null && slot.list == null
     }
 
     /** Lista para a aba "Trailers e mais". */
-    fun trailersFor(m: Meta): List<TrailerClip> = trailerLists[trailerKey(m)].orEmpty()
+    fun trailersFor(m: Meta): List<TrailerClip> =
+        trailerState(trailerKey(m)).value.list.orEmpty()
 
     /** Mantém o clipe atual se ele já tem a melhor faixa de idioma; senão sobe para o melhor. */
     private fun bestClipChoice(list: List<TrailerClip>, currentId: String?): TrailerClip? {
@@ -995,17 +1012,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         anyOk = true
                         collected += raw
                     }
-                    val ranked = rankedRelevant(collected, targetNames, year, isSeries, ::ok)
+                    // A pontuação/relevância percorre as listas retornadas: sai da
+                    // thread principal para o swipe continuar fluido durante a busca.
+                    val ranked = withContext(Dispatchers.Default) {
+                        rankedRelevant(collected, targetNames, year, isSeries, ::ok)
+                    }
                     if (ranked.any { isDubbed(it) }) {
-                        early = labelClips(bestLanguageClips(ranked).take(3))
+                        early = withContext(Dispatchers.Default) {
+                            labelClips(bestLanguageClips(ranked).take(3))
+                        }
                         jobs.forEach { it.cancel() }
                     }
                 }
                 early
             }
-        fun fallback(namesUsed: List<String>): List<TrailerClip> {
+        suspend fun fallback(namesUsed: List<String>): List<TrailerClip> = withContext(Dispatchers.Default) {
             val ranked = rankedRelevant(collected, namesUsed, year, isSeries, ::ok)
-            return labelClips(bestLanguageClips(ranked).take(3))
+            labelClips(bestLanguageClips(ranked).take(3))
         }
         val firstKnown = known.take(2).ifEmpty { listOf(m.name) }
         val primary = known.firstOrNull() ?: m.name
@@ -1080,10 +1103,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (cached != null) {
             if (cached.isNotEmpty()) {
                 val ordered = bestLanguageClips(dedupeClips(cached))
-                if (trailerLists[key] !== ordered) trailerLists[key] = ordered
+                val cur = trailerSlot(key)
+                val chosen = bestClipChoice(ordered, cur.id)?.id ?: ""
+                if (cur.list !== ordered || cur.id != chosen) {
+                    updateTrailerSlot(key) { it.copy(id = chosen, list = ordered) }
+                }
                 trailerMissAt.remove(key)
                 trailerMissTtl.remove(key)
-                trailerCache[key] = bestClipChoice(ordered, trailerCache[key])?.id ?: ""
                 return
             }
             // Lista vazia antiga: só reaproveita por um tempo, depois tenta buscar de novo.
@@ -1094,7 +1120,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(safeHandler) {
             try {
                 val out = buildTrailerList(m)
-                val prev = trailerLists[key].orEmpty()
+                val cur = trailerSlot(key)
+                val prev = cur.list.orEmpty()
                 val merged = if (out.isEmpty()) {
                     bestLanguageClips(dedupeClips(prev))
                 } else {
@@ -1102,10 +1129,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (merged.isNotEmpty()) {
                     trailerListCache[key] = merged
-                    trailerLists[key] = merged
+                    val chosen = bestClipChoice(merged, cur.id)?.id ?: ""
+                    updateTrailerSlot(key) { it.copy(id = chosen, list = merged) }
                     trailerMissAt.remove(key)
                     trailerMissTtl.remove(key)
-                    trailerCache[key] = bestClipChoice(merged, trailerCache[key])?.id ?: ""
                     trailerFullAttempted.add(key)
                     TrailerSources.saveList(key, merged)
                     prefetchTrailerStreams(merged)
@@ -1114,7 +1141,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     trailerListCache.remove(key)
                     markTrailerMiss(key)
                 } else if (prev.isNotEmpty()) {
-                    trailerLists[key] = prev
+                    // Mantém a lista anterior sem regravar à toa o estado observado.
+                    if (cur.list != prev) updateTrailerSlot(key) { it.copy(list = prev) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1251,12 +1279,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Publica a melhor lista disponível sem rebaixar um dublado já encontrado para fallback. */
     private fun publishTrailerList(key: String, list: List<TrailerClip>) {
         if (list.isEmpty()) return
-        val existing = trailerLists[key].orEmpty()
+        val cur = trailerSlot(key)
+        val existing = cur.list.orEmpty()
         val ordered = dedupeClips(bestLanguageClips(list + existing))
         val selected = ordered.take(12)
         if (selected.isEmpty()) return
-        trailerLists[key] = selected
-        trailerCache[key] = bestClipChoice(selected, trailerCache[key])?.id ?: ""
+        val chosen = bestClipChoice(selected, cur.id)?.id ?: ""
+        if (cur.id != chosen || cur.list != selected) {
+            updateTrailerSlot(key) { it.copy(id = chosen, list = selected) }
+        }
         trailerMissAt.remove(key)
         trailerMissTtl.remove(key)
         TrailerSources.saveList(key, selected)
@@ -1370,7 +1401,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun loadTrailer(m: Meta, fast: Boolean = false) {
         if (Artwork.isChannel(m) || m.name.isBlank()) return
         val key = trailerKey(m)
-        val cachedId = trailerCache[key]
+        val cachedId = trailerSlot(key).id
         // Já encontrado: não repete a busca. Se for fallback e a tela pediu a busca
         // completa, tenta subir para dublado em segundo plano sem atrasar o play.
         if (!cachedId.isNullOrEmpty()) {
@@ -1381,11 +1412,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // Sentinela de "sem resultado": falha completa respeita o TTL curto;
             // a rodada curta do feed não bloqueia a busca completa dos detalhes.
             if (trailerMissRecent(key)) return
-            trailerCache.remove(key)
-            trailerLists.remove(key)
+            updateTrailerSlot(key) { it.copy(id = null, list = null) }
         }
-        trailerLists[key]?.firstOrNull()?.let { c ->
-            trailerCache[key] = c.id
+        trailerSlot(key).list?.firstOrNull()?.let { c ->
+            updateTrailerSlot(key) { it.copy(id = c.id) }
             trailerMissAt.remove(key)
             trailerMissTtl.remove(key)
             if (!fast) upgradeTrailerIfNeeded(m)
@@ -1395,12 +1425,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // só resolve o endereço do vídeo, sem repetir a busca na internet.
         if (trailerListCache[key] == null) {
             val failedNow = trailerFailedIds[key]
-            val saved = TrailerSources.cachedList(key)
-                ?.filter {
-                    failedNow?.contains(it.id) != true && !isPromoOrAnnouncement(it) &&
-                        !it.spam && !isSpanishClip(it)
-                }
-                ?.let { bestLanguageClips(it) }
+            // A preferência guardada é JSON: ler e filtrar fora da thread principal.
+            val saved = withContext(Dispatchers.IO) {
+                TrailerSources.cachedList(key)
+                    ?.filter {
+                        failedNow?.contains(it.id) != true && !isPromoOrAnnouncement(it) &&
+                            !it.spam && !isSpanishClip(it)
+                    }
+                    ?.let { bestLanguageClips(it) }
+            }
             if (!saved.isNullOrEmpty()) {
                 publishTrailerList(key, saved)
                 if (!fast) upgradeTrailerIfNeeded(m)
@@ -1430,9 +1463,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Uma busca mais nova (retry/detalhes) está em andamento: não grava o
         // sentinela de "sem trailer" por cima do carregamento atual.
         if (hasActiveTrailerJob(key)) return
-        if (trailerCache[key].isNullOrEmpty() && trailerLists[key].isNullOrEmpty()) {
-            trailerCache[key] = ""
-            trailerLists[key] = emptyList()
+        val cur = trailerSlot(key)
+        if (cur.id.isNullOrEmpty() && cur.list.isNullOrEmpty()) {
+            updateTrailerSlot(key) { it.copy(id = "", list = emptyList()) }
         }
     }
 
@@ -1449,7 +1482,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val warmedTrailers = ConcurrentHashMap.newKeySet<String>()
 
     /** Deixa os primeiros clipes prontos (trailer + endereço do vídeo) antes de abrir a aba. */
-    private fun warmClips(limit: Int = 4) {
+    private fun warmClips(limit: Int = 2) {
         val base = clipFeed.ifEmpty { recs }
         val picks = base.filter { it.poster != null || it.background != null }.take(limit)
         picks.forEach { m -> warmTrailer(m) }
@@ -1460,27 +1493,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val picks = homeRows.take(2).flatMap { it.items }
             .filter { !Artwork.isChannel(it) && !ContentFilter.isGame(it.id, it.name) && it.name.isNotBlank() }
             .distinctBy { metaStateKey(it) }
-            .take(6)
+            .take(4)
         picks.forEach { m -> warmTrailer(m) }
     }
 
+    /**
+     * Pré-carrega em segundo plano os clipes que estão chegando na rolagem
+     * (capa atual + os dois seguintes). Usa a rodada curta: a busca completa
+     * continua acontecendo só nos detalhes, sem inundar a rede durante o swipe.
+     */
+    fun preloadClips(items: List<Meta>) {
+        items.forEach { m -> warmTrailer(m, fast = true) }
+    }
+
     /** Aquece um título para o feed de clipes: procura o trailer e já resolve o stream. */
-    private fun warmTrailer(m: Meta) {
+    private fun warmTrailer(m: Meta, fast: Boolean = true) {
         if (Artwork.isChannel(m) || m.name.isBlank()) return
         val key = trailerKey(m)
         if (!warmedTrailers.add(key)) {
             // Já aquecido: garante só o endereço, caso o trailer já tenha chegado.
             trailerClip(m)?.let { c ->
-                viewModelScope.launch(safeHandler) {
-                    awaitPlaybackIdle()
-                    runCatching { TrailerSources.resolve(c) }
+                if (TrailerSources.cached(c.id) == null) {
+                    viewModelScope.launch(safeHandler) {
+                        awaitPlaybackIdle()
+                        runCatching { TrailerSources.resolve(c) }
+                    }
                 }
             }
             return
         }
         viewModelScope.launch(safeHandler) {
             try {
-                loadTrailer(m)
+                loadTrailer(m, fast = fast)
             } catch (e: CancellationException) {
                 warmedTrailers.remove(key)
                 throw e
@@ -1491,7 +1535,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val c = trailerClip(m)
             if (c == null) {
                 warmedTrailers.remove(key)
-            } else {
+            } else if (TrailerSources.cached(c.id) == null) {
                 awaitPlaybackIdle()
                 runCatching { TrailerSources.resolve(c) }
             }
@@ -1504,20 +1548,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val key = trailerKey(m)
         val failed = trailerFailedIds.getOrPut(key) { ConcurrentHashMap.newKeySet<String>() }
         if (failed.size < 10) failed += clip.id
-        val all = trailerLists[key].orEmpty()
+        val all = trailerSlot(key).list.orEmpty()
         val rest = all.filter { it.id != clip.id && it.id !in failed }
         trailerListCache.remove(key)
         if (rest.isNotEmpty()) {
-            trailerLists[key] = rest
-            trailerCache[key] = rest.first().id
+            updateTrailerSlot(key) { it.copy(id = rest.first().id, list = rest) }
             // O clipe com problema sai da vez, mas continua guardado no fim da
             // lista: uma oscilação de rede não apaga um trailer válido para sempre.
             val keep = all.filter { it.id == clip.id || it.id in failed }
             val parked = if (keep.any { it.id == clip.id }) keep else listOf(clip) + keep
             TrailerSources.saveList(key, (rest + parked).distinctBy { it.id })
         } else {
-            trailerLists[key] = emptyList()
-            trailerCache[key] = ""
+            updateTrailerSlot(key) { it.copy(id = "", list = emptyList()) }
             // Também não apaga a lista guardada: na próxima vez o clipe pode voltar.
             if (failed.size < 10) {
                 viewModelScope.launch(safeHandler) { loadTrailer(m) }
@@ -1537,9 +1579,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         synchronized(trailerJobLock) {
             trailerJobs.remove(key)?.job?.cancel()
         }
-        trailerCache.remove(key)
+        updateTrailerSlot(key) { TrailerSlot() }
         trailerListCache.remove(key)
-        trailerLists.remove(key)
         TrailerSources.removeList(key)
         viewModelScope.launch(safeHandler) { loadTrailer(m) }
     }
@@ -2261,38 +2302,64 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     clipFeed = emptyList()
                     return@launch
                 }
+            // Chaves canônicas calculadas uma vez: antes elas eram refeitas a cada
+            // lote publicado, na thread principal.
+            val candidateKeys = withContext(Dispatchers.Default) {
+                candidates.map { metaStateKey(it) }
+            }
             // Já tem trailer guardado no aparelho: confere na hora. Sem cache, testa
             // os candidatos em paralelo (mais bem colocados primeiro), publicando
-            // cada clipe válido (dublado ou fallback não espanhol) assim que confirmado.
-            val fast = candidates.filter {
-                val k = metaStateKey(it)
-                TrailerSources.cachedList(k) != null || trailerCache[k] != null ||
-                    trailerLists[k]?.isNotEmpty() == true
+            // cada clipe válido (dublado ou fallback não espanhol) em lotes, para
+            // o feed crescer sem recompuser a tela a cada confirmação.
+            val memFast = candidates.indices.mapNotNull { i ->
+                val k = candidateKeys[i]
+                val slot = trailerSlot(k)
+                if (slot.id != null || slot.list?.isNotEmpty() == true) k else null
+            }.toSet()
+            // A leitura da preferência guardada é JSON: sai da thread principal.
+            val diskFast = withContext(Dispatchers.IO) {
+                candidates.indices.mapNotNull { i ->
+                    val k = candidateKeys[i]
+                    if (k !in memFast && TrailerSources.cachedList(k) != null) k else null
+                }.toSet()
             }
-            val slow = candidates.filter { m -> fast.none { metaStateKey(it) == metaStateKey(m) } }
-            val toProbe = (fast + slow).distinctBy { metaStateKey(it) }
+            val fastKeys = memFast + diskFast
+            val ordered = candidates.indices.filter { candidateKeys[it] in fastKeys } +
+                candidates.indices.filter { candidateKeys[it] !in fastKeys }
+            val toProbe = ordered.distinctBy { candidateKeys[it] }
             val confirmed = ConcurrentHashMap<String, Boolean>()
-            fun publish() {
-                val out = clipFeed.toMutableList()
-                val known = HashSet<String>()
-                val usedNames = HashSet<String>()
-                val usedIds = HashSet<String>()
-                val usedSigs = HashSet<String>()
-                val usedTitleKeys = HashSet<String>()
-                for (m in out) {
-                    known += metaStateKey(m)
-                    usedNames += SearchRank.norm(m.name)
-                    Titles.titleSearchNames(m.name).forEach { usedNames += SearchRank.norm(it) }
-                    trailerClip(m)?.let { c ->
-                        usedIds += c.id
-                        usedSigs += clipSignature(c)
-                        usedTitleKeys += clipTitleKey(c)
-                    }
+
+            val known = HashSet<String>()
+            val usedNames = HashSet<String>()
+            val usedIds = HashSet<String>()
+            val usedSigs = HashSet<String>()
+            val usedTitleKeys = HashSet<String>()
+            fun rememberMeta(m: Meta) {
+                known += metaStateKey(m)
+                usedNames += SearchRank.norm(m.name)
+                Titles.titleSearchNames(m.name).forEach { usedNames += SearchRank.norm(it) }
+                trailerClip(m)?.let { c ->
+                    usedIds += c.id
+                    usedSigs += clipSignature(c)
+                    usedTitleKeys += clipTitleKey(c)
                 }
+            }
+            clipFeed.forEach { rememberMeta(it) }
+
+            var lastPublishAt = 0L
+            fun publish(force: Boolean = false) {
+                if (seq != clipSeq) return
+                val now = System.currentTimeMillis()
+                // Primeiros itens entram rápido; depois agrupa para não engasgar a rolagem.
+                val interval = if (clipFeed.size < 8) 150L else 400L
+                if (!force && clipFeed.isNotEmpty() && now - lastPublishAt < interval) return
+                lastPublishAt = now
+                val out = clipFeed.toMutableList()
                 var added = false
-                for (m in candidates) {
-                    val mKey = metaStateKey(m)
+                for (i in candidates.indices) {
+                    val mKey = candidateKeys[i]
                     if (confirmed[mKey] != true || mKey in known) continue
+                    val m = candidates[i]
                     val nameKey = SearchRank.norm(m.name)
                     if (nameKey in usedNames) continue
                     val clip = trailerClip(m) ?: continue
@@ -2312,33 +2379,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (added) {
                     // Só acrescenta ao fim: a página que a pessoa já está vendo nunca muda de lugar.
                     clipFeed = out
-                    // Já deixa o endereço dos primeiros clipes pronto para tocar na hora.
-                    out.take(4).forEach { m ->
-                        trailerClip(m)?.let { c ->
-                            if (TrailerSources.cached(c.id) == null) {
-                                viewModelScope.launch(safeHandler) {
-                                    awaitPlaybackIdle()
-                                    runCatching { TrailerSources.resolve(c) }
-                                }
-                            }
-                        }
-                    }
                 }
             }
             coroutineScope {
                 val sem = Semaphore(6)
-                toProbe.map { m ->
+                toProbe.map { idx ->
+                    val m = candidates[idx]
+                    val mKey = candidateKeys[idx]
                     async {
                         sem.withPermit {
                             val cls = probeClip(m)
                             if (cls > 0) {
-                                confirmed[metaStateKey(m)] = true
+                                confirmed[mKey] = true
                                 publish()
                             }
                         }
                     }
                 }.awaitAll()
             }
+            publish(force = true)
             if (clipFeed.isNotEmpty()) warmCatalogTranslations(clipFeed)
             } finally {
                 if (seq == clipSeq) clipsLoading = false

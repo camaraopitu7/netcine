@@ -46,6 +46,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,7 +88,6 @@ import com.lumen.app.genrePt
 import com.lumen.app.typeLabelSingular
 import java.util.Locale
 import kotlin.math.abs
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -161,19 +161,15 @@ fun ClipsScreen(vm: AppViewModel) {
         }
     }
 
-    // Busca os trailers do título atual e dos próximos em paralelo e já resolve o
-    // endereço do vídeo, para o próximo clipe começar sem espera.
-    // A lista só cresce no fim, então o efeito não reinicia a cada clipe novo.
-    LaunchedEffect(state.currentPage, picks.size) {
-        coroutineScope {
-            for (i in state.currentPage..state.currentPage + 5) {
-                val m = picks.getOrNull(i) ?: continue
-                launch {
-                    runCatching { vm.loadTrailer(m) }
-                    vm.trailerClip(m)?.let { clip -> runCatching { TrailerSources.resolve(clip) } }
-                }
-            }
-        }
+    // Pré-carrega só a página atual e as duas seguintes (rodada curta, em segundo
+    // plano). A chave usa os ids dessa janela: quando o feed cresce no fim, o
+    // efeito não reinicia nem cancela o trabalho que já está em andamento.
+    val preloadItems = remember(picks, state.currentPage) {
+        (state.currentPage..state.currentPage + 2).mapNotNull { picks.getOrNull(it) }
+    }
+    val preloadKey = preloadItems.joinToString("|") { it.id }
+    LaunchedEffect(preloadKey) {
+        vm.preloadClips(preloadItems)
     }
 
     Box(
@@ -220,7 +216,9 @@ fun ClipsScreen(vm: AppViewModel) {
         VerticalPager(
             state = state,
             modifier = Modifier.fillMaxSize(),
-            beyondViewportPageCount = 1,
+            // Só a página visível (e a que está entrando no gesto) fica montada:
+            // nada de vários ExoPlayers/TextureViews decodificando ao mesmo tempo.
+            beyondViewportPageCount = 0,
             key = { picks.getOrNull(it)?.id ?: it },
         ) { page ->
             val m = picks.getOrNull(page) ?: return@VerticalPager
@@ -242,7 +240,10 @@ fun ClipsScreen(vm: AppViewModel) {
                 ) {
                     if (clip == null || cover > 0.01f) {
                         Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (clip == null) 1f else cover }) {
-                            MovingCover(m.poster ?: m.background, vm.title(m), m.id, Modifier.fillMaxSize())
+                            MovingCover(
+                                m.poster ?: m.background, vm.title(m), m.id, Modifier.fillMaxSize(),
+                                animate = current && !covered,
+                            )
                         }
                     }
                     if (clip != null && near) {
@@ -294,11 +295,14 @@ fun ClipsScreen(vm: AppViewModel) {
                 )
                 // Sem trailer para este título: passa sozinho para o próximo, sem parar a pessoa numa tela vazia.
                 if (current && clip == null && !vm.trailerPending(m)) {
-                    // Também reage quando o feed cresce: um título sem trailer não
-                    // pode prender a tela quando os próximos clipes acabam de chegar.
-                    LaunchedEffect(m.id, picks.size) {
+                    // Reage só quando passa a existir um próximo clipe (não a cada
+                    // item novo publicado no fim do feed).
+                    val hasNext = page + 1 < picks.size
+                    LaunchedEffect(m.id, hasNext) {
                         delay(1_500)
-                        if (state.currentPage == page && page + 1 < picks.size) state.animateScrollToPage(page + 1)
+                        if (state.currentPage == page && page + 1 < state.pageCount) {
+                            state.animateScrollToPage(page + 1)
+                        }
                     }
                 }
                 // Bloco de informações no canto inferior esquerdo: título, gêneros,
@@ -484,21 +488,32 @@ private fun GlassCircleButton(
 private fun ClipsProgressRow(ctl: TrailerController, resetKey: Any?, clip: TrailerClip?) {
     var scrub by remember(resetKey) { mutableStateOf<Float?>(null) }
     val duration = ctl.durationMs
-    val position = ctl.positionMs
     val preview = if (clip != null) TrailerSources.cached(clip.id)?.preview else null
     var sheet by remember(preview?.url) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(preview?.url) {
-        if (preview != null) sheet = TrailerSources.loadFilmstrip(preview)
+    val scrubFrac = scrub
+    val showPreview = scrubFrac != null
+    // A folha de miniaturas só é baixada quando a barra é realmente arrastada:
+    // páginas que talvez nem sejam tocadas não gastam rede/decodificação à toa.
+    LaunchedEffect(preview?.url, showPreview) {
+        if (showPreview && preview != null && sheet == null) {
+            sheet = TrailerSources.loadFilmstrip(preview)
+        }
     }
     val totalDur = if (duration > 0L) duration else preview?.durationMs ?: 0L
-    val frac = scrub ?: if (totalDur > 0L) (position.toFloat() / totalDur.toFloat()).coerceIn(0f, 1f) else 0f
-    val shownMs = if (scrub != null && totalDur > 0L) (scrub!! * totalDur).toLong() else position
-    val totalSec = (shownMs / 1000L).coerceAtLeast(0L)
-    val time = "%d:%02d".format(totalSec / 60L, totalSec % 60L)
+    // Só o segundo exibido recompõe o texto; a barra acompanha a posição na
+    // fase de desenho (sem recompor a linha a cada atualização de 100 ms).
+    val positionSec by remember(ctl) { derivedStateOf { (ctl.positionMs / 1000L).coerceAtLeast(0L) } }
+    val shownSec = if (scrubFrac != null && totalDur > 0L) {
+        (scrubFrac * totalDur).toLong() / 1000L
+    } else {
+        positionSec
+    }
+    val time = "%d:%02d".format(shownSec / 60L, shownSec % 60L)
     val track = Color(0xFF4D4D4D)
-    val showPreview = scrub != null
     val previewDur = if (totalDur > 0L) totalDur else (preview?.durationMs ?: 1L)
-    val frameIdx = ((shownMs.toFloat() / previewDur.toFloat().coerceAtLeast(1f)) * 100f).toInt().coerceIn(0, 99)
+    val previewMs = if (scrubFrac != null && totalDur > 0L) (scrubFrac * totalDur).toLong() else 0L
+    val frameIdx = ((previewMs.toFloat() / previewDur.toFloat().coerceAtLeast(1f)) * 100f)
+        .toInt().coerceIn(0, 99)
     val frame = remember(sheet, frameIdx, showPreview) {
         if (showPreview && sheet != null) TrailerSources.frameOf(sheet, frameIdx) else null
     }
@@ -507,7 +522,7 @@ private fun ClipsProgressRow(ctl: TrailerController, resetKey: Any?, clip: Trail
         val canvasW = (maxWidth - timeW).coerceAtLeast(1.dp)
         val thumbPad = 4.dp
         val trackW = (canvasW - thumbPad * 2).coerceAtLeast(1.dp)
-        val thumbX = thumbPad + trackW * frac
+        val thumbX = scrubFrac?.let { thumbPad + trackW * it }
         Row(
             Modifier.fillMaxSize(),
             verticalAlignment = Alignment.CenterVertically,
@@ -533,6 +548,9 @@ private fun ClipsProgressRow(ctl: TrailerController, resetKey: Any?, clip: Trail
                         }
                     },
             ) {
+                val frac = scrubFrac ?: if (totalDur > 0L) {
+                    (ctl.positionMs.toFloat() / totalDur.toFloat()).coerceIn(0f, 1f)
+                } else 0f
                 val cy = size.height / 2f
                 val lineW = 3.dp.toPx()
                 val pad = 4.dp.toPx()
@@ -555,7 +573,7 @@ private fun ClipsProgressRow(ctl: TrailerController, resetKey: Any?, clip: Trail
                 modifier = Modifier.width(timeW).padding(start = 8.dp),
             )
         }
-        if (showPreview && scrub != null) {
+        if (scrubFrac != null && thumbX != null) {
             val popupW = 132.dp
             val left = (thumbX - popupW / 2).coerceIn(0.dp, (maxWidth - popupW).coerceAtLeast(0.dp))
             Column(
@@ -665,18 +683,28 @@ private fun ClipsSynopsis(
 
 /** Capa com um zoom lento e contínuo, para a tela nunca ficar parada enquanto o trailer carrega. */
 @Composable
-private fun MovingCover(url: String?, name: String, id: String, modifier: Modifier) {
-    val t = rememberInfiniteTransition(label = "kenburns")
-    val scale by t.animateFloat(
-        initialValue = 1f, targetValue = 1.1f,
-        animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "scale",
-    )
-    Box(modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
-        Cover(
-            url, name, Modifier.fillMaxSize(),
-            id = id, kind = "background", fit = com.lumen.app.Artwork.isLive(id),
-            plainDark = com.lumen.app.Artwork.isLive(id),
+private fun MovingCover(url: String?, name: String, id: String, modifier: Modifier, animate: Boolean) {
+    if (animate) {
+        val t = rememberInfiniteTransition(label = "kenburns")
+        val scale by t.animateFloat(
+            initialValue = 1f, targetValue = 1.1f,
+            animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Reverse),
+            label = "scale",
         )
+        Box(modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+            Cover(
+                url, name, Modifier.fillMaxSize(),
+                id = id, kind = "background", fit = com.lumen.app.Artwork.isLive(id),
+                plainDark = com.lumen.app.Artwork.isLive(id),
+            )
+        }
+    } else {
+        Box(modifier) {
+            Cover(
+                url, name, Modifier.fillMaxSize(),
+                id = id, kind = "background", fit = com.lumen.app.Artwork.isLive(id),
+                plainDark = com.lumen.app.Artwork.isLive(id),
+            )
+        }
     }
 }

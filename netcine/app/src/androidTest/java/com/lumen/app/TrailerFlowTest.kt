@@ -213,6 +213,35 @@ class TrailerFlowTest {
     }
 
     @Test
+    fun clipsPreloadUsesOnlyFastRoundWithoutFullUpgrade() {
+        val name = "Preload Clipe Teste"
+        val namedSearches = AtomicInteger(0)
+        fake.onSearch = { q ->
+            if (!q.contains(name, ignoreCase = true)) emptyList() else {
+                namedSearches.incrementAndGet()
+                listOf(
+                    FakeVideo(
+                        id = "preload1",
+                        title = "$name Trailer Oficial",
+                        language = "en",
+                        owner = "Canal Comum",
+                        views = 9L,
+                    ),
+                )
+            }
+        }
+        val m = metaFor(name, 12)
+        onMain { vm.preloadClips(listOf(m)) }
+        assertTrue(awaitUntil(8_000L) { clipOf(m) != null })
+        // Deixa passar qualquer busca extra que uma rodada completa dispararia.
+        SystemClock.sleep(500)
+        // Só a rodada curta (4 consultas); a busca completa faria novas rodadas
+        // com "trailer oficial dublado", teaser etc. no mesmo título.
+        assertEquals(4, namedSearches.get())
+        assertEquals("dm:preload1", clipOf(m)?.id)
+    }
+
+    @Test
     fun clipsFeedPublishesFallbackAndGrowsBeyondThirty() {
         val count = 34
         val names = (1..count).map { "Feed Teste %02d".format(it) }

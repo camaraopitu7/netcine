@@ -151,6 +151,31 @@ fun TrailerPlayer(
         retryNonce++
     }
 
+    // Fora do aplicativo (tela bloqueada, outra aba do aparelho, app em segundo
+    // plano) o trailer precisa parar o som; ao voltar, retoma se ainda estiver em foco.
+    val owner = LocalLifecycleOwner.current
+    var lifeOn by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
+    DisposableEffect(owner) {
+        val obs = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> lifeOn = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> lifeOn = false
+                else -> {}
+            }
+        }
+        owner.lifecycle.addObserver(obs)
+        lifeOn = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+
+    val active = playing && lifeOn
+    // Página vizinha ou tela coberta: não resolve endereço nem cria ExoPlayer.
+    // Só prepara de fato quando o clipe vira o atual (ou o play é apertado nos
+    // detalhes). Depois de montado, pausar mantém o player para retomar na hora.
+    var engaged by remember(clip.id) { mutableStateOf(active) }
+    LaunchedEffect(active) { if (active) engaged = true }
+    if (!engaged) return
+
     LaunchedEffect(clip.id, retryNonce) {
         if (failed) return@LaunchedEffect
         if (stream == null) {
@@ -170,23 +195,6 @@ fun TrailerPlayer(
                 failClip()
             }
         }
-    }
-
-    // Fora do aplicativo (tela bloqueada, outra aba do aparelho, app em segundo
-    // plano) o trailer precisa parar o som; ao voltar, retoma se ainda estiver em foco.
-    val owner = LocalLifecycleOwner.current
-    var lifeOn by remember { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
-    DisposableEffect(owner) {
-        val obs = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> lifeOn = true
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> lifeOn = false
-                else -> {}
-            }
-        }
-        owner.lifecycle.addObserver(obs)
-        lifeOn = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-        onDispose { owner.lifecycle.removeObserver(obs) }
     }
 
     val s = stream
@@ -210,13 +218,12 @@ fun TrailerPlayer(
     // contador, então sair de um para o outro não solta a tela no meio.
     val activity = remember(context) { context.findActivity() }
     val screenToken = remember { Any() }
-    val screenActive = playing && lifeOn
+    val screenActive = active
     DisposableEffect(activity, screenToken, screenActive) {
         if (screenActive) ScreenOn.hold(activity, screenToken)
         onDispose { if (screenActive) ScreenOn.release(screenToken) }
     }
 
-    val active = playing && lifeOn
     val exo = remember(s, clip.id) {
         val headers = HashMap(s.headers)
         if (headers.keys.none { it.equals("User-Agent", true) }) headers["User-Agent"] = Http.PLAYER_UA
@@ -279,13 +286,14 @@ fun TrailerPlayer(
     }
     // Se o clipe travar no buffer ou ficar parado no mesmo quadro (rede instável
     // ou decoder preso), avisa para pular ao próximo em vez de deixar a tela
-    // congelada na mesma cena. Sem reiniciar o mesmo clipe para não dobrar a espera.
+    // congelada na mesma cena. Só vigia enquanto o player está ativo.
     LaunchedEffect(exo, active, clip.id) {
+        if (!active) return@LaunchedEffect
         var stalled = 0L
         var lastPos = exo.currentPosition
         while (true) {
             delay(1_000)
-            if (active && exo.playWhenReady) {
+            if (exo.playWhenReady) {
                 val pos = exo.currentPosition
                 val buffering = exo.playbackState == Player.STATE_BUFFERING
                 val frozen = exo.playbackState == Player.STATE_READY && exo.isPlaying && pos == lastPos
@@ -310,11 +318,15 @@ fun TrailerPlayer(
         exo.volume = if (sound) 1f else 0f
     }
     // Alimenta a barra de progresso e o relógio do trailer. O clipe sempre começa
-    // do zero; não há posição guardada entre uma abertura e outra.
-    LaunchedEffect(exo, clip.id, controller) {
+    // do zero; não há posição guardada entre uma abertura e outra. Pausado, faz
+    // só uma sincronização e para de acordar a thread principal a cada 100 ms.
+    LaunchedEffect(exo, clip.id, controller, active) {
+        if (controller == null) return@LaunchedEffect
+        controller.sync(exo.currentPosition, exo.duration)
+        if (!active) return@LaunchedEffect
         while (true) {
-            controller?.sync(exo.currentPosition, exo.duration)
             delay(100)
+            controller.sync(exo.currentPosition, exo.duration)
         }
     }
 
