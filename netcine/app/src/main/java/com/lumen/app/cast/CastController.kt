@@ -202,7 +202,9 @@ object Cast {
         }
         val info = MediaInfo.Builder(target)
             .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
-            .setContentType(contentType(target))
+            // A URL da ponte (/s?u=...) não tem a extensão original: o tipo vem
+            // sempre do endereço real para o receptor reconhecer HLS/DASH.
+            .setContentType(contentType(req.url))
             .setMetadata(metadata)
             .build()
         val data = MediaLoadRequestData.Builder()

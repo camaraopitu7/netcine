@@ -34,6 +34,7 @@ import okhttp3.Request
 import org.json.JSONArray
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class AppUpdate(
@@ -257,7 +258,51 @@ object AppUpdateChecker {
         val f = apkFile(ctx, update.version)
         if (!f.exists() || f.length() <= 0L) return null
         if (update.size > 0 && f.length() != update.size) return null
+        if (!isTrustedApk(ctx, f, update.version)) {
+            // Arquivo corrompido ou trocado: apaga e baixa de novo.
+            deleteFile(f)
+            return null
+        }
         return f
+    }
+
+    @Suppress("DEPRECATION")
+    private fun signingFlags(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES
+        else PackageManager.GET_SIGNATURES
+
+    @Suppress("DEPRECATION")
+    private fun signersOf(info: android.content.pm.PackageInfo): List<ByteArray> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val si = info.signingInfo ?: return emptyList()
+            return si.apkContentsSigners?.map { it.toByteArray() }.orEmpty()
+        }
+        return info.signatures?.map { it.toByteArray() }.orEmpty()
+    }
+
+    /**
+     * Confere se o APK é mesmo uma atualização deste aplicativo (mesmo pacote,
+     * versão pedida e assinado pelas mesmas chaves da versão instalada). O
+     * Android também recusa assinatura diferente na instalação, mas verificar
+     * antes evita guardar/executar um arquivo adulterado e cobre o instalador
+     * silencioso com root.
+     */
+    fun isTrustedApk(ctx: Context, file: File, version: String? = null): Boolean {
+        if (!file.exists() || file.length() <= 0L) return false
+        return try {
+            val pm = ctx.packageManager
+            val archive = pm.getPackageArchiveInfo(file.absolutePath, signingFlags()) ?: return false
+            if (archive.packageName != ctx.packageName) return false
+            if (version != null && archive.versionName != version) return false
+            val own = pm.getPackageInfo(ctx.packageName, signingFlags())
+            val ownSigners = signersOf(own)
+            val apkSigners = signersOf(archive)
+            if (ownSigners.isEmpty() || apkSigners.isEmpty()) return false
+            ownSigners.all { o -> apkSigners.any { a -> MessageDigest.isEqual(o, a) } } &&
+                apkSigners.all { a -> ownSigners.any { o -> MessageDigest.isEqual(o, a) } }
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun deleteFile(file: File?) {
@@ -297,6 +342,7 @@ object AppUpdateChecker {
     /** Abre a tela do instalador do Android. Devolve false (e manda para as permissões) se faltar permissão. */
     fun install(ctx: Context, file: File): Boolean {
         if (!file.exists()) return false
+        if (!isTrustedApk(ctx, file)) return false
         if (!hasInstallPermission(ctx)) {
             runCatching { ctx.startActivity(unknownSourcesIntent(ctx)) }
             return false
@@ -384,6 +430,7 @@ class ApkDownloader(private val ctx: Context) {
             call = c
             c.execute().use { resp ->
                 if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+                if (!resp.request.url.isHttps) throw IOException("Conexão insegura")
                 val body = resp.body ?: throw IOException("Sem resposta")
                 val headerTotal = body.contentLength().takeIf { it > 0L } ?: 0L
                 val total = if (headerTotal > 0L) headerTotal else update.size
@@ -421,6 +468,11 @@ class ApkDownloader(private val ctx: Context) {
                 if (!tmp.renameTo(out)) {
                     tmp.copyTo(out, overwrite = true)
                     runCatching { tmp.delete() }
+                }
+                // Confere pacote, versão e assinatura antes de dar o download por pronto.
+                if (!AppUpdateChecker.isTrustedApk(ctx, out, update.version)) {
+                    runCatching { out.delete() }
+                    throw IOException("O APK baixado não é uma atualização assinada do Netcine")
                 }
                 withContext(Dispatchers.Main.immediate) { onProgress(done, if (total > 0L) total else done) }
                 out

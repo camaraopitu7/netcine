@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,6 +91,12 @@ class TrailerController {
     }
 }
 
+/** Controle da única nova tentativa do player em primeiro plano (por clipe). */
+private class TrailerRetryState {
+    var used = false
+    var refreshing = false
+}
+
 /**
  * Toca um clipe/trailer de fonte de terceiros no player nativo (ExoPlayer).
  *
@@ -115,22 +122,51 @@ fun TrailerPlayer(
     val failedCb by rememberUpdatedState(onFailed)
     var stream by remember(clip.id) { mutableStateOf(TrailerSources.cached(clip.id)) }
     var failed by remember(clip.id) { mutableStateOf(false) }
+    var retryNonce by remember(clip.id) { mutableIntStateOf(0) }
+    val retry = remember(clip.id) { TrailerRetryState() }
 
     // Falha de rede/link: passa para o próximo clipe na hora (o seguinte já está
     // pré-resolvido), sem reiniciar o mesmo clipe e dobrar a espera.
     fun failClip() {
         if (failed) return
         failed = true
+        retry.refreshing = false
         TrailerSources.forget(clip.id)
         failedCb?.invoke()
     }
 
-    LaunchedEffect(clip.id) {
-        if (stream == null && !failed) {
-            val r = TrailerSources.resolve(clip)
+    // Erro de reprodução/engasgo: antes de pular o clipe, esquece o endereço
+    // (cookie/redirect velho) e resolve de novo uma única vez. Se falhar de novo,
+    // aí sim passa para o próximo. A trava evita duas tentativas simultâneas.
+    fun retryOrFail() {
+        if (failed || retry.refreshing) return
+        if (retry.used) {
+            failClip()
+            return
+        }
+        retry.used = true
+        retry.refreshing = true
+        TrailerSources.forget(clip.id)
+        stream = null
+        retryNonce++
+    }
+
+    LaunchedEffect(clip.id, retryNonce) {
+        if (failed) return@LaunchedEffect
+        if (stream == null) {
+            // force = true: um timeout curto de aquecimento em segundo plano não
+            // pode esconder do player em primeiro plano um trailer que funciona.
+            val r = try {
+                TrailerSources.resolve(clip, force = true)
+            } finally {
+                retry.refreshing = false
+            }
+            if (failed) return@LaunchedEffect
             if (r != null) {
                 stream = r
             } else {
+                // A resolução já tentou de novo sozinha (metadata + master): não
+                // repete de novo aqui, só avança para o próximo clipe.
                 failClip()
             }
         }
@@ -225,7 +261,7 @@ fun TrailerPlayer(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                failClip()
+                retryOrFail()
             }
         }
         exo.addListener(l)
@@ -257,7 +293,7 @@ fun TrailerPlayer(
                     stalled += 1_000L
                     val limit = if (frozen) 5_000L else 7_000L
                     if (stalled >= limit) {
-                        failClip()
+                        retryOrFail()
                         break
                     }
                 } else {

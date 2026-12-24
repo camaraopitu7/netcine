@@ -18,6 +18,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.CookieJar
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -56,12 +57,19 @@ class TrailerStream(
  * para trailers clássicos e de domínio público servidos em MP4 direto.
  */
 object TrailerSources {
-    private class Reply(val body: String, val setCookies: List<String>)
+    private class Reply(val body: String, val setCookies: List<String>, val code: Int = 200)
 
     // Cliente curto para busca e metadados. Os cookies são tratados na mão (viram
     // cabeçalho "Cookie" no player), porque o CDN do Dailymotion exige o cookie
     // emitido pelo próprio metadata junto com Referer e Origin.
+    // O Dispatcher próprio acompanha o searchGate (6 buscas ao mesmo tempo): o
+    // limite padrão de 5 por host fazia uma sexta busca esperar na fila do OkHttp,
+    // consumindo o tempo limite antes mesmo de a requisição sair.
     private val http: OkHttpClient = Http.client.newBuilder()
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 8
+        })
         .cookieJar(CookieJar.NO_COOKIES)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
@@ -70,6 +78,10 @@ object TrailerSources {
 
     /** Cliente do player para os streams de trailer (sem callTimeout, cookie manual). */
     val mediaClient: OkHttpClient = Http.mediaClient.newBuilder()
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 8
+        })
         .cookieJar(CookieJar.NO_COOKIES)
         .build()
 
@@ -78,8 +90,9 @@ object TrailerSources {
     private val inflight = ConcurrentHashMap<String, CompletableDeferred<TrailerStream?>>()
     // Falha recente evita repetir à toa em segundo plano, mas dura pouco: um
     // timeout de rede não pode condenar um trailer válido por vários minutos.
-    private const val FAILED_TTL_MS = 60_000L
-    private const val RESOLVE_TIMEOUT_MS = 6_000L
+    // O player em primeiro plano ignora esse bloqueio (force = true).
+    private const val FAILED_TTL_MS = 20_000L
+    private const val RESOLVE_TIMEOUT_MS = 9_000L
     private val filmstripCache = LruCache<String, Bitmap>(6)
     private val filmstripFailed = ConcurrentHashMap<String, Long>()
 
@@ -102,7 +115,7 @@ object TrailerSources {
     }
 
     private val queryCache = ConcurrentHashMap<String, CachedQuery>()
-    private val searchGate = Semaphore(6)
+    private val searchGate = Semaphore(8)
     private val archiveGate = Semaphore(2)
     private val titleGate = Semaphore(3)
     private val jwGate = Semaphore(2)
@@ -467,8 +480,17 @@ object TrailerSources {
         failedAt.remove(id)
     }
 
-    private suspend fun get(req: Request): Reply? = suspendCancellableCoroutine { cont ->
-        val call = http.newCall(req)
+    /** GET de JSON/texto: só considera resposta 2xx (erro HTTP vira null). */
+    private suspend fun get(req: Request): Reply? =
+        fetchReply(http, req)?.takeIf { it.code in 200..299 }
+
+    /**
+     * GET cancelável em qualquer cliente (o timeout da coroutine cancela a chamada de verdade).
+     * Devolve também respostas de erro, com código e corpo, para quem precisa distinguir
+     * "recusado" (403/404) de "sem rede/timeout" (null).
+     */
+    private suspend fun fetchReply(client: OkHttpClient, req: Request): Reply? = suspendCancellableCoroutine { cont ->
+        val call = client.newCall(req)
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -478,13 +500,13 @@ object TrailerSources {
             override fun onResponse(call: Call, response: Response) {
                 response.use { r ->
                     val body = try {
-                        if (r.isSuccessful) r.body?.string().orEmpty() else null
+                        r.body?.string().orEmpty()
                     } catch (_: Throwable) {
                         null
                     }
                     if (cont.isActive) {
                         if (body == null) cont.resume(null)
-                        else cont.resume(Reply(body, r.headers("Set-Cookie")))
+                        else cont.resume(Reply(body, r.headers("Set-Cookie"), r.code))
                     }
                 }
             }
@@ -517,7 +539,11 @@ object TrailerSources {
      * original em [TrailerClip.title]/[TrailerClip.sourceTitle]; o ViewModel
      * aplica os rótulos ("Trailer oficial", "Temporada 2"...).
      */
-    suspend fun searchDailymotion(query: String, limit: Int = 8): List<TrailerClip>? {
+    suspend fun searchDailymotion(
+        query: String,
+        limit: Int = 8,
+        timeoutMs: Long = 4_000L,
+    ): List<TrailerClip>? {
         val count = limit.coerceIn(1, 20)
         val key = query.trim().lowercase() + "|" + count
         val now = System.currentTimeMillis()
@@ -527,54 +553,15 @@ object TrailerSources {
         }
         // Falha de rede/timeout devolve null (não é cacheada como busca vazia):
         // antes uma oscilação virava "sem trailer" por minutos.
+        // O tempo limite começa só depois de obter a vaga no searchGate: esperar na
+        // fila não pode virar timeout de rede e condenar um título válido.
         val out: List<TrailerClip> = searchGate.withPermit {
-            withContext(Dispatchers.IO) {
-                val url = "https://api.dailymotion.com/videos?search=${Uri.encode(query)}" +
-                    "&fields=id,title,description,duration,thumbnail_720_url,language,owner.screenname,owner.verified,views_total&limit=$count&sort=relevance"
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", Http.PLAYER_UA)
-                    .header("Accept", "application/json")
-                    .build()
-                val reply = get(req) ?: return@withContext null
-                val arr = runCatching { JSONObject(reply.body).optJSONArray("list") }.getOrNull()
-                    ?: return@withContext null
-                val list = ArrayList<TrailerClip>(arr.length())
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val vid = jstr(o, "id") ?: continue
-                    val title = jstr(o, "title") ?: continue
-                    val duration = if (o.isNull("duration")) 0 else o.optInt("duration", 0)
-                    val poster = jstr(o, "thumbnail_720_url")
-                    val lang = jstr(o, "language")
-                    val owner = jstr(o, "owner.screenname")
-                    val verified = o.optBoolean("owner.verified", false)
-                    val views = o.optLong("views_total", 0L)
-                    val descRaw = jstr(o, "description")
-                    val desc = SearchRank.norm(descRaw.orEmpty())
-                    val creator = !verified && listOf(
-                        "youtube", "youtu be", "se inscreva", "inscreva se", "sininho",
-                        "curta e compartilhe", "like e compartilhe", "no canal", "do canal",
-                        "nosso canal", "meu canal",
-                    ).any { desc.contains(it) }
-                    list += TrailerClip(
-                        id = "dm:$vid",
-                        title = title,
-                        sourceTitle = title,
-                        description = descRaw,
-                        duration = fmtDuration(duration),
-                        durationSeconds = duration,
-                        poster = poster,
-                        source = "Dailymotion",
-                        language = lang,
-                        owner = owner,
-                        verified = verified,
-                        views = views,
-                        spam = creator,
-                    )
-                }
-                list
+            val fetched = if (timeoutMs > 0L) {
+                withTimeoutOrNull(timeoutMs) { fetchDailymotion(query, count) }
+            } else {
+                fetchDailymotion(query, count)
             }
+            fetched ?: return@withPermit null
         } ?: return null
         queryCache[key] = CachedQuery(System.currentTimeMillis(), out)
         if (queryCache.size > 400) {
@@ -585,6 +572,55 @@ object TrailerSources {
         }
         return out
     }
+
+    private suspend fun fetchDailymotion(query: String, count: Int): List<TrailerClip>? =
+        withContext(Dispatchers.IO) {
+            val url = "https://api.dailymotion.com/videos?search=${Uri.encode(query)}" +
+                "&fields=id,title,description,duration,thumbnail_720_url,language,owner.screenname,owner.verified,views_total&limit=$count&sort=relevance"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", Http.PLAYER_UA)
+                .header("Accept", "application/json")
+                .build()
+            val reply = get(req) ?: return@withContext null
+            val arr = runCatching { JSONObject(reply.body).optJSONArray("list") }.getOrNull()
+                ?: return@withContext null
+            val list = ArrayList<TrailerClip>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val vid = jstr(o, "id") ?: continue
+                val title = jstr(o, "title") ?: continue
+                val duration = if (o.isNull("duration")) 0 else o.optInt("duration", 0)
+                val poster = jstr(o, "thumbnail_720_url")
+                val lang = jstr(o, "language")
+                val owner = jstr(o, "owner.screenname")
+                val verified = o.optBoolean("owner.verified", false)
+                val views = o.optLong("views_total", 0L)
+                val descRaw = jstr(o, "description")
+                val desc = SearchRank.norm(descRaw.orEmpty())
+                val creator = !verified && listOf(
+                    "youtube", "youtu be", "se inscreva", "inscreva se", "sininho",
+                    "curta e compartilhe", "like e compartilhe", "no canal", "do canal",
+                    "nosso canal", "meu canal",
+                ).any { desc.contains(it) }
+                list += TrailerClip(
+                    id = "dm:$vid",
+                    title = title,
+                    sourceTitle = title,
+                    description = descRaw,
+                    duration = fmtDuration(duration),
+                    durationSeconds = duration,
+                    poster = poster,
+                    source = "Dailymotion",
+                    language = lang,
+                    owner = owner,
+                    verified = verified,
+                    views = views,
+                    spam = creator,
+                )
+            }
+            list
+        }
 
     /**
      * Busca trailers no Internet Archive e resolve um arquivo MP4 tocável direto.
@@ -668,12 +704,17 @@ object TrailerSources {
         )
     }
 
-    /** Resolve o endereço tocável de um clipe (HLS do Dailymotion ou MP4 do Archive). */
-    suspend fun resolve(clip: TrailerClip): TrailerStream? {
+    /**
+     * Resolve o endereço tocável de um clipe (HLS do Dailymotion ou MP4 do Archive).
+     * [force] é usado pelo player em primeiro plano para ignorar uma falha curta
+     * deixada por um aquecimento em segundo plano.
+     */
+    suspend fun resolve(clip: TrailerClip, force: Boolean = false): TrailerStream? {
+        var canRetry = force
         while (true) {
             cached(clip.id)?.let { return it }
             val bad = failedAt[clip.id]
-            if (bad != null && System.currentTimeMillis() - bad < FAILED_TTL_MS) return null
+            if (!canRetry && bad != null && System.currentTimeMillis() - bad < FAILED_TTL_MS) return null
             val mine = CompletableDeferred<TrailerStream?>()
             val prev = inflight.putIfAbsent(clip.id, mine)
             if (prev != null) {
@@ -683,6 +724,7 @@ object TrailerSources {
                 // falhou, failedAt já foi marcado e a próxima volta sai; se desistiu, tentamos nós.
                 continue
             }
+            canRetry = false
             var result: TrailerStream? = null
             try {
                 val found = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
@@ -725,59 +767,91 @@ object TrailerSources {
 
     private suspend fun resolveDailymotion(videoId: String): TrailerStream? {
         if (videoId.isBlank()) return null
-        val req = Request.Builder()
-            .url("https://www.dailymotion.com/player/metadata/video/${Uri.encode(videoId)}")
-            .header("User-Agent", Http.PLAYER_UA)
-            .header("Accept", "application/json")
-            .header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
-            .header("Referer", "https://www.dailymotion.com/")
-            .build()
-        val reply = get(req) ?: return null
-        val json = runCatching { JSONObject(reply.body) }.getOrNull() ?: return null
-        val auto = json.optJSONObject("qualities")?.optJSONArray("auto") ?: return null
-        var hlsUrl: String? = null
-        var otherUrl: String? = null
-        for (i in 0 until auto.length()) {
-            val o = auto.optJSONObject(i) ?: continue
-            val u = o.optString("url")
-            if (u.isBlank()) continue
-            val type = o.optString("type")
-            if (u.contains(".m3u8", true) || type.contains("mpegurl", true)) {
-                hlsUrl = u
-                break
+        // Duas voltas: se o CDN recusar o cookie/endereço (403), pede outro metadata
+        // ao Dailymotion e tenta de novo com cookie novo antes de desistir.
+        for (attempt in 0 until 2) {
+            val req = Request.Builder()
+                .url("https://www.dailymotion.com/player/metadata/video/${Uri.encode(videoId)}")
+                .header("User-Agent", Http.PLAYER_UA)
+                .header("Accept", "application/json")
+                .header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
+                .header("Referer", "https://www.dailymotion.com/")
+                .build()
+            val reply = get(req) ?: continue
+            val json = runCatching { JSONObject(reply.body) }.getOrNull() ?: continue
+            val auto = json.optJSONObject("qualities")?.optJSONArray("auto") ?: continue
+            val hlsUrls = ArrayList<String>()
+            val otherUrls = ArrayList<String>()
+            for (i in 0 until auto.length()) {
+                val o = auto.optJSONObject(i) ?: continue
+                val u = o.optString("url").trim()
+                if (u.isEmpty()) continue
+                val type = o.optString("type")
+                if (u.contains(".m3u8", true) || type.contains("mpegurl", true)) hlsUrls += u else otherUrls += u
             }
-            if (otherUrl == null) otherUrl = u
+            val cookie = reply.setCookies
+                .mapNotNull { raw -> raw.substringBefore(';').trim().takeIf { it.contains('=') } }
+                .distinct()
+                .joinToString("; ")
+            val headers = LinkedHashMap<String, String>()
+            headers["User-Agent"] = Http.PLAYER_UA
+            headers["Referer"] = "https://www.dailymotion.com/"
+            headers["Origin"] = "https://www.dailymotion.com"
+            if (cookie.isNotBlank()) headers["Cookie"] = cookie
+            // Grade de prévia (100 quadros ao longo do vídeo) para a barra de progresso.
+            val filmUrl = json.optString("filmstrip_url").trim()
+            val durMs = json.optLong("duration", 0L) * 1000L
+            val preview = filmUrl.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }?.let {
+                TrailerPreview(
+                    url = it,
+                    headers = mapOf(
+                        "User-Agent" to Http.PLAYER_UA,
+                        "Referer" to "https://www.dailymotion.com/",
+                        "Origin" to "https://www.dailymotion.com",
+                    ),
+                    durationMs = if (durMs > 0L) durMs else 0L,
+                )
+            }
+            val master = hlsUrls.firstOrNull { it.startsWith("https://", true) || it.startsWith("http://", true) }
+            if (master != null) {
+                // Confere o master antes de entregar ao player. Uma recusa explícita
+                // (4xx ou corpo que não é HLS) renova o cookie e tenta de novo. Em
+                // queda passageira/sem tempo, entrega o master para o ExoPlayer tentar
+                // com o próprio controle de erro, sem atrasar o trailer da tela.
+                val masterReq = Request.Builder().url(master).apply {
+                    headers.forEach { (k, v) -> header(k, v) }
+                }.build()
+                val checked = try {
+                    withTimeoutOrNull(4_000L) { fetchReply(mediaClient, masterReq) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                val rejected = checked != null &&
+                    (checked.code in 400..499 || (checked.code in 200..299 && !checked.body.contains("#EXTM3U")))
+                if (rejected) {
+                    if (attempt == 0) continue
+                    return null
+                }
+                return TrailerStream(
+                    url = master,
+                    hls = true,
+                    headers = headers,
+                    expiresAt = System.currentTimeMillis() + 45 * 60_000L,
+                    preview = preview,
+                )
+            }
+            otherUrls.firstOrNull { it.startsWith("https://", true) || it.startsWith("http://", true) }?.let { u ->
+                return TrailerStream(
+                    url = u,
+                    hls = false,
+                    headers = headers,
+                    expiresAt = System.currentTimeMillis() + 45 * 60_000L,
+                    preview = preview,
+                )
+            }
         }
-        val url = hlsUrl ?: otherUrl ?: return null
-        val cookie = reply.setCookies
-            .mapNotNull { raw -> raw.substringBefore(';').trim().takeIf { it.contains('=') } }
-            .distinct()
-            .joinToString("; ")
-        val headers = LinkedHashMap<String, String>()
-        headers["User-Agent"] = Http.PLAYER_UA
-        headers["Referer"] = "https://www.dailymotion.com/"
-        headers["Origin"] = "https://www.dailymotion.com"
-        if (cookie.isNotBlank()) headers["Cookie"] = cookie
-        // Grade de prévia (100 quadros ao longo do vídeo) para a barra de progresso.
-        val filmUrl = json.optString("filmstrip_url").trim()
-        val durMs = json.optLong("duration", 0L) * 1000L
-        val preview = filmUrl.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }?.let {
-            TrailerPreview(
-                url = it,
-                headers = mapOf(
-                    "User-Agent" to Http.PLAYER_UA,
-                    "Referer" to "https://www.dailymotion.com/",
-                    "Origin" to "https://www.dailymotion.com",
-                ),
-                durationMs = if (durMs > 0L) durMs else 0L,
-            )
-        }
-        return TrailerStream(
-            url = url,
-            hls = hlsUrl != null || url.contains(".m3u8", true),
-            headers = headers,
-            expiresAt = System.currentTimeMillis() + 45 * 60_000L,
-            preview = preview,
-        )
+        return null
     }
 }

@@ -1379,7 +1379,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * nomes localizados (em paralelo) e faz buscas extras por eles e por clássicos.
      * Só devolve clipes com dublagem pt-BR.
      */
-    private suspend fun quickTrailerList(m: Meta): List<TrailerClip>? = coroutineScope {
+    private suspend fun quickTrailerList(m: Meta, fast: Boolean = false): List<TrailerClip>? = coroutineScope {
         if (Artwork.isChannel(m) || m.name.isBlank()) return@coroutineScope emptyList()
         // Buscas de trailer em segundo plano não competem com o vídeo principal abrindo.
         awaitPlaybackIdle()
@@ -1390,11 +1390,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val isSeries = m.type == "series"
         val sem = Semaphore(6)
         // null = falha/timeout de rede; lista vazia = consulta respondeu sem vídeos.
-        // Teto curto: uma consulta lenta não pode segurar o trailer da tela.
+        // O tempo limite agora fica dentro de searchDailymotion e só começa depois de
+        // a consulta ganhar a vez na fila global: esperar na fila não é falha de rede.
         suspend fun search(q: String, limit: Int = 8): List<TrailerClip>? =
             sem.withPermit {
                 try {
-                    withTimeoutOrNull(2_600) { TrailerSources.searchDailymotion(q, limit) }
+                    TrailerSources.searchDailymotion(q, limit, timeoutMs = 4_000L)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -1402,8 +1403,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         val known = Titles.titleSearchNames(m.name)
-        // A localização do título roda em paralelo, mas não segura o caminho feliz.
-        val aliasJob = async { aliasesFor(m, year) }
+        // No feed de clipes não gasta rede localizando o título: a rodada curta usa
+        // só o nome e o primeiro alias conhecido e já devolve o que veio.
+        val aliasJob = if (fast) null else async { aliasesFor(m, year) }
         val collected = ArrayList<TrailerClip>()
         var anyOk = false
         // Dispara as consultas da rodada em paralelo e devolve assim que uma delas
@@ -1431,29 +1433,48 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 early
             }
-        // Caminho feliz: as formas do próprio nome já trazem o dublado sem esperar
-        // localização nem consultas extras.
-        val baseQueries = dubQueries(m.name).distinct()
+        // Caminho feliz: duas consultas — o nome do catálogo e o primeiro alias
+        // conhecido (ex.: "Duna" e "Dune") — já trazem o dublado sem esperar
+        // localização por rede nem consultas extras.
         val firstKnown = known.ifEmpty { listOf(m.name) }
-        runRound(baseQueries, firstKnown)?.let { hits ->
-            aliasJob.cancel()
+        val baseQueries = buildList {
+            add("${m.name} trailer dublado")
+            val alias = known.drop(1).firstOrNull()
+            if (alias != null) add("$alias trailer dublado") else add("${m.name} dublado")
+            add("${m.name} dublado")
+            add("${m.name} trailer oficial dublado")
+            add("${m.name} trailer final dublado")
+        }.distinct()
+        runRound(baseQueries.take(2), firstKnown)?.let { hits ->
+            aliasJob?.cancel()
             return@coroutineScope hits
         }
-        // Nenhuma busca de base respondeu (rede fora/instável): falha curta em vez
-        // de repetir o mesmo problema em mais rodadas.
+        // Nenhuma busca respondeu (rede fora/instável): falha curta em vez de
+        // repetir o mesmo problema em mais rodadas.
         if (!anyOk) {
-            aliasJob.cancel()
+            aliasJob?.cancel()
             return@coroutineScope null
         }
+        if (fast) {
+            // O feed prova muitos títulos em paralelo; sem dublado nesta rodada curta,
+            // deixa para o próximo candidato em vez de prender a fila de rede.
+            aliasJob?.cancel()
+            return@coroutineScope emptyList()
+        }
         awaitPlaybackIdle()
+        // Sem dublado nas duas primeiras: completa as variações do próprio nome.
+        runRound(baseQueries.drop(2), firstKnown)?.let { hits ->
+            aliasJob?.cancel()
+            return@coroutineScope hits
+        }
         // Sem dublado nas buscas do próprio nome: completa pelos nomes localizados.
-        val aliases = aliasJob.await()
+        val aliases = aliasJob?.await() ?: firstKnown
         val aliasNames = aliases.drop(1)
             .filter { SearchRank.norm(it) != SearchRank.norm(m.name) }
             .take(3)
         val baseSet = baseQueries.toSet()
         val aliasQueries = aliasNames.take(2).flatMap { dubQueries(it) }
-            .distinct().filterNot { it in baseSet }
+            .distinct().filterNot { it in baseSet }.take(4)
         runRound(aliasQueries, aliases)?.let { return@coroutineScope it }
         var list = rankedRelevant(collected, aliases, year, isSeries, ::ok)
         if (list.any { isDubbed(it) }) {
@@ -1462,7 +1483,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         awaitPlaybackIdle()
         // Ainda sem dublado: busca por cenas/clássicos e pelo último alias.
         val moreQueries = (dubQueries(m.name, extra = true) + aliasNames.drop(2).flatMap { dubQueries(it) })
-            .distinct().filterNot { it in baseSet || it in aliasQueries }.take(8)
+            .distinct().filterNot { it in baseSet || it in aliasQueries }.take(6)
         runRound(moreQueries, aliases)?.let { return@coroutineScope it }
         list = rankedRelevant(collected, aliases, year, isSeries, ::ok)
         labelClips(bestLanguageClips(list).take(3))
@@ -1556,8 +1577,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             queries.take(24).map { (q, season) ->
                 async {
                     val clips = sem.withPermit {
-                        runCatching { withTimeoutOrNull(2_800) { TrailerSources.searchDailymotion(q, 8) } }
-                            .getOrNull().orEmpty()
+                        try {
+                            // O limite de tempo fica dentro de searchDailymotion e só
+                            // começa depois da vaga na fila global: esperar na fila
+                            // não pode virar falha de rede nem condenar a consulta.
+                            TrailerSources.searchDailymotion(q, 8, timeoutMs = 4_000L).orEmpty()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
                     }
                     season to clips
                 }
@@ -1630,7 +1659,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Busca o trailer principal para o feed de clipes e para os detalhes.
      *  Roda junto com a busca completa, sem esperar por ela. */
-    suspend fun loadTrailer(m: Meta) {
+    suspend fun loadTrailer(m: Meta, fast: Boolean = false) {
         val key = trailerKey(m)
         val cachedId = trailerCache[key]
         // Já encontrado: não repete a busca. Sem trailer, só tenta de novo depois de um tempo.
@@ -1659,14 +1688,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
         }
-        if (!trailerQuickLoading.add(key)) return
+        if (!trailerQuickLoading.add(key)) {
+            if (fast) return
+            // O feed pode estar fazendo a rodada curta deste título. Espera ela
+            // terminar e, se não achou, assume a busca completa em vez de deixar
+            // a tela de detalhes presa em "carregando" para sempre.
+            var waited = 0
+            while (trailerQuickLoading.contains(key) && waited < 70) {
+                delay(100)
+                waited++
+            }
+            if (trailerQuickLoading.contains(key)) return
+            if (trailerMissRecent(key)) return
+            val foundNow = trailerCache[key]
+            if (!foundNow.isNullOrEmpty() || trailerLists[key]?.isNotEmpty() == true) return
+            if (foundNow != null) {
+                // Sentinela da rodada curta (sem bloqueio de "sem trailer"): libera.
+                trailerCache.remove(key)
+                trailerLists.remove(key)
+            }
+            if (!trailerQuickLoading.add(key)) return
+        }
         try {
-            val list = quickTrailerList(m)
+            val list = quickTrailerList(m, fast)
             val fullDone = trailerListCache[key]
             if (fullDone == null) {
                 if (list == null) {
                     // Rede falhou/timeout: curto bloqueio para tentar de novo logo.
-                    markTrailerMiss(key, trailerTransientRetryMs)
+                    // No feed (fast) deixa só uma sentinela vazia, sem bloquear a
+                    // busca completa que a tela de detalhes faz em seguida.
+                    if (!fast) markTrailerMiss(key, trailerTransientRetryMs)
+                    else markFastMiss(key)
                 } else if (list.isNotEmpty()) {
                     trailerLists[key] = list
                     trailerCache[key] = list.first().id
@@ -1676,7 +1728,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     // Já resolve o endereço do vídeo enquanto a tela de detalhes monta.
                     prefetchTrailerStreams(list)
                 } else if (trailerLists[key].isNullOrEmpty()) {
-                    markTrailerMiss(key)
+                    if (!fast) markTrailerMiss(key) else markFastMiss(key)
                 }
             } else {
                 if (trailerLists[key].isNullOrEmpty() && fullDone.isNotEmpty()) trailerLists[key] = fullDone
@@ -1694,9 +1746,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
-            markTrailerMiss(key, trailerTransientRetryMs)
+            if (!fast) markTrailerMiss(key, trailerTransientRetryMs) else markFastMiss(key)
         } finally {
             trailerQuickLoading.remove(key)
+        }
+    }
+
+    /**
+     * A rodada curta do feed não conclui "sem trailer": só encerra o estado de
+     * carregando. Sem missAt/missTtl, a próxima busca (detalhes, próxima rodada
+     * do feed) tenta de novo na hora em vez de herdar um bloqueio falso.
+     */
+    private fun markFastMiss(key: String) {
+        if (trailerCache[key].isNullOrEmpty() && trailerLists[key].isNullOrEmpty()) {
+            trailerCache[key] = ""
+            trailerLists[key] = emptyList()
         }
     }
 
@@ -2479,7 +2543,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun probeClip(m: Meta): Int {
         val key = trailerKey(m)
         try {
-            withTimeoutOrNull(5_000) { loadTrailer(m) }
+            // O feed usa a rodada curta (fast): duas buscas no máximo, sem localizar
+            // o título por rede. Quem abre os detalhes faz a busca completa.
+            withTimeoutOrNull(6_000) { loadTrailer(m, fast = true) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
