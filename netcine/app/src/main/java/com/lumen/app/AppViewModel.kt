@@ -229,10 +229,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         tabStack.add(tab)
         if (tabStack.size > 30) tabStack.removeAt(0)
         tab = index
-        // Aba de clipes: já deixa os primeiros trailers e vídeos prontos antes da tela abrir.
-        // Só os dois primeiros: o restante entra pela janela de pré-carga da própria tela,
-        // sem uma rajada de buscas ao trocar de aba.
-        if (index == 1) warmClips(2)
+        // Aba de clipes: já deixa os três primeiros trailers, endereços e
+        // primeiros segundos em cache antes da tela abrir. Os seguintes entram
+        // pela janela de pré-carga da própria tela conforme a rolagem.
+        if (index == 1) warmClips(3)
         downloadsOpen = false
         page = null
         pageStack.clear()
@@ -540,6 +540,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         TitleLocalizer.init(app)
         MetaLocalizer.init(app)
         TrailerSources.init(app)
+        TrailerMediaCache.init(app)
         ProfilePrefs.init(app)
         IconCast.init(app)
         TrailerSound.init(app)
@@ -1517,13 +1518,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Garante o endereço tocável de um clipe; se o endereço guardado está perto
      * de expirar (ou não existe), resolve/renova em segundo plano sem travar a tela.
+     * [prefetchMedia] baixa também os primeiros segundos para o cache do player,
+     * usado apenas nos clipes perto da tela (abertura da aba e rolagem), nunca
+     * para todos os títulos do feed.
      */
-    private fun warmTrailerStream(clip: TrailerClip) {
+    private fun warmTrailerStream(clip: TrailerClip, prefetchMedia: Boolean = false) {
         val cached = TrailerSources.cached(clip.id)
-        if (cached != null && !TrailerSources.needsRefresh(clip.id)) return
+        if (cached != null && !TrailerSources.needsRefresh(clip.id)) {
+            if (prefetchMedia) launchClipPrefetch(cached)
+            return
+        }
         viewModelScope.launch(safeHandler) {
             awaitPlaybackIdle()
-            runCatching { TrailerSources.resolve(clip, refresh = cached != null) }
+            val resolved = runCatching { TrailerSources.resolve(clip, refresh = cached != null) }.getOrNull()
+            if (resolved != null && prefetchMedia) launchClipPrefetch(resolved)
+        }
+    }
+
+    private fun launchClipPrefetch(stream: TrailerStream) {
+        viewModelScope.launch(safeHandler) {
+            awaitPlaybackIdle()
+            runCatching { TrailerMediaCache.prefetch(stream) }
         }
     }
 
@@ -1553,13 +1568,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val warmedTrailers = ConcurrentHashMap.newKeySet<String>()
 
-    /** Deixa os primeiros clipes prontos (trailer + endereço do vídeo) antes de abrir a aba. */
-    private fun warmClips(limit: Int = 2) {
+    /** Deixa os primeiros clipes prontos (trailer + endereço + primeiros segundos) antes de abrir a aba. */
+    private fun warmClips(limit: Int = 3) {
         val base = clipFeed.ifEmpty { recs }
         val picks = base.filter { it.poster != null || it.background != null }.take(limit)
         // Ao abrir Clipes, se o topo veio com fallback original do feed, sobe para
         // dublado em segundo plano sem atrasar o primeiro clipe.
-        picks.forEach { m -> warmTrailer(m, fast = true, upgrade = true) }
+        picks.forEach { m -> warmTrailer(m, fast = true, upgrade = true, prefetchMedia = true) }
     }
 
     /** Aquece os trailers dos primeiros títulos do Início, que são os mais abertos. */
@@ -1579,7 +1594,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun preloadClips(items: List<Meta>) {
         // Só a rodada curta: a busca completa (dublado) fica para os detalhes e
         // para o clipe já aberto, para a rolagem não virar enxurrada de buscas.
-        items.forEach { m -> warmTrailer(m, fast = true) }
+        // A mídia dos primeiros segundos é aquecida no cache do player para os
+        // clipes desta janela (atual + os três seguintes).
+        items.forEach { m -> warmTrailer(m, fast = true, prefetchMedia = true) }
     }
 
     /** Esquenta um título no foco da TV (controle remoto) sem esperar a abertura do detalhe. */
@@ -1588,15 +1605,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Aquece um título para o feed de clipes: procura o trailer e já resolve o stream. */
-    private fun warmTrailer(m: Meta, fast: Boolean = true, upgrade: Boolean = false) {
+    private fun warmTrailer(
+        m: Meta,
+        fast: Boolean = true,
+        upgrade: Boolean = false,
+        prefetchMedia: Boolean = false,
+    ) {
         if (Artwork.isChannel(m) || m.name.isBlank()) return
         val key = trailerKey(m)
         if (!warmedTrailers.add(key)) {
             // Já aquecido: garante só o endereço, caso o trailer já tenha chegado
-            // ou o endereço guardado esteja perto de expirar.
-            trailerClip(m)?.let { c ->
+            // ou o endereço guardado esteja perto de expirar. Com mídia pedida
+            // (janela da aba Clipes), espera o título ficar pronto se ainda não
+            // estiver e aquece os primeiros segundos no cache.
+            if (!prefetchMedia) {
+                trailerClip(m)?.let { c ->
+                    if (upgrade && !isDubbed(c)) upgradeTrailerIfNeeded(m)
+                    warmTrailerStream(c)
+                }
+                return
+            }
+            viewModelScope.launch(safeHandler) {
+                runCatching { loadTrailer(m, fast = fast) }
+                val c = trailerClip(m) ?: return@launch
                 if (upgrade && !isDubbed(c)) upgradeTrailerIfNeeded(m)
-                warmTrailerStream(c)
+                warmTrailerStream(c, prefetchMedia = true)
             }
             return
         }
@@ -1615,7 +1648,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 warmedTrailers.remove(key)
             } else {
                 if (upgrade && !isDubbed(c)) upgradeTrailerIfNeeded(m)
-                warmTrailerStream(c)
+                warmTrailerStream(c, prefetchMedia = prefetchMedia)
             }
         }
     }
@@ -4525,8 +4558,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (failed.torrent) runCatching { TorrentEngine.release() }
         // O player ainda pode estar exibindo a fonte que falhou: não tenta de novo a mesma URL.
         val curUrl = playing?.url
+        val wantsPt = prefersPtAudio()
         fun usable(s: StreamItem): Boolean =
-            playableUrl(s.url) && s.url !in failedStreamUrls && s.url != curUrl
+            playableUrl(s.url) && s.url !in failedStreamUrls && s.url != curUrl &&
+                // Se a fonte que falhou era dublada e o perfil prefere português,
+                // o failover automático não pode cair calado numa fonte só em inglês.
+                StreamAudioPolicy.autoFailoverAllowed(failed, s, wantsPt)
 
         // Usa a lista completa (inclusive o que chegou em segundo plano), sem as
         // fontes que já falharam e com os servidores problemáticos no fim.

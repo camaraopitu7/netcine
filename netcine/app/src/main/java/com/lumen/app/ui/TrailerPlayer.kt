@@ -31,7 +31,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -44,6 +43,7 @@ import androidx.media3.ui.PlayerView
 import com.lumen.app.Http
 import com.lumen.app.R
 import com.lumen.app.TrailerClip
+import com.lumen.app.TrailerMediaCache
 import com.lumen.app.TrailerSources
 import kotlinx.coroutines.delay
 
@@ -240,7 +240,7 @@ fun TrailerPlayer(
             )
             .build()
             .apply {
-                val dsf = DefaultDataSource.Factory(context, http)
+                val dsf = TrailerMediaCache.dataSourceFactory(context, http)
                 val item = MediaItem.fromUri(s.url)
                 // Uma falha de rede não fica repetindo com espera longa: o clipe
                 // passa para a próxima fonte em vez de travar a tela.

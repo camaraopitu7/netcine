@@ -63,6 +63,8 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Constraints
 import com.lumen.app.AudioDescription
+import com.lumen.app.AudioTrackInfo
+import com.lumen.app.AudioTrackPolicy
 import com.lumen.app.Video
 import com.lumen.app.runtimeShort
 import kotlinx.coroutines.launch
@@ -334,7 +336,7 @@ private fun TrackOpt.langCode(): String = group.getTrackFormat(index).language.o
 private fun pickAdTrack(adTracks: List<TrackOpt>, audioLang: String, originalLang: String?): TrackOpt? {
     if (adTracks.isEmpty()) return null
     val origCode = primaryLangCode(originalLang)
-    return adTracks.firstOrNull { langIs(it.langCode(), audioLang) }
+    return adTracks.firstOrNull { AudioTrackPolicy.matches(it.langCode(), it.label, audioLang) }
         ?: adTracks.firstOrNull { origCode != null && primaryLangCode(it.langCode()) == origCode }
         ?: adTracks.firstOrNull { langIs(it.langCode(), "en") }
         ?: adTracks.firstOrNull()
@@ -597,16 +599,7 @@ private suspend fun PointerInputScope.detectDirectTaps(
 }
 
 /** O idioma da faixa ("pt", "por", "pt-BR", "eng"...) é o idioma escolhido ("pt", "en" ou "es")? */
-private fun langIs(l: String?, code: String): Boolean {
-    if (l.isNullOrBlank()) return false
-    val v = l.trim().lowercase(Locale.ROOT)
-    return when (code) {
-        "pt" -> v == "pt" || v.startsWith("pt-") || v.startsWith("pt_") || v == "por" || v == "pob"
-        "en" -> v == "en" || v.startsWith("en-") || v.startsWith("en_") || v == "eng"
-        "es" -> v == "es" || v.startsWith("es-") || v.startsWith("es_") || v == "spa"
-        else -> false
-    }
-}
+private fun langIs(l: String?, code: String): Boolean = AudioTrackPolicy.langIs(l, code)
 
 /** Tamanho e estilo das legendas, conforme o perfil. */
 private fun styleSubs(v: SubtitleView, size: String, style: String) {
@@ -885,7 +878,10 @@ fun PlayerOverlay(
     val errorFocus = remember { FocusRequester() }
 
     var autoSubDone by remember(req) { mutableStateOf(false) }
-    var autoAudioDone by remember(req) { mutableStateOf(false) }
+    // Escolha manual no menu de idiomas: a partir dela o app não troca mais
+    // sozinho para o idioma do perfil, mesmo que o player recrie as faixas.
+    var manualAudio by remember(req) { mutableStateOf(false) }
+    var manualAudioLang by remember(req) { mutableStateOf<String?>(null) }
     // Preferência de audiodescrição deste título/série; o menu de idiomas pode mudar.
     val adWanted = remember(req) { mutableStateOf(req.adOn) }
 
@@ -1000,47 +996,27 @@ fun PlayerOverlay(
                 // existe uma faixa AD real; nunca troca sozinha para uma faixa qualquer.
                 val origLang = req.originalLanguage
                 val all = trackOpts(t, C.TRACK_TYPE_AUDIO, "Áudio", origLang)
-                var sel = all.firstOrNull { it.selected }
                 if (all.isNotEmpty()) {
-                    fun select(o: TrackOpt) {
+                    // A lista de faixas pode chegar em etapas (HLS/DASH) ou ser
+                    // recriada no meio do episódio. Conferimos o idioma a cada
+                    // mudança: antes a checagem rodava só na primeira vez e o
+                    // vídeo podia ficar preso em inglês quando a faixa em
+                    // português aparecia depois (ou o player voltava para ela).
+                    val choice = all.map { AudioTrackInfo(it.langCode(), it.label, it.ad, it.selected) }
+                    val wantIdx = AudioTrackPolicy.choose(
+                        tracks = choice,
+                        audioLang = if (manualAudio) (manualAudioLang ?: audioLang) else audioLang,
+                        originalLang = origLang,
+                        adWanted = adWanted.value,
+                        // Escolha manual sem código de idioma (faixa rara): não mexe mais.
+                        manual = manualAudio && manualAudioLang == null,
+                    )
+                    val want = all.getOrNull(wantIdx ?: -1)
+                    val current = all.firstOrNull { it.selected }
+                    if (want != null && (current == null || !sameTrack(want, current))) {
                         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
-                            .setOverrideForType(TrackSelectionOverride(o.group.mediaTrackGroup, o.index))
+                            .setOverrideForType(TrackSelectionOverride(want.group.mediaTrackGroup, want.index))
                             .build()
-                    }
-                    fun applyTrack(o: TrackOpt?) {
-                        val cur = sel
-                        if (o != null && (cur == null || !sameTrack(o, cur))) {
-                            select(o)
-                            sel = o
-                        }
-                    }
-                    val adTracks = all.filter { it.ad }
-                    val normalTracks = all.filter { !it.ad }
-                    val normalPref = normalTracks.firstOrNull { langIs(it.langCode(), audioLang) } ?: normalTracks.firstOrNull()
-                    // AD preferida: mesmo idioma escolhido; depois o idioma original da obra;
-                    // por fim inglês ou qualquer outra faixa AD real (fallback).
-                    // Sem nenhuma faixa AD, fica no áudio normal (sem escolha arbitrária).
-                    val adPref = pickAdTrack(adTracks, audioLang, origLang)
-                    val cur = sel
-                    if (!autoAudioDone) {
-                        autoAudioDone = true
-                        if (adWanted.value) {
-                            if (adPref != null) {
-                                if (cur == null || !cur.ad || !sameTrack(adPref, cur)) applyTrack(adPref)
-                            } else if (cur == null || cur.ad || !langIs(cur.langCode(), audioLang)) {
-                                applyTrack(normalPref)
-                            }
-                        } else if (cur == null || cur.ad || !langIs(cur.langCode(), audioLang)) {
-                            applyTrack(normalPref)
-                        }
-                    } else if (adWanted.value && adPref != null) {
-                        // A lista de faixas pode chegar em etapas (HLS): assim que a AD
-                        // preferida aparece, ela assume; escolha manual de AD é respeitada.
-                        if (cur == null || !cur.ad) applyTrack(adPref)
-                    } else if (!adWanted.value && cur != null && cur.ad) {
-                        // AD desligada: volta para o áudio normal (mesmo idioma, se houver).
-                        val sameLang = normalTracks.firstOrNull { langIs(it.langCode(), cur.langCode()) }
-                        applyTrack(sameLang ?: normalPref)
                     }
                 }
                 // Legendas começam ligadas no idioma preferido do perfil quando a opção
@@ -1932,6 +1908,10 @@ fun PlayerOverlay(
                     onAdSelected = { onAd ->
                         adWanted.value = onAd
                         onAdChoice(onAd)
+                    },
+                    onAudioManual = { lang ->
+                        manualAudio = true
+                        manualAudioLang = lang
                     },
                     onClose = { panel = null; touch++ },
                 )
@@ -2962,6 +2942,7 @@ private fun BoxScope.LangPanel(
     originalLang: String?,
     preferredLang: String,
     onAdSelected: (Boolean) -> Unit,
+    onAudioManual: (String?) -> Unit,
     onClose: () -> Unit,
 ) {
     val audio = remember(tracks) { trackOpts(tracks, C.TRACK_TYPE_AUDIO, "Áudio", originalLang) }
@@ -3005,6 +2986,11 @@ private fun BoxScope.LangPanel(
         val picked = audio.getOrNull(audioIdx)
         if (picked != null) {
             b = b.setOverrideForType(TrackSelectionOverride(picked.group.mediaTrackGroup, picked.index))
+            // Só marca escolha manual quando a pessoa realmente tocou numa faixa
+            // de áudio; abrir o menu só para legenda não trava o idioma do perfil.
+            if (chosenAudioKey != null) {
+                onAudioManual(primaryLangCode(picked.langCode()) ?: picked.langCode().takeIf { it.isNotBlank() })
+            }
         }
         // A preferência de AD acompanha a faixa de audiodescrição realmente escolhida.
         // Só é sinalizada quando a fonte tem uma faixa AD real: sem ela, o app nunca
