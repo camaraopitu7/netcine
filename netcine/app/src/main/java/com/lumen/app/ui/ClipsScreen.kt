@@ -224,8 +224,12 @@ fun ClipsScreen(vm: AppViewModel) {
             val m = picks.getOrNull(page) ?: return@VerticalPager
             val current = page == state.currentPage
             val near = abs(page - state.currentPage) <= 1
+            val scrolling = state.isScrollInProgress
             var userPaused by remember(m.id) { mutableStateOf(false) }
-            val active = current && !covered && !userPaused
+            // Durante o gesto/assentamento do paginador nenhum player novo é criado:
+            // o decoder e a superfície entram só quando a página para, para o arrasto
+            // não perder quadros no meio do swipe.
+            val active = current && !covered && !userPaused && !scrolling
             val clip = vm.trailerClip(m)
             val ctl = remember(m.id) { TrailerController() }
             var shown by remember(m.id, clip?.id) { mutableStateOf(false) }
