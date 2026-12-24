@@ -154,12 +154,14 @@ class Repository(private val context: Context) {
         syncAdAddons(AppSettings(context).adDescription)
     }
 
-    // Muitos add-ons ao mesmo tempo podem derrubar a rede do celular. Seis por vez
+    // Muitos add-ons ao mesmo tempo podem derrubar a rede do celular. Oito por vez
     // é suficiente para responder rápido sem parecer que o app travou.
     private val gate = Semaphore(8)
 
     // As fontes têm fila própria: não ficam atrás dos catálogos da tela inicial.
-    private val streamGate = Semaphore(10)
+    // Oito por vez evita rajadas de conexões em rede móvel sem atrasar o link direto
+    // (os add-ons de link direto vêm primeiro na lista).
+    private val streamGate = Semaphore(8)
 
     // O tempo começa a contar depois da vez na fila: um add-on que esperou a vez
     // ainda ganha os seus segundos, e o limite vale para a chamada de verdade.

@@ -78,8 +78,9 @@ object TrailerSources {
     private val inflight = ConcurrentHashMap<String, CompletableDeferred<TrailerStream?>>()
     // Falha recente evita repetir à toa em segundo plano, mas dura pouco: um
     // timeout de rede não pode condenar um trailer válido por vários minutos.
-    private const val FAILED_TTL_MS = 60_000L
-    private const val RESOLVE_TIMEOUT_MS = 6_000L
+    // O player em primeiro plano ignora esse bloqueio (force = true).
+    private const val FAILED_TTL_MS = 20_000L
+    private const val RESOLVE_TIMEOUT_MS = 9_000L
     private val filmstripCache = LruCache<String, Bitmap>(6)
     private val filmstripFailed = ConcurrentHashMap<String, Long>()
 
@@ -467,8 +468,11 @@ object TrailerSources {
         failedAt.remove(id)
     }
 
-    private suspend fun get(req: Request): Reply? = suspendCancellableCoroutine { cont ->
-        val call = http.newCall(req)
+    private suspend fun get(req: Request): Reply? = fetchReply(http, req)
+
+    /** GET cancelável em qualquer cliente (o timeout da coroutine cancela a chamada de verdade). */
+    private suspend fun fetchReply(client: OkHttpClient, req: Request): Reply? = suspendCancellableCoroutine { cont ->
+        val call = client.newCall(req)
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -669,11 +673,11 @@ object TrailerSources {
     }
 
     /** Resolve o endereço tocável de um clipe (HLS do Dailymotion ou MP4 do Archive). */
-    suspend fun resolve(clip: TrailerClip): TrailerStream? {
+    suspend fun resolve(clip: TrailerClip, force: Boolean = false): TrailerStream? {
         while (true) {
             cached(clip.id)?.let { return it }
             val bad = failedAt[clip.id]
-            if (bad != null && System.currentTimeMillis() - bad < FAILED_TTL_MS) return null
+            if (!force && bad != null && System.currentTimeMillis() - bad < FAILED_TTL_MS) return null
             val mine = CompletableDeferred<TrailerStream?>()
             val prev = inflight.putIfAbsent(clip.id, mine)
             if (prev != null) {
@@ -723,61 +727,118 @@ object TrailerSources {
         }
     }
 
+    private val dmBandwidthRe = Regex("BANDWIDTH=(\\d+)")
+
+    /**
+     * Lê o manifest master do Dailymotion e escolhe uma variante HLS. Preferimos
+     * até ~720p (abre rápido e sustenta bem em rede móvel); se não houver, a menor.
+     * Devolve null quando o corpo não é um master com variantes.
+     */
+    private fun pickMasterVariant(masterUrl: String, body: String): String? {
+        class Variant(val url: String, val bandwidth: Long)
+        val variants = ArrayList<Variant>()
+        var pendingBw = -1L
+        for (raw in body.lineSequence()) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#EXT-X-STREAM-INF", true)) {
+                pendingBw = dmBandwidthRe.find(line)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            } else if (!line.startsWith("#") && pendingBw >= 0) {
+                val abs = if (line.startsWith("http://", true) || line.startsWith("https://", true)) {
+                    line
+                } else {
+                    runCatching { java.net.URL(java.net.URL(masterUrl), line).toString() }.getOrNull()
+                }
+                if (!abs.isNullOrBlank()) variants += Variant(abs, pendingBw)
+                pendingBw = -1L
+            }
+        }
+        if (variants.isEmpty()) return null
+        val cap = 2_500_000L
+        return (variants.filter { it.bandwidth <= cap }.maxByOrNull { it.bandwidth }
+            ?: variants.minByOrNull { it.bandwidth })?.url
+    }
+
     private suspend fun resolveDailymotion(videoId: String): TrailerStream? {
         if (videoId.isBlank()) return null
-        val req = Request.Builder()
-            .url("https://www.dailymotion.com/player/metadata/video/${Uri.encode(videoId)}")
-            .header("User-Agent", Http.PLAYER_UA)
-            .header("Accept", "application/json")
-            .header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
-            .header("Referer", "https://www.dailymotion.com/")
-            .build()
-        val reply = get(req) ?: return null
-        val json = runCatching { JSONObject(reply.body) }.getOrNull() ?: return null
-        val auto = json.optJSONObject("qualities")?.optJSONArray("auto") ?: return null
-        var hlsUrl: String? = null
-        var otherUrl: String? = null
-        for (i in 0 until auto.length()) {
-            val o = auto.optJSONObject(i) ?: continue
-            val u = o.optString("url")
-            if (u.isBlank()) continue
-            val type = o.optString("type")
-            if (u.contains(".m3u8", true) || type.contains("mpegurl", true)) {
-                hlsUrl = u
-                break
+        // Duas voltas: se o CDN recusar o cookie/endereço (403 E005), pede outro
+        // metadata ao Dailymotion e tenta de novo com cookie novo.
+        for (attempt in 0 until 2) {
+            val req = Request.Builder()
+                .url("https://www.dailymotion.com/player/metadata/video/${Uri.encode(videoId)}")
+                .header("User-Agent", Http.PLAYER_UA)
+                .header("Accept", "application/json")
+                .header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
+                .header("Referer", "https://www.dailymotion.com/")
+                .build()
+            val reply = get(req) ?: continue
+            val json = runCatching { JSONObject(reply.body) }.getOrNull() ?: continue
+            val auto = json.optJSONObject("qualities")?.optJSONArray("auto") ?: continue
+            val hlsUrls = ArrayList<String>()
+            val otherUrls = ArrayList<String>()
+            for (i in 0 until auto.length()) {
+                val o = auto.optJSONObject(i) ?: continue
+                val u = o.optString("url").trim()
+                if (u.isEmpty()) continue
+                val type = o.optString("type")
+                if (u.contains(".m3u8", true) || type.contains("mpegurl", true)) hlsUrls += u else otherUrls += u
             }
-            if (otherUrl == null) otherUrl = u
+            val cookie = reply.setCookies
+                .mapNotNull { raw -> raw.substringBefore(';').trim().takeIf { it.contains('=') } }
+                .distinct()
+                .joinToString("; ")
+            val headers = LinkedHashMap<String, String>()
+            headers["User-Agent"] = Http.PLAYER_UA
+            headers["Referer"] = "https://www.dailymotion.com/"
+            headers["Origin"] = "https://www.dailymotion.com"
+            if (cookie.isNotBlank()) headers["Cookie"] = cookie
+            // Grade de prévia (100 quadros ao longo do vídeo) para a barra de progresso.
+            val filmUrl = json.optString("filmstrip_url").trim()
+            val durMs = json.optLong("duration", 0L) * 1000L
+            val preview = filmUrl.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }?.let {
+                TrailerPreview(
+                    url = it,
+                    headers = mapOf(
+                        "User-Agent" to Http.PLAYER_UA,
+                        "Referer" to "https://www.dailymotion.com/",
+                        "Origin" to "https://www.dailymotion.com",
+                    ),
+                    durationMs = if (durMs > 0L) durMs else 0L,
+                )
+            }
+            val master = hlsUrls.firstOrNull()
+            if (master != null) {
+                val masterReq = Request.Builder().url(master).apply {
+                    headers.forEach { (k, v) -> header(k, v) }
+                }.build()
+                // Confere o master antes de entregar ao player e já escolhe a
+                // variante: evita abrir o player com um 403 que deixaria a capa parada.
+                val masterReply = withTimeoutOrNull(4_500L) { fetchReply(mediaClient, masterReq) }
+                val manifest = masterReply?.body
+                if (manifest != null && manifest.contains("#EXTM3U")) {
+                    val variant = pickMasterVariant(master, manifest)
+                    if (variant != null || manifest.contains("#EXTINF")) {
+                        return TrailerStream(
+                            url = variant ?: master,
+                            hls = true,
+                            headers = headers,
+                            expiresAt = System.currentTimeMillis() + 30 * 60_000L,
+                            preview = preview,
+                        )
+                    }
+                }
+                continue
+            }
+            otherUrls.firstOrNull()?.let { u ->
+                return TrailerStream(
+                    url = u,
+                    hls = false,
+                    headers = headers,
+                    expiresAt = System.currentTimeMillis() + 30 * 60_000L,
+                    preview = preview,
+                )
+            }
         }
-        val url = hlsUrl ?: otherUrl ?: return null
-        val cookie = reply.setCookies
-            .mapNotNull { raw -> raw.substringBefore(';').trim().takeIf { it.contains('=') } }
-            .distinct()
-            .joinToString("; ")
-        val headers = LinkedHashMap<String, String>()
-        headers["User-Agent"] = Http.PLAYER_UA
-        headers["Referer"] = "https://www.dailymotion.com/"
-        headers["Origin"] = "https://www.dailymotion.com"
-        if (cookie.isNotBlank()) headers["Cookie"] = cookie
-        // Grade de prévia (100 quadros ao longo do vídeo) para a barra de progresso.
-        val filmUrl = json.optString("filmstrip_url").trim()
-        val durMs = json.optLong("duration", 0L) * 1000L
-        val preview = filmUrl.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }?.let {
-            TrailerPreview(
-                url = it,
-                headers = mapOf(
-                    "User-Agent" to Http.PLAYER_UA,
-                    "Referer" to "https://www.dailymotion.com/",
-                    "Origin" to "https://www.dailymotion.com",
-                ),
-                durationMs = if (durMs > 0L) durMs else 0L,
-            )
-        }
-        return TrailerStream(
-            url = url,
-            hls = hlsUrl != null || url.contains(".m3u8", true),
-            headers = headers,
-            expiresAt = System.currentTimeMillis() + 45 * 60_000L,
-            preview = preview,
-        )
+        return null
     }
 }

@@ -160,15 +160,19 @@ fun ClipsScreen(vm: AppViewModel) {
     }
 
     // Busca os trailers do título atual e dos próximos em paralelo e já resolve o
-    // endereço do vídeo, para o próximo clipe começar sem espera.
-    // A lista só cresce no fim, então o efeito não reinicia a cada clipe novo.
-    LaunchedEffect(state.currentPage, picks.size) {
+    // endereço do vídeo, para o próximo clipe começar sem espera. Enquanto os
+    // detalhes ou o player principal estão à frente, para tudo para não disputar
+    // rede/decodificador com o vídeo que a pessoa está vendo.
+    LaunchedEffect(state.currentPage, picks.size, covered) {
+        if (covered) return@LaunchedEffect
         coroutineScope {
-            for (i in state.currentPage..state.currentPage + 5) {
+            for (i in state.currentPage..minOf(state.currentPage + 3, picks.lastIndex)) {
                 val m = picks.getOrNull(i) ?: continue
                 launch {
                     runCatching { vm.loadTrailer(m) }
-                    vm.trailerClip(m)?.let { clip -> runCatching { TrailerSources.resolve(clip) } }
+                    if (i <= state.currentPage + 1) {
+                        vm.trailerClip(m)?.let { clip -> runCatching { TrailerSources.resolve(clip) } }
+                    }
                 }
             }
         }
@@ -230,6 +234,9 @@ fun ClipsScreen(vm: AppViewModel) {
             val ctl = remember(m.id) { TrailerController() }
             var shown by remember(m.id, clip?.id) { mutableStateOf(false) }
             val cover by animateFloatAsState(if (shown) 0f else 1f, tween(260), label = "cover")
+            // Ao abrir detalhes/player a tela de trás é desmontada para liberar
+            // decodificador e rede; ao voltar, a capa reaparece até o primeiro quadro.
+            LaunchedEffect(covered) { if (covered) shown = false }
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 // Vídeo em tela cheia (cortando as sobras) e capa com zoom lento
                 // enquanto o endereço do trailer ainda é resolvido.
@@ -243,7 +250,7 @@ fun ClipsScreen(vm: AppViewModel) {
                             MovingCover(m.poster ?: m.background, vm.title(m), m.id, Modifier.fillMaxSize())
                         }
                     }
-                    if (clip != null && near) {
+                    if (clip != null && near && !covered) {
                         TrailerPlayer(
                             clip = clip, sound = sound, playing = active,
                             controller = ctl,

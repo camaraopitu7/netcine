@@ -353,8 +353,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var playJob: Job? = null
     /** Geração da tentativa de reprodução atual: evita que um job cancelado mexa no estado novo. */
     private var playToken = 0L
-    /** Evita repetir o aviso de que não há fonte com audiodescrição na mesma reprodução. */
-    private var adFallbackNotified = false
     /** Muda a cada troca/saída de perfil: invalida respostas atrasadas do perfil antigo. */
     private var profileSession = 0L
     // Lidas e escritas por corrotinas diferentes (detalhe, player, catálogos).
@@ -1702,9 +1700,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Já resolve o primeiro endereço (e o reserva, em paralelo) para o trailer abrir rápido. */
+    /** Já resolve o primeiro endereço para o trailer abrir rápido. */
     private fun prefetchTrailerStreams(list: List<TrailerClip>) {
-        list.take(2).forEach { clip ->
+        list.take(1).forEach { clip ->
             viewModelScope.launch(safeHandler) {
                 awaitPlaybackIdle()
                 runCatching { TrailerSources.resolve(clip) }
@@ -4718,16 +4716,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 if (s.torrent) TorrentEngine.releaseUnless(s.infoHash) else TorrentEngine.release()
             }
-            if (!reuse && isAdTitle(m) && s.torrent && s.audioDescription && !s.adPortuguese) {
-                toast("Sem audiodescrição em português para este título agora. Reproduzindo a versão com audiodescrição em inglês/outro idioma.")
-            }
-            // Avisa uma vez quando a fonte escolhida não tem audiodescrição (nem
-            // torrent, nem faixa), em vez de cair calado na versão comum.
-            if (!reuse) adFallbackNotified = false
-            if (!live && isAdTitle(m) && !s.audioDescription && !adFallbackNotified) {
-                adFallbackNotified = true
-                toast("Sem fonte com audiodescrição para este título agora. Reproduzindo a versão normal.")
-            }
+            // A escolha entre a versão com audiodescrição e a versão comum é
+            // decisão interna do app: não interrompe a reprodução com avisos.
             playing = PlayRequest(
                 url = s.url,
                 title = title,

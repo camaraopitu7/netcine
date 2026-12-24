@@ -4,6 +4,7 @@ package com.lumen.app.ui
 
 import android.view.LayoutInflater
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
@@ -45,6 +46,7 @@ import com.lumen.app.R
 import com.lumen.app.TrailerClip
 import com.lumen.app.TrailerSources
 import kotlinx.coroutines.delay
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Liga a barra de progresso e os controles do trailer ao player que está tocando.
@@ -113,11 +115,19 @@ fun TrailerPlayer(
     val context = LocalContext.current
     val shownCb by rememberUpdatedState(onShown)
     val failedCb by rememberUpdatedState(onFailed)
+    // Páginas vizinhas pré-carregadas (playing = false) não repetem a resolução:
+    // economiza rede e só repete quando o clipe está de fato em primeiro plano.
+    val playingNow by rememberUpdatedState(playing)
     var stream by remember(clip.id) { mutableStateOf(TrailerSources.cached(clip.id)) }
     var failed by remember(clip.id) { mutableStateOf(false) }
+    var attempt by remember(clip.id) { mutableStateOf(0) }
+    var retries by remember(clip.id) { mutableStateOf(0) }
+    var rendered by remember(clip.id, attempt) { mutableStateOf(false) }
+    val faultLock = remember(stream, attempt) { AtomicBoolean(false) }
 
-    // Falha de rede/link: passa para o próximo clipe na hora (o seguinte já está
-    // pré-resolvido), sem reiniciar o mesmo clipe e dobrar a espera.
+    // Falha passageira (cookie/token vencido, oscilação de rede, quadro travado):
+    // resolve de novo com endereço novo uma vez antes de pular o clipe. Só depois
+    // de duas falhas seguidas o clipe sai da vez.
     fun failClip() {
         if (failed) return
         failed = true
@@ -125,11 +135,30 @@ fun TrailerPlayer(
         failedCb?.invoke()
     }
 
-    LaunchedEffect(clip.id) {
+    fun handleFault() {
+        if (!faultLock.compareAndSet(false, true)) return
+        if (retries < 1 && playingNow) {
+            retries += 1
+            TrailerSources.reset(clip.id)
+            stream = null
+            attempt += 1
+        } else {
+            failClip()
+        }
+    }
+
+    LaunchedEffect(clip.id, attempt) {
         if (stream == null && !failed) {
-            val r = TrailerSources.resolve(clip)
+            // Em primeiro plano ignora o bloqueio curto deixado por um aquecimento
+            // em segundo plano que falhou.
+            val began = System.currentTimeMillis()
+            val r = TrailerSources.resolve(clip, force = true)
             if (r != null) {
                 stream = r
+            } else if (System.currentTimeMillis() - began < 4_500L) {
+                // Recusa rápida (cookie/token vencido): vale repetir uma vez com
+                // endereço novo. Um tempo esgotado não se repete para não dobrar a espera.
+                handleFault()
             } else {
                 failClip()
             }
@@ -157,7 +186,8 @@ fun TrailerPlayer(
     if (s == null) {
         // Enquanto o endereço do vídeo é resolvido, mostra um indicador discreto
         // sobre a capa. Antes a tela ficava parada sem nenhum sinal de progresso.
-        if (!failed) {
+        // Nas páginas vizinhas pré-carregadas (sem reprodução) a capa fica limpa.
+        if (!failed && playing) {
             Box(modifier, contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(
                     color = Color.White.copy(alpha = 0.85f),
@@ -221,11 +251,12 @@ fun TrailerPlayer(
     DisposableEffect(exo, clip.id) {
         val l = object : Player.Listener {
             override fun onRenderedFirstFrame() {
+                rendered = true
                 shownCb()
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                failClip()
+                handleFault()
             }
         }
         exo.addListener(l)
@@ -257,6 +288,8 @@ fun TrailerPlayer(
                     stalled += 1_000L
                     val limit = if (frozen) 5_000L else 7_000L
                     if (stalled >= limit) {
+                        // Travar quadro/buffer já custou segundos: vai para o próximo
+                        // clipe em vez de recomeçar o mesmo e dobrar a espera.
                         failClip()
                         break
                     }
@@ -282,28 +315,39 @@ fun TrailerPlayer(
         }
     }
 
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            (LayoutInflater.from(ctx).inflate(R.layout.player_texture, null, false) as PlayerView).apply {
-                useController = false
-                // O vídeo é só imagem: se a view aceitar foco, as setas do controle da TV
-                // ficam presas nela em vez de seguir para os botões da tela.
-                isFocusable = false
-                isFocusableInTouchMode = false
-                setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                // Enquanto o primeiro quadro não chega, deixa a capa do título aparecer:
-                // nada de retângulo preto ou tela de erro no lugar do trailer.
-                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-                setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                if (zoom) resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            }
-        },
-        update = { v ->
-            if (v.player !== exo) v.player = exo
-            val mode = if (zoom) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
-            if (v.resizeMode != mode) v.resizeMode = mode
-        },
-        onRelease = { v -> v.player = null },
-    )
+    Box(modifier) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                (LayoutInflater.from(ctx).inflate(R.layout.player_texture, null, false) as PlayerView).apply {
+                    useController = false
+                    // O vídeo é só imagem: se a view aceitar foco, as setas do controle da TV
+                    // ficam presas nela em vez de seguir para os botões da tela.
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    // Enquanto o primeiro quadro não chega, deixa a capa do título aparecer:
+                    // nada de retângulo preto ou tela de erro no lugar do trailer.
+                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    if (zoom) resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                }
+            },
+            update = { v ->
+                if (v.player !== exo) v.player = exo
+                val mode = if (zoom) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                if (v.resizeMode != mode) v.resizeMode = mode
+            },
+            onRelease = { v -> v.player = null },
+        )
+        // O endereço já foi resolvido, mas o primeiro quadro ainda está chegando:
+        // um indicador discreto evita a capa parecer parada por falha.
+        if (!rendered && playing) {
+            CircularProgressIndicator(
+                color = Color.White.copy(alpha = 0.85f),
+                strokeWidth = 2.dp,
+                modifier = Modifier.align(Alignment.Center).size(28.dp),
+            )
+        }
+    }
 }
