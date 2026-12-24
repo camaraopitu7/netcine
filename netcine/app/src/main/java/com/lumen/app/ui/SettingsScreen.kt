@@ -54,7 +54,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -343,18 +342,17 @@ private fun DeveloperCard(onGithub: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                "RNϟ",
+                "RN®",
                 color = Color.White,
                 fontFamily = FontFamily.Serif,
-                fontStyle = FontStyle.Italic,
                 fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
+                fontSize = 12.sp,
                 maxLines = 1,
             )
         }
         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
             Text(
-                "Desenvolvedor do Netcine",
+                "Desenvolvido por Camarão Pitu 7",
                 color = Color.White,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -584,7 +582,7 @@ Para funcionar, o app se conecta a serviços de terceiros: os add-ons que você 
 
 Você pode apagar tudo removendo o perfil ou limpando os dados do app nas configurações do Android."""
 
-private const val TERMS = """O Netcine é um aplicativo para organizar e assistir conteúdo oferecido por add-ons compatíveis com o protocolo do Stremio. O app não hospeda nem distribui vídeos.
+private const val TERMS = """O Netcine é um aplicativo para organizar e assistir conteúdo oferecido por add-ons compatíveis com o protocolo do Stremio. O desenvolvedor não hospeda, não distribui e não armazena conteúdo protegido por direitos autorais.
 
 Você escolhe quais add-ons instalar e é responsável por usar apenas conteúdo que tenha direito de assistir, respeitando as leis e os termos de cada serviço.
 

@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Apoie o Netcine</title>
+  <meta name="theme-color" content="#000000">
+  <link rel="icon" href="favicon.ico">
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #000;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 24px;
+    }
+    main {
+      width: 100%;
+      max-width: 320px;
+      text-align: center;
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 22px;
+      font-weight: 600;
+    }
+    .sub {
+      margin: 0 0 22px;
+      color: #9a9a9a;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .qr {
+      display: inline-block;
+      background: #fff;
+      border-radius: 14px;
+      padding: 10px;
+    }
+    .qr img {
+      display: block;
+      width: 220px;
+      height: 220px;
+      border-radius: 8px;
+    }
+    .label {
+      margin: 20px 0 0;
+      color: #b3b3b3;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: .1em;
+    }
+    button {
+      margin-top: 10px;
+      width: 100%;
+      padding: 14px 16px;
+      border: 1px solid #2a2a2a;
+      border-radius: 12px;
+      background: #e50914;
+      border-color: #e50914;
+      color: #fff;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:active { opacity: .85; }
+    button.done {
+      background: #1f7a4d;
+      border-color: #1f7a4d;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Apoie o Netcine</h1>
+    <p class="sub">O Netcine é gratuito, sem anúncios e sem conta.<br>Se quiser apoiar o projeto, use o QR Code ou copie a chave Pix.</p>
+    <div class="qr">
+      <img src="pix_qr.png" alt="QR code Pix para apoiar o Netcine">
+    </div>
+    <p class="label">Chave Pix</p>
+    <button id="copy" type="button">Copiar chave Pix</button>
+  </main>
+  <script>
+    (function () {
+      var part1 = 'a67f039e-098e-';
+      var part2 = '4d27-9eef-bbcc5b2cf40b';
+      function pixKey() { return part1 + part2; }
+
+      function legacyCopy(text) {
+        var area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.top = '-9999px';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.focus();
+        area.select();
+        var ok = false;
+        try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+        document.body.removeChild(area);
+        return ok;
+      }
+
+      var button = document.getElementById('copy');
+      var timer = 0;
+
+      button.addEventListener('click', function () {
+        var text = pixKey();
+        function finish(ok) {
+          button.textContent = ok ? 'Chave Pix copiada' : 'Não foi possível copiar';
+          button.classList.toggle('done', ok);
+          clearTimeout(timer);
+          timer = setTimeout(function () {
+            button.textContent = 'Copiar chave Pix';
+            button.classList.remove('done');
+          }, 2400);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () { finish(true); }, function () {
+            finish(legacyCopy(text));
+          });
+        } else {
+          finish(legacyCopy(text));
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
