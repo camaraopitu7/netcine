@@ -136,14 +136,24 @@ class ClipsUiTest {
             android.os.SystemClock.sleep(50)
         }
         var feedSize = 0
-        instrumentation.runOnMainSync { feedSize = vm.clipFeed.size }
+        var firstTitle = ""
+        var secondTitle = ""
+        instrumentation.runOnMainSync {
+            feedSize = vm.clipFeed.size
+            vm.clipFeed.getOrNull(0)?.let { firstTitle = vm.title(it) }
+            vm.clipFeed.getOrNull(1)?.let { secondTitle = vm.title(it) }
+        }
         assertTrue("feed de clipes ficou com $feedSize item(ns)", feedSize >= 2)
+        assertTrue("primeiro título vazio", firstTitle.isNotBlank())
+        assertTrue("segundo título vazio", secondTitle.isNotBlank())
+        assertTrue("títulos repetidos: $firstTitle / $secondTitle", firstTitle != secondTitle)
         compose.setContent { ClipsScreen(vm) }
         compose.waitUntil(8_000L) {
-            compose.onAllNodesWithText("Filme Alfa Teste", substring = true)
-                .fetchSemanticsNodes().isNotEmpty()
+            runCatching {
+                compose.onNodeWithText(firstTitle, substring = true).assertIsDisplayed()
+            }.isSuccess
         }
-        compose.onNodeWithText("Filme Alfa Teste", substring = true).assertIsDisplayed()
+        compose.onNodeWithText(firstTitle, substring = true).assertIsDisplayed()
         assertTrue(
             compose.onAllNodesWithText("Sem trailer disponível para este título.", substring = true)
                 .fetchSemanticsNodes().isEmpty(),
@@ -151,9 +161,9 @@ class ClipsUiTest {
         compose.onRoot().performTouchInput { swipeUp() }
         compose.waitUntil(8_000L) {
             runCatching {
-                compose.onNodeWithText("Filme Beta Teste", substring = true).assertIsDisplayed()
+                compose.onNodeWithText(secondTitle, substring = true).assertIsDisplayed()
             }.isSuccess
         }
-        compose.onNodeWithText("Filme Beta Teste", substring = true).assertIsDisplayed()
+        compose.onNodeWithText(secondTitle, substring = true).assertIsDisplayed()
     }
 }
