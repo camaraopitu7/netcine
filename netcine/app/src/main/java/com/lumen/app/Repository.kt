@@ -159,9 +159,7 @@ class Repository(private val context: Context) {
     private val gate = Semaphore(8)
 
     // As fontes têm fila própria: não ficam atrás dos catálogos da tela inicial.
-    // Oito por vez evita rajadas de conexões em rede móvel sem atrasar o link direto
-    // (os add-ons de link direto vêm primeiro na lista).
-    private val streamGate = Semaphore(8)
+    private val streamGate = Semaphore(10)
 
     // O tempo começa a contar depois da vez na fila: um add-on que esperou a vez
     // ainda ganha os seus segundos, e o limite vale para a chamada de verdade.

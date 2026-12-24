@@ -465,21 +465,6 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
-                        } else if (activeClip == null && !quickPending && !vm.trailerPending(m) && !Artwork.isChannel(m)) {
-                            // Nenhum trailer carregou (rede oscilou ou a fonte recusou):
-                            // a capa deixa de parecer apenas parada e oferece nova tentativa.
-                            Text(
-                                "Tentar trailer",
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(Color.Black.copy(alpha = 0.45f))
-                                    .bounceClick { vm.retryTrailer(m) }
-                                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                            )
                         }
                     }
                 }
@@ -696,13 +681,9 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                 ) { i -> EpisodeRow(vm, m, eps[i], i + 1) }
             } else if (tab == 2) {
                 if (trailers.isEmpty()) item {
-                    val pending = vm.trailerPending(m)
                     Text(
-                        if (pending) "Procurando trailers…" else "Nenhum trailer disponível para este título. Toque para tentar de novo.",
-                        color = Muted,
-                        modifier = Modifier.padding(16.dp).then(
-                            if (pending) Modifier else Modifier.clickable { vm.retryTrailer(m) },
-                        ),
+                        if (vm.trailerPending(m)) "Procurando trailers…" else "Nenhum trailer disponível para este título.",
+                        color = Muted, modifier = Modifier.padding(16.dp),
                     )
                 }
                 items(

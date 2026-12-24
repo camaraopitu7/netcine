@@ -1700,9 +1700,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Já resolve o primeiro endereço para o trailer abrir rápido. */
+    /** Já resolve o primeiro endereço (e o reserva, em paralelo) para o trailer abrir rápido. */
     private fun prefetchTrailerStreams(list: List<TrailerClip>) {
-        list.take(1).forEach { clip ->
+        list.take(2).forEach { clip ->
             viewModelScope.launch(safeHandler) {
                 awaitPlaybackIdle()
                 runCatching { TrailerSources.resolve(clip) }
