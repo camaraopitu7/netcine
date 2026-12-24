@@ -78,8 +78,8 @@ object TrailerSources {
     private val inflight = ConcurrentHashMap<String, CompletableDeferred<TrailerStream?>>()
     // Falha recente evita repetir à toa em segundo plano, mas dura pouco: um
     // timeout de rede não pode condenar um trailer válido por vários minutos.
-    private const val FAILED_TTL_MS = 20_000L
-    private const val RESOLVE_TIMEOUT_MS = 8_000L
+    private const val FAILED_TTL_MS = 60_000L
+    private const val RESOLVE_TIMEOUT_MS = 6_000L
     private val filmstripCache = LruCache<String, Bitmap>(6)
     private val filmstripFailed = ConcurrentHashMap<String, Long>()
 
@@ -669,11 +669,11 @@ object TrailerSources {
     }
 
     /** Resolve o endereço tocável de um clipe (HLS do Dailymotion ou MP4 do Archive). */
-    suspend fun resolve(clip: TrailerClip, force: Boolean = false): TrailerStream? {
+    suspend fun resolve(clip: TrailerClip): TrailerStream? {
         while (true) {
             cached(clip.id)?.let { return it }
             val bad = failedAt[clip.id]
-            if (!force && bad != null && System.currentTimeMillis() - bad < FAILED_TTL_MS) return null
+            if (bad != null && System.currentTimeMillis() - bad < FAILED_TTL_MS) return null
             val mine = CompletableDeferred<TrailerStream?>()
             val prev = inflight.putIfAbsent(clip.id, mine)
             if (prev != null) {

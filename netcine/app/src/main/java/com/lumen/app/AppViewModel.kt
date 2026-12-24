@@ -22,6 +22,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
@@ -1359,10 +1360,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val isSeries = m.type == "series"
         val sem = Semaphore(6)
         // null = falha/timeout de rede; lista vazia = consulta respondeu sem vídeos.
+        // Teto curto: uma consulta lenta não pode segurar o trailer da tela.
         suspend fun search(q: String, limit: Int = 8): List<TrailerClip>? =
             sem.withPermit {
                 try {
-                    withTimeoutOrNull(5_000) { TrailerSources.searchDailymotion(q, limit) }
+                    withTimeoutOrNull(2_600) { TrailerSources.searchDailymotion(q, limit) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -1372,52 +1374,67 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val known = Titles.titleSearchNames(m.name)
         // A localização do título roda em paralelo, mas não segura o caminho feliz.
         val aliasJob = async { aliasesFor(m, year) }
-        // Caminho feliz: uma única busca pelo nome do próprio título já costuma
-        // trazer o trailer dublado, sem esperar as outras consultas nem ocupar a
-        // fila de rede à toa.
-        val primaryQuery = dubQueries(m.name).first()
-        val primaryRaw = search(primaryQuery, 8)
-        val firstKnown = known.ifEmpty { listOf(m.name) }
         val collected = ArrayList<TrailerClip>()
-        if (primaryRaw != null) {
-            collected += primaryRaw
-            val ranked = rankedRelevant(collected, firstKnown, year, isSeries, ::ok)
-            if (ranked.any { isDubbed(it) }) {
-                aliasJob.cancel()
-                return@coroutineScope labelClips(bestLanguageClips(ranked).take(3))
+        var anyOk = false
+        // Dispara as consultas da rodada em paralelo e devolve assim que uma delas
+        // trouxer clipe dublado relevante; as demais são canceladas para liberar a
+        // fila de rede dos próximos títulos.
+        suspend fun runRound(queries: List<String>, names: List<String>): List<TrailerClip>? =
+            coroutineScope {
+                if (queries.isEmpty()) return@coroutineScope null
+                val results = Channel<List<TrailerClip>?>(Channel.UNLIMITED)
+                val jobs = queries.map { q -> launch { results.send(search(q, 8)) } }
+                var early: List<TrailerClip>? = null
+                var received = 0
+                while (received < queries.size && early == null) {
+                    val raw = results.receive()
+                    received++
+                    if (raw != null) {
+                        anyOk = true
+                        collected += raw
+                    }
+                    val ranked = rankedRelevant(collected, names, year, isSeries, ::ok)
+                    if (ranked.any { isDubbed(it) }) {
+                        early = labelClips(bestLanguageClips(ranked).take(3))
+                        jobs.forEach { it.cancel() }
+                    }
+                }
+                early
             }
+        // Caminho feliz: as formas do próprio nome já trazem o dublado sem esperar
+        // localização nem consultas extras.
+        val baseQueries = dubQueries(m.name).distinct()
+        val firstKnown = known.ifEmpty { listOf(m.name) }
+        runRound(baseQueries, firstKnown)?.let { hits ->
+            aliasJob.cancel()
+            return@coroutineScope hits
+        }
+        // Nenhuma busca de base respondeu (rede fora/instável): falha curta em vez
+        // de repetir o mesmo problema em mais rodadas.
+        if (!anyOk) {
+            aliasJob.cancel()
+            return@coroutineScope null
         }
         awaitPlaybackIdle()
-        // Sem dublado na primeira busca: completa pelas outras formas do próprio
-        // nome e pelos nomes localizados do título, em paralelo.
+        // Sem dublado nas buscas do próprio nome: completa pelos nomes localizados.
         val aliases = aliasJob.await()
         val aliasNames = aliases.drop(1)
             .filter { SearchRank.norm(it) != SearchRank.norm(m.name) }
             .take(3)
-        val restBaseQueries = dubQueries(m.name).drop(1)
+        val baseSet = baseQueries.toSet()
         val aliasQueries = aliasNames.take(2).flatMap { dubQueries(it) }
-        val stage2Queries = (restBaseQueries + aliasQueries).distinct().take(8)
-        val stage2 = if (stage2Queries.isEmpty()) emptyList() else coroutineScope {
-            stage2Queries.map { q -> async { search(q, 8) } }.awaitAll()
-        }
-        var anyOk = primaryRaw != null || stage2.any { it != null }
-        stage2.forEach { r -> r?.let { collected += it } }
+            .distinct().filterNot { it in baseSet }
+        runRound(aliasQueries, aliases)?.let { return@coroutineScope it }
         var list = rankedRelevant(collected, aliases, year, isSeries, ::ok)
-        if (list.none { isDubbed(it) } && anyOk) {
-            awaitPlaybackIdle()
-            // Ainda sem dublado: busca por cenas/clássicos e pelo último alias.
-            val moreQueries = (dubQueries(m.name, extra = true) + aliasNames.drop(2).flatMap { dubQueries(it) })
-                .distinct().filterNot { it in stage2Queries || it == primaryQuery }.take(8)
-            val extra = coroutineScope {
-                moreQueries.map { q -> async { search(q, 8) } }.awaitAll()
-            }
-            if (extra.any { it != null }) anyOk = true
-            extra.forEach { r -> r?.let { collected += it } }
-            list = rankedRelevant(collected, aliases, year, isSeries, ::ok)
+        if (list.any { isDubbed(it) }) {
+            return@coroutineScope labelClips(bestLanguageClips(list).take(3))
         }
-        // Nenhuma consulta respondeu: sinaliza falha passageira em vez de tratar
-        // como "este título não tem trailer".
-        if (!anyOk) return@coroutineScope null
+        awaitPlaybackIdle()
+        // Ainda sem dublado: busca por cenas/clássicos e pelo último alias.
+        val moreQueries = (dubQueries(m.name, extra = true) + aliasNames.drop(2).flatMap { dubQueries(it) })
+            .distinct().filterNot { it in baseSet || it in aliasQueries }.take(8)
+        runRound(moreQueries, aliases)?.let { return@coroutineScope it }
+        list = rankedRelevant(collected, aliases, year, isSeries, ::ok)
         labelClips(bestLanguageClips(list).take(3))
     }
 
@@ -1432,6 +1449,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (cached.isNotEmpty()) {
                 if (trailerLists[key] !== cached) trailerLists[key] = cached
                 trailerMissAt.remove(key)
+                trailerMissTtl.remove(key)
                 if (trailerCache[key].isNullOrBlank()) trailerCache[key] = cached.firstOrNull()?.id ?: ""
                 return
             }
@@ -1508,7 +1526,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             queries.take(24).map { (q, season) ->
                 async {
                     val clips = sem.withPermit {
-                        runCatching { withTimeoutOrNull(5_000) { TrailerSources.searchDailymotion(q, 8) } }
+                        runCatching { withTimeoutOrNull(2_800) { TrailerSources.searchDailymotion(q, 8) } }
                             .getOrNull().orEmpty()
                     }
                     season to clips
@@ -1595,6 +1613,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         trailerLists[key]?.firstOrNull()?.let { c ->
             trailerCache[key] = c.id
             trailerMissAt.remove(key)
+            trailerMissTtl.remove(key)
             return
         }
         // Lista já escolhida antes (mesmo depois de fechar o app): abre na hora e
@@ -1622,6 +1641,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     trailerLists[key] = list
                     trailerCache[key] = list.first().id
                     trailerMissAt.remove(key)
+                    trailerMissTtl.remove(key)
                     TrailerSources.saveList(key, list)
                     // Já resolve o endereço do vídeo enquanto a tela de detalhes monta.
                     prefetchTrailerStreams(list)
@@ -1635,6 +1655,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (id != null) {
                         trailerCache[key] = id
                         trailerMissAt.remove(key)
+                        trailerMissTtl.remove(key)
                     } else {
                         markTrailerMiss(key)
                     }
@@ -1652,7 +1673,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Já resolve o primeiro endereço (e o reserva, em paralelo) para o trailer abrir rápido. */
     private fun prefetchTrailerStreams(list: List<TrailerClip>) {
         list.take(2).forEach { clip ->
-            viewModelScope.launch(safeHandler) { runCatching { TrailerSources.resolve(clip) } }
+            viewModelScope.launch(safeHandler) {
+                awaitPlaybackIdle()
+                runCatching { TrailerSources.resolve(clip) }
+            }
         }
     }
 
@@ -1680,7 +1704,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val key = trailerKey(m)
         if (!warmedTrailers.add(key)) {
             // Já aquecido: garante só o endereço, caso o trailer já tenha chegado.
-            trailerClip(m)?.let { c -> viewModelScope.launch(safeHandler) { runCatching { TrailerSources.resolve(c) } } }
+            trailerClip(m)?.let { c ->
+                viewModelScope.launch(safeHandler) {
+                    awaitPlaybackIdle()
+                    runCatching { TrailerSources.resolve(c) }
+                }
+            }
             return
         }
         viewModelScope.launch(safeHandler) {
@@ -1697,6 +1726,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (c == null) {
                 warmedTrailers.remove(key)
             } else {
+                awaitPlaybackIdle()
                 runCatching { TrailerSources.resolve(c) }
             }
         }
@@ -2419,7 +2449,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun probeClip(m: Meta): Int {
         val key = trailerKey(m)
         try {
-            withTimeoutOrNull(7_000) { loadTrailer(m) }
+            withTimeoutOrNull(5_000) { loadTrailer(m) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -2512,7 +2542,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     out.take(4).forEach { m ->
                         trailerClip(m)?.let { c ->
                             if (TrailerSources.cached(c.id) == null) {
-                                viewModelScope.launch(safeHandler) { runCatching { TrailerSources.resolve(c) } }
+                                viewModelScope.launch(safeHandler) {
+                                    awaitPlaybackIdle()
+                                    runCatching { TrailerSources.resolve(c) }
+                                }
                             }
                         }
                     }
@@ -3623,13 +3656,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Só continua depois que o player principal sai da frente (rede livre para o
-     * vídeo), mas por pouco tempo: um player ocupado não pode prender para sempre
-     * a busca de trailers em segundo plano.
+     * vídeo). Enquanto um filme/episódio abre ou toca, nada de busca de trailer
+     * em segundo plano disputando rede e processamento com ele.
      */
     private suspend fun awaitPlaybackIdle() {
-        withTimeoutOrNull(1_500L) {
-            while (playbackBusy()) delay(200)
-        }
+        while (playbackBusy()) delay(200)
     }
 
     private suspend fun resumeWaiting(force: Boolean = false) {
