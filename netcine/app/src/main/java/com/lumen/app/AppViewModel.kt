@@ -145,8 +145,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var homeRows by mutableStateOf<List<HomeRow>>(emptyList()); private set
     var homeLoading by mutableStateOf(true); private set
     // Fileiras editoriais canônicas (JSON estático): ficam no topo da Home e
-    // servem de catálogo de emergência mesmo sem add-ons.
+    // servem de catálogo de emergência mesmo sem add-ons. Só entram quando há
+    // add-on externo instalado (sem add-ons de conteúdo, a Home fica vazia).
     private var canonicalRows: List<HomeRow> = emptyList()
+    private var canonicalRefreshJob: Job? = null
+    private fun editorialEnabled(): Boolean = addons.any { !it.builtin }
     var homeFilter by mutableStateOf<String?>(null)    // null, "series", "movie", "list"
     // Estado da abertura preservado ao trocar de aba: não recria o destaque nem
     // as linhas "Porque você..." a cada volta ao Início.
@@ -1574,9 +1577,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * continua acontecendo só nos detalhes, sem inundar a rede durante o swipe.
      */
     fun preloadClips(items: List<Meta>) {
-        // O clipe atual ganha também a rodada completa (dublado); os próximos
-        // ficam prontos com a rodada curta para a troca ser instantânea.
-        items.forEachIndexed { i, m -> warmTrailer(m, fast = true, upgrade = i == 0) }
+        // Só a rodada curta: a busca completa (dublado) fica para os detalhes e
+        // para o clipe já aberto, para a rolagem não virar enxurrada de buscas.
+        items.forEach { m -> warmTrailer(m, fast = true) }
     }
 
     /** Esquenta um título no foco da TV (controle remoto) sem esperar a abertura do detalhe. */
@@ -2497,7 +2500,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // Primeiro as linhas guardadas: a tela acende preenchida, sem esqueleto cinza.
             // A junção canônica varre centenas de títulos e fica fora da thread principal.
             val cachedRaw = runCatching { repo.cachedHomeRows(addons) }.getOrDefault(emptyList())
-            val editorial = runCatching { repo.canonicalRows() }.getOrDefault(emptyList())
+            val editorial = if (editorialEnabled()) {
+                runCatching { repo.canonicalRows() }.getOrDefault(emptyList())
+            } else emptyList()
             val cachedRows = withContext(Dispatchers.Default) {
                 CanonicalCatalog.mergeInto(editorial, dedupeHomeRows(cachedRaw))
             }
@@ -2529,6 +2534,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Atualiza o catálogo editorial em segundo plano sem segurar a Home. */
+    private fun refreshCanonicalInBackground() {
+        if (!editorialEnabled()) return
+        if (canonicalRefreshJob?.isActive == true) return
+        val job = viewModelScope.launch(safeHandler) {
+            val started = System.currentTimeMillis()
+            val refreshed = runCatching { repo.refreshCanonicalCatalog() }.getOrNull()
+            if (!refreshed.isNullOrEmpty()) {
+                val oldTitles = canonicalRows.map { it.title }.toSet()
+                val addonPart = homeRows.filter { it.title !in oldTitles }
+                canonicalRows = refreshed
+                val merged = withContext(Dispatchers.Default) {
+                    CanonicalCatalog.mergeInto(canonicalRows, addonPart)
+                }
+                homeRows = merged
+                PerfMetrics.record("home.canonical_refresh_ms", System.currentTimeMillis() - started)
+            }
+        }
+        canonicalRefreshJob = job
+        job.invokeOnCompletion { if (canonicalRefreshJob === job) canonicalRefreshJob = null }
+    }
+
     private fun reloadHomeOnly() {
         homeJob?.cancel()
         homeJob = viewModelScope.launch(safeHandler) { loadHome() }
@@ -2546,7 +2573,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         // Catálogo editorial canônico: disponível na hora (arquivo em disco ou
         // embutido no APK) e mesclado no topo das fileiras dos add-ons.
-        canonicalRows = runCatching { repo.canonicalRows() }.getOrDefault(emptyList()).ifEmpty { canonicalRows }
+        if (editorialEnabled()) {
+            canonicalRows = runCatching { repo.canonicalRows() }.getOrDefault(emptyList()).ifEmpty { canonicalRows }
+        } else {
+            canonicalRows = emptyList()
+        }
         var firstRowsRecorded = false
         val cachedState = if (homeRows.isEmpty()) {
             runCatching { repo.cachedHomeState(addons) }.getOrNull()
@@ -2583,12 +2614,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         var lastEmit = 0L
         val toFetch = refs.withIndex().filter { (i, _) -> i !in skip }
-        val refreshedEditorial = coroutineScope {
-            val refreshEditorial = async {
-                runCatching {
-                    withTimeoutOrNull(1_800) { repo.refreshCanonicalCatalog() }
-                }.getOrNull()
-            }
+        // A revalidação do JSON estático roda fora do caminho crítico: a Home
+        // já abriu com o cache/asset e é atualizada quando o arquivo novo chegar.
+        refreshCanonicalInBackground()
+        coroutineScope {
             toFetch.forEach { (i, ref) ->
                 launch {
                     val raw = runCatching { repo.fetchCatalog(ref) }.getOrDefault(emptyList())
@@ -2616,11 +2645,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
-            refreshEditorial.await()
-        }
-        if (!refreshedEditorial.isNullOrEmpty()) {
-            canonicalRows = refreshedEditorial
-            PerfMetrics.record("home.canonical_refresh_ms", System.currentTimeMillis() - began)
         }
         val finalSnap = done.toSortedMap().values.toList()
         val finalRows = withContext(Dispatchers.Default) {
