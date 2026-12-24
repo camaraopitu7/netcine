@@ -13,12 +13,12 @@ val tvVersionName = providers.gradleProperty("netcine.tv.versionName").get()
 // libtorrent4j: o motor de torrent do app. As classes Java vêm do Maven Central;
 // os binários nativos (.so) vêm nos jars android-arm/android-arm64, dentro de lib/,
 // e precisam ser copiados para jniLibs para entrarem no APK.
-val torrentNative by configurations.creating {
+val torrentNative = configurations.create("torrentNative") {
     isCanBeConsumed = false
     isCanBeResolved = true
 }
 val torrentJniRoot = layout.buildDirectory.dir("generated/torrentJniLibs")
-val extractTorrentNative by tasks.registering(Copy::class) {
+val extractTorrentNative = tasks.register<Copy>("extractTorrentNative") {
     // Provider resolvido só na execução, depois das dependências declaradas.
     from(torrentNative.elements.map { jars -> jars.map { zipTree(it.asFile) } })
     include("lib/arm64-v8a/**", "lib/armeabi-v7a/**")
@@ -127,7 +127,7 @@ android {
 
     sourceSets {
         getByName("main") {
-            jniLibs.srcDir(java.io.File(torrentJniRoot.get().asFile, "lib"))
+            jniLibs.srcDir(torrentJniRoot.get().asFile.resolve("lib"))
         }
     }
 }
