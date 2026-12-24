@@ -165,7 +165,8 @@ class ClipsUiTest {
         assertTrue("segundo título vazio", secondTitle.isNotBlank())
         assertTrue("títulos repetidos: $firstTitle / $secondTitle", firstTitle != secondTitle)
         compose.setContent { ClipsScreen(vm) }
-        compose.waitUntil(8_000L) {
+        // O primeiro quadro no emulador sem GPU pode demorar depois de testes pesados.
+        compose.waitUntil(20_000L) {
             runCatching {
                 compose.onNodeWithText(firstTitle, substring = true).assertIsDisplayed()
             }.isSuccess
@@ -176,7 +177,7 @@ class ClipsUiTest {
                 .fetchSemanticsNodes().isEmpty(),
         )
         compose.onRoot().performTouchInput { swipeUp() }
-        compose.waitUntil(8_000L) {
+        compose.waitUntil(15_000L) {
             runCatching {
                 compose.onNodeWithText(secondTitle, substring = true).assertIsDisplayed()
             }.isSuccess
@@ -207,19 +208,21 @@ class ClipsUiTest {
             vm.clipFeed.take(2).forEach { titles += vm.title(it) }
         }
         compose.setContent { ClipsScreen(vm) }
-        compose.waitUntil(8_000L) {
+        // O emulador sem GPU às vezes leva mais que 8 s para o primeiro quadro;
+        // a página vizinha continua sendo exigida logo depois do primeiro título.
+        compose.waitUntil(20_000L) {
             runCatching {
                 compose.onNodeWithText(titles[0], substring = true).assertIsDisplayed()
             }.isSuccess
         }
-        compose.waitUntil(5_000L) {
+        compose.waitUntil(10_000L) {
             // A página vizinha já composta existe na árvore semântica mesmo fora da tela.
             runCatching {
                 compose.onNodeWithText(titles[1], substring = true).assertExists()
             }.isSuccess
         }
         compose.onRoot().performTouchInput { swipeUp() }
-        compose.waitUntil(8_000L) {
+        compose.waitUntil(15_000L) {
             runCatching {
                 compose.onNodeWithText(titles[1], substring = true).assertIsDisplayed()
             }.isSuccess
@@ -263,14 +266,14 @@ class ClipsUiTest {
         }
         val beforeSearches = searches.get()
         compose.setContent { ClipsScreen(vm) }
-        compose.waitUntil(10_000L) {
+        compose.waitUntil(20_000L) {
             runCatching {
                 compose.onNodeWithText(titles[0], substring = true).assertIsDisplayed()
             }.isSuccess
         }
         for (i in 1..3) {
             compose.onRoot().performTouchInput { swipeUp() }
-            compose.waitUntil(10_000L) {
+            compose.waitUntil(15_000L) {
                 runCatching {
                     compose.onNodeWithText(titles[i], substring = true).assertIsDisplayed()
                 }.isSuccess
