@@ -37,6 +37,10 @@ class TrailerFlowTest {
         fake = FakeDailymotion { emptyList() }
         fake.start()
         val app = ApplicationProvider.getApplicationContext<Application>()
+        // Isola também o usuário salvo: um usuário deixado por outra classe faz
+        // o AppViewModel iniciar um reload paralelo que cancelaria o feed do teste.
+        app.getSharedPreferences("netcine_users", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences("lumen_users", android.content.Context.MODE_PRIVATE).edit().clear().commit()
         isolateAppAddonsForTests(app)
         instrumentation.runOnMainSync { vm = AppViewModel(app) }
     }
@@ -271,7 +275,7 @@ class TrailerFlowTest {
 
     @Test
     fun openingClipsUpgradesFallbackToDubbed() {
-        val name = "Clipe Dublado Teste"
+        val name = "Clipe Fallback Teste"
         fake.onSearch = { q ->
             if (q.contains("oficial dublado", ignoreCase = true) ||
                 q.contains("final dublado", ignoreCase = true)
