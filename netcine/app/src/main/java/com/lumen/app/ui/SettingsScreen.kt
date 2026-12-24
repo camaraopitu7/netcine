@@ -421,7 +421,7 @@ private fun SRow(
 }
 
 @Composable
-private fun SwitchBlue(checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchBlue(checked: Boolean, onChange: (Boolean) -> Unit) {
     Switch(
         checked = checked,
         onCheckedChange = onChange,

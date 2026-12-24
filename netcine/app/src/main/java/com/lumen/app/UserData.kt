@@ -47,6 +47,8 @@ data class UserData(
     val searches: List<String> = emptyList(),
     /** Títulos/séries com audiodescrição ativada (chave canônica do título, não do episódio). */
     val adTitles: Set<String> = emptySet(),
+    /** Títulos em que a pessoa desligou a audiodescrição mesmo com a opção global ligada. */
+    val adOffTitles: Set<String> = emptySet(),
     /** Avaliação por título: -1 não gostei, 1 gostei, 2 amei. */
     val ratings: Map<String, Int> = emptyMap(),
     /** Títulos cujo trailer o usuário assistiu, do mais recente para o mais antigo. */
@@ -104,6 +106,13 @@ data class UserData(
             val mapped = (byOld[raw] ?: byOld[raw.lowercase()])?.let { metaStateKey(it) }
             nextAd += mapped ?: normalizeStateKey(raw)
         }
+        val nextAdOff = LinkedHashSet<String>()
+        adOffTitles.forEach { raw ->
+            if (raw.isBlank()) return@forEach
+            val mapped = (byOld[raw] ?: byOld[raw.lowercase()])?.let { metaStateKey(it) }
+            nextAdOff += mapped ?: normalizeStateKey(raw)
+        }
+        nextAd.removeAll(nextAdOff)
         return copy(
             list = nextList,
             trailers = nextTrailers,
@@ -111,6 +120,7 @@ data class UserData(
             ratings = nextRatings,
             history = nextHist,
             adTitles = nextAd,
+            adOffTitles = nextAdOff,
         )
     }
 
@@ -119,6 +129,7 @@ data class UserData(
         o.put("name", name)
         o.put("ts", ts)
         o.put("adTitles", JSONArray(adTitles.toList().sorted()))
+        o.put("adOffTitles", JSONArray(adOffTitles.toList().sorted()))
         o.put("searches", JSONArray(searches))
         val rt = JSONObject()
         ratings.forEach { (k, v) -> rt.put(k, v) }
@@ -230,6 +241,7 @@ data class UserData(
                 history = hist,
                 searches = o.optJSONArray("searches")?.strList() ?: emptyList(),
                 adTitles = o.optJSONArray("adTitles")?.strList()?.toSet() ?: emptySet(),
+                adOffTitles = o.optJSONArray("adOffTitles")?.strList()?.toSet() ?: emptySet(),
                 ratings = o.optJSONObject("ratings")?.let { r -> r.keys().asSequence().associateWith { k -> r.optInt(k, 0) }.filterValues { it != 0 } } ?: emptyMap(),
             ).canonicalized()
         }

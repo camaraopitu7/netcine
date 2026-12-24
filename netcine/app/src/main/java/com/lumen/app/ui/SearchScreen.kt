@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -56,6 +57,8 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,6 +91,7 @@ import com.lumen.app.metaStateKey
 import com.lumen.app.searchCardInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 
 private class SearchRow(val title: String, val items: List<Meta>, val titleMeta: Meta? = null)
@@ -402,7 +406,7 @@ fun SearchScreen(vm: AppViewModel) {
                         Text("Nada encontrado para “${vm.query}”.", color = Muted, modifier = Modifier.padding(13.dp).padding(top = 12.dp))
                     }
                     items(uniqueRows, key = { "row_" + it.title }, contentType = { "category" }) { row ->
-                        CategoryRow(row, vm)
+                        CategoryRow(row, vm, vm.query)
                     }
                 }
             }
@@ -416,8 +420,46 @@ fun SearchScreen(vm: AppViewModel) {
  * ficam exatamente do mesmo tamanho, lado a lado.
  */
 @Composable
-private fun CategoryRow(row: SearchRow, vm: AppViewModel) {
+private fun CategoryRow(row: SearchRow, vm: AppViewModel, query: String) {
     val landscape = row.items.count { Artwork.isChannel(it) } > row.items.size / 2
+    val listState = rememberLazyListState()
+    val topKey = row.items.firstOrNull()?.let { metaKey(it) }.orEmpty()
+    // A LazyRow guarda como âncora o item que estava visível. Quando os add-ons
+    // respondem em etapas e um resultado mais relevante entra no começo, essa
+    // âncora antiga fica no índice 0 e esconde o novo melhor resultado à esquerda.
+    // Voltamos ao início nesses refinamentos, mas nunca durante uma rolagem manual.
+    var userMoved by remember { mutableStateOf(false) }
+    var autoScroll by remember { mutableStateOf(false) }
+    var lastQuery by remember { mutableStateOf(query) }
+    var lastTop by remember { mutableStateOf(topKey) }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to listState.firstVisibleItemIndex }
+            .collect { (scrolling, index) ->
+                if (scrolling && !autoScroll) userMoved = true
+                else if (!scrolling && index == 0) userMoved = false
+            }
+    }
+    LaunchedEffect(query, topKey) {
+        val queryChanged = query != lastQuery
+        val topChanged = topKey != lastTop
+        lastQuery = query
+        lastTop = topKey
+        if (queryChanged || (topChanged && !userMoved)) {
+            if (queryChanged) userMoved = false
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                autoScroll = true
+                try {
+                    listState.scrollToItem(0)
+                    // Deixa o snapshotFlow observar o fim da rolagem automática antes
+                    // de voltar a tratar qualquer rolagem como gesto da pessoa.
+                    withFrameNanos { }
+                } finally {
+                    autoScroll = false
+                }
+            }
+            userMoved = false
+        }
+    }
     Column(Modifier.fillMaxWidth().padding(top = 22.dp)) {
         val heading = row.titleMeta?.let { "Parecidos com ${vm.title(it)}" } ?: row.title
         Text(
@@ -432,6 +474,7 @@ private fun CategoryRow(row: SearchRow, vm: AppViewModel) {
                 else -> maxWidth * 0.28f
             }
             LazyRow(
+                state = listState,
                 contentPadding = PaddingValues(horizontal = if (BuildConfig.TV) 48.dp else 13.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.TV) 16.dp else 6.dp),
             ) {

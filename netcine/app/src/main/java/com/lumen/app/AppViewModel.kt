@@ -82,6 +82,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var wifiOnlyPlay by mutableStateOf(appSettings.wifiOnlyPlay); private set
     var wifiOnlyDownload by mutableStateOf(appSettings.wifiOnlyDownload); private set
     var notificationsOn by mutableStateOf(appSettings.notifications); private set
+    /** Audiodescrição ligada neste aparelho (desligada por padrão; segue a opção do sistema). */
+    var adOn by mutableStateOf(appSettings.adDescription); private set
+    fun changeAdMode(v: Boolean) {
+        if (adOn == v) return
+        adOn = v
+        appSettings.adDescription = v
+        viewModelScope.launch(safeHandler) {
+            runCatching { repo.syncAdAddons(v) }
+            clearStreamCaches()
+            reload()
+        }
+    }
     fun changeWifiOnlyPlay(v: Boolean) { wifiOnlyPlay = v; appSettings.wifiOnlyPlay = v }
     fun changeWifiOnlyDownload(v: Boolean) {
         wifiOnlyDownload = v
@@ -282,42 +294,45 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Abre o menu de perfil sem animação (usado ao voltar de Configurações, Conta ou Ajuda). */
     var profileSheetInstant by mutableStateOf(false)
 
-    /** Audiodescrição ligada para este título/série (escolha feita no menu do player). */
+    /**
+     * Audiodescrição ligada para este título/série: escolha feita no menu do
+     * player ou, sem escolha explícita, a opção global do aparelho/app.
+     */
     fun isAdTitle(m: Meta): Boolean {
-        val u = user ?: return false
-        fun aliases(x: Meta): Set<String> = buildSet {
+        val u = user ?: return adOn
+        val keys = adAliases(u, m)
+        if (hasAdMark(u.adTitles, keys)) return true
+        return adOn && !hasAdMark(u.adOffTitles, keys)
+    }
+
+    /** Chaves canônicas do título/série, incluindo o registro salvo no perfil quando houver. */
+    private fun adAliases(u: UserData, m: Meta): Set<String> = buildSet {
+        fun addMeta(x: Meta) {
             add(metaStateKey(x))
             Artwork.imdbId(x.id)?.let { add("imdb:${it.lowercase()}"); add(it) }
             add(x.id)
             add(normalizeStateKey(x.id))
         }
-        val target = aliases(m)
-        fun matches(x: Meta): Boolean {
-            val own = aliases(x)
-            return u.adTitles.any { it in target || it in own || normalizeStateKey(it) in target || normalizeStateKey(it) in own }
-        }
-        if (matches(m)) return true
-        val saved = (u.list + u.trailers + u.ratedTitles).firstOrNull { sameTitle(it.toMeta(), m) }?.toMeta()
-            ?: u.history.values.firstOrNull { sameTitle(it.toMeta(), m) }?.toMeta()
-            ?: return false
-        return matches(saved)
+        addMeta(m)
+        (u.list + u.trailers + u.ratedTitles).firstOrNull { sameTitle(it.toMeta(), m) }?.toMeta()?.let { addMeta(it) }
+        u.history.values.firstOrNull { sameTitle(it.toMeta(), m) }?.toMeta()?.let { addMeta(it) }
     }
+
+    private fun hasAdMark(marks: Set<String>, keys: Set<String>): Boolean =
+        marks.any { it in keys || normalizeStateKey(it) in keys }
 
     /** Guarda a escolha de audiodescrição do título aberto; na série vale para todos os episódios. */
     fun setAdForCurrentTitle(on: Boolean) {
         val m = curMeta ?: return
         val key = metaStateKey(m)
-        val raw = normalizeStateKey(m.id)
         update { u ->
-            val saved = (u.list + u.trailers + u.ratedTitles).firstOrNull { sameTitle(it.toMeta(), m) }
-            val history = u.history.values.firstOrNull { sameTitle(it.toMeta(), m) }
-            val variants = setOfNotNull(
-                key, raw,
-                saved?.let { metaStateKey(it.toMeta()) }, saved?.let { normalizeStateKey(it.id) },
-                history?.let { metaStateKey(it.toMeta()) }, history?.let { normalizeStateKey(it.id) },
+            val variants = adAliases(u, m) + key + normalizeStateKey(m.id)
+            val restAd = u.adTitles.filterNot { it in variants || normalizeStateKey(it) in variants }
+            val restOff = u.adOffTitles.filterNot { it in variants || normalizeStateKey(it) in variants }
+            u.copy(
+                adTitles = if (on) (restAd + key).toSet() else restAd.toSet(),
+                adOffTitles = if (on) restOff.toSet() else (restOff + key).toSet(),
             )
-            val rest = u.adTitles.filterNot { it in variants || normalizeStateKey(it) in variants }
-            u.copy(adTitles = if (on) (rest + key).toSet() else rest.toSet())
         }
     }
 

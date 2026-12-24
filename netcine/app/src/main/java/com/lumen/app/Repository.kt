@@ -57,6 +57,15 @@ const val CNCVERSE = "https://cncverse.dpdns.org/u/p_0w1h8kl2m1r1eu/manifest.jso
 // Catálogos e links com faixa em português (inclusive caminhos "pt_Português.m3u8").
 const val IRACEMAFLIX = "https://iracemaflix-addon.eu.cc/manifest.json"
 
+// Fontes extras de terceiros que devolvem MP4 diretos e podem trazer faixa de
+// audiodescrição. Ficam fora dos padrões e só são ativadas com a opção de
+// audiodescrição ligada; ao desligar, só o que foi instalado por aqui sai.
+const val HYPER = "https://hyper.stravo.site/local/manifest.json"
+const val STREMY = "https://stremy.eu/manifest.json"
+const val TARBOOSH = "https://tarboosh.wixct.cc/manifest.json"
+private const val AD_PACK_VERSION = 1
+private val AD_ADDONS = listOf(HYPER, STREMY, TARBOOSH)
+
 // Os padrões atuais: só fontes que respondem e ajudam de verdade na busca,
 // nos catálogos ou na reprodução. Add-ons de torrent sem debrid e os que
 // respondiam vazio/erro saíram da lista padrão (seguem instaláveis pelo catálogo).
@@ -129,6 +138,9 @@ class Repository(private val context: Context) {
             if (IRACEMAFLIX !in urls) save(urls + IRACEMAFLIX)
             prefs.edit().putBoolean("stream_defaults_116", true).apply()
         }
+        // O pacote de audiodescrição segue a opção do aparelho/app: só entra
+        // quando ligada e nunca é instalado em quem está com ela desligada.
+        syncAdAddons(AppSettings(context).adDescription)
     }
 
     // Muitos add-ons ao mesmo tempo podem derrubar a rede do celular. Seis por vez
@@ -223,7 +235,49 @@ class Repository(private val context: Context) {
 
     fun remove(transportUrl: String) {
         save(installedUrls().filter { it != transportUrl })
+        val auto = adAutoUrls()
+        if (transportUrl in auto) {
+            val kept = auto.filter { it != transportUrl }
+            prefs.edit().putString("ad_auto_addons", JSONArray(kept).toString()).apply()
+        }
         prefs.edit().remove(cacheKey(transportUrl)).apply()
+    }
+
+    private fun adAutoUrls(): List<String> {
+        val raw = prefs.getString("ad_auto_addons", null) ?: return emptyList()
+        return try { JSONArray(raw).strList() } catch (e: Exception) { emptyList() }
+    }
+
+    /**
+     * Instala ou remove o pacote extra de audiodescrição conforme a opção do
+     * aparelho/app. Só remove os add-ons que este pacote instalou sozinho:
+     * os que a pessoa instalou por conta própria permanecem.
+     */
+    fun syncAdAddons(enabled: Boolean) {
+        val urls = installedUrls()
+        val auto = adAutoUrls()
+        if (enabled) {
+            if (prefs.getInt("ad_pack_version", 0) == AD_PACK_VERSION) return
+            val added = AD_ADDONS.filter { it !in urls }
+            if (added.isNotEmpty()) save(urls + added)
+            val autoNext = (auto + added).distinct()
+            prefs.edit()
+                .putString("ad_auto_addons", JSONArray(autoNext).toString())
+                .putInt("ad_pack_version", AD_PACK_VERSION)
+                .apply()
+        } else {
+            // Só sai o que o pacote marcou como instalado automaticamente; o que
+            // a pessoa instalou por conta própria permanece.
+            if (auto.isNotEmpty()) {
+                val kept = urls.filter { it !in auto }
+                if (kept.size != urls.size) save(kept)
+                auto.forEach { prefs.edit().remove(cacheKey(it)).apply() }
+            }
+            prefs.edit()
+                .putString("ad_auto_addons", "[]")
+                .putInt("ad_pack_version", 0)
+                .apply()
+        }
     }
 
     /**

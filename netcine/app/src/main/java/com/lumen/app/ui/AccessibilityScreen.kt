@@ -86,14 +86,38 @@ fun AccessibilityScreen(vm: AppViewModel) {
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(AccessRowBg)
                     .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.width(36.dp)) { LIcon("access", Color.White, 26.dp, stroke = 1.6f) }
+                Column(Modifier.weight(1f).padding(start = 4.dp, end = 8.dp)) {
+                    Text("Audiodescrição", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (vm.adOn) {
+                            "Ligada. O player procura faixas de audiodescrição reais e prioriza as obras que as oferecem. " +
+                                "Fontes extras de terceiros ficam ativas só enquanto esta opção estiver ligada."
+                        } else {
+                            "Desligada. O player usa o áudio normal. Ao ligar, fontes extras de terceiros que podem " +
+                                "oferecer audiodescrição são ativadas e saem de novo se você desligar."
+                        },
+                        color = AccessSubGray,
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                SwitchBlue(vm.adOn) { vm.changeAdMode(it) }
+            }
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(AccessRowBg)
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.Top,
             ) {
                 Box(Modifier.width(36.dp).padding(top = 2.dp)) { LIcon("access", Color.White, 26.dp, stroke = 1.6f) }
                 Column(Modifier.weight(1f).padding(start = 4.dp)) {
                     Text("Audiodescrição no player", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "A audiodescrição é escolhida no próprio player, em Idioma e legendas. " +
-                            "Quando a fonte tem essa faixa, ela aparece como “Português (Áudio Descrição)” ao lado de “Português”. " +
+                        "A faixa de audiodescrição é escolhida no próprio player, em Idioma e legendas. " +
+                            "Quando a fonte tem essa faixa, ela aparece como “Português - Audiodescrição” ao lado de “Português”. " +
                             "Ao aplicar, a escolha fica salva para o filme ou para todos os episódios da série.",
                         color = AccessSubGray,
                         fontSize = 15.sp,
