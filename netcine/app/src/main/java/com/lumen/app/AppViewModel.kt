@@ -2579,7 +2579,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val skip = HashSet<Int>()
         refs.forEachIndexed { i, ref ->
             val age = ages[repo.rowTitle(ref)] ?: Long.MAX_VALUE
-            if (i in done && age <= SpeedTuning.catalogCache.softTtlMs) skip.add(i)
+            if (done.containsKey(i) && age <= SpeedTuning.catalogCache.softTtlMs) skip.add(i)
         }
         var lastEmit = 0L
         val toFetch = refs.withIndex().filter { (i, _) -> i !in skip }
