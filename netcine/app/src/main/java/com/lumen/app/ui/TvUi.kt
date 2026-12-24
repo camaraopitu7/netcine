@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -822,6 +823,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
         }
     }
     val activeClip = vm.trailerClip(m)
+    val quickPending = vm.trailerPending(m)
     val autoPreviewOn = ProfilePrefs.autoPreview(vm.user?.name)
     val trailerOn = activeClip != null && vm.playing == null
     LaunchedEffect(activeClip?.id, trailerOn, autoPreviewOn) {
@@ -907,6 +909,28 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                         fit = Artwork.isChannel(m) || m.background.isNullOrBlank(),
                         plainDark = Artwork.isChannel(m),
                     )
+                    if (activeClip == null) {
+                        if (quickPending) {
+                            CircularProgressIndicator(
+                                color = Color.White.copy(alpha = 0.85f),
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.align(Alignment.Center).size(30.dp),
+                            )
+                        } else {
+                            Text(
+                                "Tentar trailer",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(Color(0xCC1B1B1B))
+                                    .bounceClick { vm.retryTrailer(m) }
+                                    .padding(horizontal = 22.dp, vertical = 12.dp),
+                            )
+                        }
+                    }
                     if (trailerOn && activeClip != null) {
                         Box(Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f / 9f)) {
                             // Antes de apertar o play, a capa do título fica à mostra (nenhum

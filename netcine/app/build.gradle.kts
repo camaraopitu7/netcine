@@ -18,10 +18,15 @@ val torrentNative = configurations.create("torrentNative") {
     isCanBeResolved = true
 }
 val torrentJniRoot = layout.buildDirectory.dir("generated/torrentJniLibs")
+// Só o job do emulador passa esta propriedade: o APK de debug de teste fica sem
+// bibliotecas nativas arm (o emulador é x86_64) e o release não é afetado.
+val emulatorTestAbi = (project.findProperty("netcine.testAbi") as String?) == "x86_64"
 val extractTorrentNative = tasks.register<Copy>("extractTorrentNative") {
-    // Provider resolvido só na execução, depois das dependências declaradas.
-    from(torrentNative.elements.map { jars -> jars.map { zipTree(it.asFile) } })
-    include("lib/arm64-v8a/**", "lib/armeabi-v7a/**")
+    if (!emulatorTestAbi) {
+        // Provider resolvido só na execução, depois das dependências declaradas.
+        from(torrentNative.elements.map { jars -> jars.map { zipTree(it.asFile) } })
+        include("lib/arm64-v8a/**", "lib/armeabi-v7a/**")
+    }
     includeEmptyDirs = false
     into(torrentJniRoot)
 }
@@ -44,9 +49,11 @@ android {
         targetSdk = 36
         versionCode = phoneVersionCode
         versionName = phoneVersionName
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += if (emulatorTestAbi) listOf("x86_64")
+            else listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
@@ -172,4 +179,14 @@ dependencies {
     implementation("dev.chrisbanes.haze:haze-blur:2.2.0")
     implementation("dev.chrisbanes.haze:haze-blur-materials:2.2.0")
     implementation("dev.chrisbanes.haze:haze-glass:2.2.0")
+
+    // Testes: regras de trailer na JVM e fluxo completo no emulador Android.
+    testImplementation("junit:junit:4.13.2")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2025.10.01"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core-ktx:1.6.1")
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

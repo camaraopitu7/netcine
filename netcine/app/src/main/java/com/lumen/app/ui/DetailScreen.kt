@@ -396,6 +396,31 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                             plainDark = Artwork.isChannel(m),
                         )
                         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.6f to Color.Transparent, 1f to Color.Black)))
+                        // Enquanto o trailer principal é procurado, ou quando não há
+                        // resultado, a capa ganha um aviso claro e um botão para tentar
+                        // de novo em vez de ficar só como imagem parada.
+                        if (activeClip == null) {
+                            if (quickPending) {
+                                CircularProgressIndicator(
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.align(Alignment.Center).size(30.dp),
+                                )
+                            } else {
+                                Text(
+                                    "Tentar trailer",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .background(Color(0xAA1B1B1B))
+                                        .bounceClick { vm.retryTrailer(m) }
+                                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                                )
+                            }
+                        }
                         if (trailerOn && activeClip != null) {
                             val videoMod = if (BuildConfig.TV) Modifier.align(Alignment.Center).height(430.dp).aspectRatio(16f / 9f)
                             else Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f / 9f)
@@ -681,10 +706,28 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                 ) { i -> EpisodeRow(vm, m, eps[i], i + 1) }
             } else if (tab == 2) {
                 if (trailers.isEmpty()) item {
-                    Text(
-                        if (vm.trailerPending(m)) "Procurando trailers…" else "Nenhum trailer disponível para este título.",
-                        color = Muted, modifier = Modifier.padding(16.dp),
-                    )
+                    Column(
+                        Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            if (vm.trailerPending(m)) "Procurando trailers…" else "Nenhum trailer disponível para este título.",
+                            color = Muted,
+                        )
+                        if (!vm.trailerPending(m)) {
+                            Text(
+                                "Tentar trailer",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(Color(0xFF2B2B2B))
+                                    .bounceClick { vm.retryTrailer(m) }
+                                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                            )
+                        }
+                    }
                 }
                 items(
                     count = trailers.size,

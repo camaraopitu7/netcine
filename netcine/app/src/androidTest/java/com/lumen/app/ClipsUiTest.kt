@@ -1,0 +1,147 @@
+package com.lumen.app
+
+import androidx.compose.ui.test.and
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.lumen.app.ui.ClipsScreen
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Tela de Clipes com ViewModel real e Dailymotion simulado: mostra o primeiro
+ * clipe (com HLS local gerado no workflow) e avança para o próximo título.
+ */
+@RunWith(AndroidJUnit4::class)
+class ClipsUiTest {
+    @get:Rule val compose = createComposeRule()
+    private lateinit var fake: FakeDailymotion
+    private lateinit var vm: AppViewModel
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+
+    private fun readAsset(path: String): ByteArray? = runCatching {
+        instrumentation.context.assets.open(path).use { it.readBytes() }
+    }.getOrNull()
+
+    @Before
+    fun setUp() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        TrailerSources.resetForTest(clearPrefs = true)
+        ctx.getSharedPreferences("netcine_users", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        val users = UserStore(ctx)
+        users.save(UserData("Teste"), addToKnown = true)
+        users.lastUser = "Teste"
+        users.signedOut = false
+        fake = FakeDailymotion { emptyList() }
+        fake.start()
+        instrumentation.runOnMainSync { vm = AppViewModel(ctx as android.app.Application) }
+    }
+
+    @After
+    fun tearDown() {
+        fake.shutdown()
+    }
+
+    @Test
+    fun clipsScreenShowsTrailerItemAndAdvancesToNext() {
+        assumeTrue("fixture HLS ausente", readAsset("hls/index.m3u8") != null)
+        val names = listOf("Primeiro Clipe Teste", "Segundo Clipe Teste")
+        fake.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl?.encodedPath.orEmpty()
+                if (path == "/videos") {
+                    val q = request.requestUrl?.queryParameter("search").orEmpty()
+                    val hit = names.firstOrNull { q.contains(it, ignoreCase = true) }
+                    val arr = JSONArray()
+                    if (hit != null) {
+                        arr.put(
+                            FakeVideo(
+                                id = "ui-${names.indexOf(hit)}",
+                                title = "$hit Trailer Oficial",
+                                language = "en",
+                                owner = "Canal Comum",
+                            ).toJson(),
+                        )
+                    }
+                    return MockResponse().setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(JSONObject().put("list", arr).toString())
+                }
+                if (path.startsWith("/player/metadata/video/")) {
+                    val master = fake.server.url("/hls/index.m3u8").toString()
+                    val json = JSONObject().put(
+                        "qualities",
+                        JSONObject().put(
+                            "auto",
+                            JSONArray().put(
+                                JSONObject().put("type", "application/x-mpegURL").put("url", master),
+                            ),
+                        ),
+                    ).put("duration", 3)
+                    return MockResponse().setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(json.toString())
+                }
+                if (path.startsWith("/hls/")) {
+                    val bytes = readAsset(path.removePrefix("/"))
+                    if (bytes == null) return MockResponse().setResponseCode(404)
+                    val type = if (path.endsWith(".m3u8")) "application/vnd.apple.mpegurl" else "video/MP2T"
+                    return MockResponse().setResponseCode(200)
+                        .setHeader("Content-Type", type)
+                        .setBody(okio.Buffer().write(bytes))
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+        val metas = names.mapIndexed { i, n ->
+            metaFor(n, 200 + i).copy(poster = "https://example.invalid/poster$i.jpg")
+        }
+        instrumentation.runOnMainSync {
+            assertNotNull(vm.user)
+            vm.refreshClipFeed(metas, vm.user!!)
+        }
+        val end = android.os.SystemClock.uptimeMillis() + 15_000L
+        while (android.os.SystemClock.uptimeMillis() < end) {
+            var size = 0
+            instrumentation.runOnMainSync { size = vm.clipFeed.size }
+            if (size >= 2) break
+            android.os.SystemClock.sleep(50)
+        }
+        compose.setContent { ClipsScreen(vm) }
+        val firstShown = hasText("Primeiro Clipe Teste", substring = true) and isDisplayed()
+        val secondShown = hasText("Segundo Clipe Teste", substring = true) and isDisplayed()
+        compose.waitUntil(8_000L) {
+            compose.onAllNodes(firstShown).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(compose.onAllNodes(firstShown).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(
+            compose.onAllNodes(hasText("Sem trailer disponível para este título.", substring = true))
+                .fetchSemanticsNodes().isEmpty(),
+        )
+        // O segundo clipe ainda não está na tela antes de avançar.
+        assertTrue(compose.onAllNodes(secondShown).fetchSemanticsNodes().isEmpty())
+        compose.onRoot().performTouchInput { swipeUp() }
+        compose.waitUntil(8_000L) {
+            compose.onAllNodes(secondShown).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(compose.onAllNodes(secondShown).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(compose.onAllNodes(firstShown).fetchSemanticsNodes().isEmpty())
+    }
+}

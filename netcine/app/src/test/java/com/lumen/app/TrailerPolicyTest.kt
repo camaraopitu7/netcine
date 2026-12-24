@@ -1,0 +1,134 @@
+package com.lumen.app
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Regras puras de seleção de trailer: idioma, título certo e rejeição de conteúdo errado. */
+class TrailerPolicyTest {
+    private fun clip(
+        id: String,
+        title: String,
+        description: String? = null,
+        duration: Int = 130,
+        language: String? = null,
+        owner: String = "Canal Comum",
+        verified: Boolean = false,
+        views: Long = 10L,
+    ) = TrailerClip(
+        id = id,
+        title = title,
+        sourceTitle = title,
+        description = description,
+        durationSeconds = duration,
+        source = "Dailymotion",
+        language = language,
+        owner = owner,
+        verified = verified,
+        views = views,
+    )
+
+    @Test
+    fun dubbedFromSmallChannelBeatsVerifiedOriginal() {
+        val dubbed = clip(
+            "dm:dub", "Duna Trailer Dublado", language = "en", owner = "Canal Pequeno",
+            verified = false, views = 12,
+        )
+        val original = clip(
+            "dm:orig", "Duna Official Trailer", language = "en", owner = "Warner Bros",
+            verified = true, views = 5_000_000,
+        )
+        val aliases = listOf("Duna", "Dune")
+        val ranked = TrailerPolicy.bestLanguageClips(
+            TrailerPolicy.rankedRelevant(listOf(original, dubbed), aliases, "2021", false) { true },
+        )
+        assertEquals("dm:dub", ranked.first().id)
+        assertTrue(TrailerPolicy.isDubbed(ranked.first()))
+        assertEquals(3, TrailerPolicy.languageTier(ranked.first()))
+    }
+
+    @Test
+    fun originalIsAcceptedAsFallbackWhenNoDubbedExists() {
+        val original = clip(
+            "dm:orig", "Oppenheimer - Official Trailer", language = "en",
+            owner = "Canal Desconhecido", verified = false, views = 4,
+        )
+        val aliases = listOf("Oppenheimer")
+        assertTrue(TrailerPolicy.clipRelevant(aliases, original, "2023", false))
+        val ranked = TrailerPolicy.bestLanguageClips(
+            TrailerPolicy.rankedRelevant(listOf(original), aliases, "2023", false) { true },
+        )
+        assertEquals(1, ranked.size)
+        assertEquals("dm:orig", ranked.first().id)
+        assertEquals(1, TrailerPolicy.languageTier(ranked.first()))
+        assertFalse(TrailerPolicy.isDubbed(ranked.first()))
+    }
+
+    @Test
+    fun untrustedChannelWithLowViewsIsNotRejected() {
+        val fromSmallChannel = clip(
+            "dm:small", "Jurassic Park Trailer Dublado", owner = "x9i4hg6",
+            verified = false, views = 37,
+        )
+        assertTrue(TrailerPolicy.clipRelevant(listOf("Jurassic Park"), fromSmallChannel, "1993", false))
+        assertEquals(3, TrailerPolicy.languageTier(fromSmallChannel))
+    }
+
+    @Test
+    fun languagePriorityIsDubbedThenPortugueseThenOriginalWithoutSpanish() {
+        val dubbed = clip("dm:1", "Matrix Trailer Dublado")
+        val ptSub = clip("dm:2", "Matrix Trailer Legendado", language = "pt")
+        val original = clip("dm:3", "Matrix Official Trailer", language = "en")
+        val spanish = clip("dm:4", "Matrix Tráiler Oficial en Español", language = "es")
+        val ordered = TrailerPolicy.bestLanguageClips(listOf(original, spanish, ptSub, dubbed))
+        assertEquals(listOf("dm:1", "dm:2", "dm:3"), ordered.map { it.id })
+        assertEquals(-1, TrailerPolicy.languageTier(spanish))
+        assertFalse(TrailerPolicy.clipRelevant(listOf("Matrix"), spanish, "1999", false))
+    }
+
+    @Test
+    fun parodyFanEditAndSummaryAreRejected() {
+        val aliases = listOf("Duna")
+        val parody = clip("dm:p", "Duna Trailer Paródia")
+        val fanEdit = clip("dm:f", "Duna Fan Edit Trailer")
+        val summary = clip("dm:s", "Duna Resumo do Filme")
+        val reaction = clip("dm:r", "Duna Trailer Reação")
+        listOf(parody, fanEdit, summary, reaction).forEach { c ->
+            assertFalse(c.id, TrailerPolicy.clipRelevant(aliases, c, "2021", false))
+        }
+    }
+
+    @Test
+    fun wrongTitleWrongYearAndWrongPartAreRejected() {
+        assertFalse(
+            TrailerPolicy.clipRelevant(
+                listOf("Duna"), clip("dm:x", "Duna: Parte Dois Trailer Oficial"), "2021", false,
+            ),
+        )
+        assertFalse(
+            TrailerPolicy.clipRelevant(
+                listOf("Duna"), clip("dm:y", "Duna Trailer Oficial 1984"), "2021", false,
+            ),
+        )
+        assertFalse(
+            TrailerPolicy.clipRelevant(
+                listOf("Duna"), clip("dm:z", "Interestelar Trailer Oficial"), "2014", false,
+            ),
+        )
+    }
+
+    @Test
+    fun clickbaitCharacterNameFromOtherFranchiseIsRejected() {
+        val fake = clip("dm:cb", "Vingadores Trailer Dublado | Thor Loki Batman")
+        assertFalse(TrailerPolicy.clipRelevant(listOf("Vingadores: Ultimato"), fake, "2019", false))
+    }
+
+    @Test
+    fun spanishDetectionCoversAccentsLanguageAndWords() {
+        assertTrue(TrailerPolicy.isSpanishClip(clip("dm:e1", "Película Tráiler Oficial")))
+        assertTrue(TrailerPolicy.isSpanishClip(clip("dm:e2", "Avance exclusivo doblado al castellano")))
+        assertTrue(TrailerPolicy.isSpanishClip(clip("dm:e3", "Duna Trailer Oficial", language = "es")))
+        assertFalse(TrailerPolicy.isSpanishClip(clip("dm:e4", "Duna Trailer Dublado", language = "pt")))
+    }
+}

@@ -70,7 +70,7 @@ object ClipCurator {
      * Ordena os candidatos (já sem os títulos vistos) para o feed de clipes.
      * [ranked] vem do Recs.rank, com o gosto da pessoa e o que ela está assistindo.
      */
-    fun pick(ranked: List<Meta>, u: UserData, now: Long = System.currentTimeMillis(), limit: Int = 36): List<Meta> {
+    fun pick(ranked: List<Meta>, u: UserData, now: Long = System.currentTimeMillis(), limit: Int = 96): List<Meta> {
         if (ranked.isEmpty()) return emptyList()
         val watching = currentlyWatching(u)
         val cal = Calendar.getInstance()

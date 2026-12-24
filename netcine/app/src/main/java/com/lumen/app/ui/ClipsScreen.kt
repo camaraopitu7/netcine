@@ -95,8 +95,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun ClipsScreen(vm: AppViewModel) {
     val u = vm.user ?: return
+    // Sem teto fixo: o feed cresce conforme os trailers são confirmados e a
+    // paginação acompanha a lista inteira (o próximo clipe já vem pré-aquecido).
     val picks = remember(vm.clipFeed) {
-        vm.clipFeed.filter { it.poster != null || it.background != null }.take(30)
+        vm.clipFeed.filter { it.poster != null || it.background != null }
     }
     val loading = vm.homeLoading || vm.clipsLoading
     val retryFocus = remember { FocusRequester() }
@@ -292,7 +294,9 @@ fun ClipsScreen(vm: AppViewModel) {
                 )
                 // Sem trailer para este título: passa sozinho para o próximo, sem parar a pessoa numa tela vazia.
                 if (current && clip == null && !vm.trailerPending(m)) {
-                    LaunchedEffect(m.id) {
+                    // Também reage quando o feed cresce: um título sem trailer não
+                    // pode prender a tela quando os próximos clipes acabam de chegar.
+                    LaunchedEffect(m.id, picks.size) {
                         delay(1_500)
                         if (state.currentPage == page && page + 1 < picks.size) state.animateScrollToPage(page + 1)
                     }

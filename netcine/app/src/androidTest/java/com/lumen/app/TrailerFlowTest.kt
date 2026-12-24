@@ -1,0 +1,257 @@
+package com.lumen.app
+
+import android.app.Application
+import android.os.SystemClock
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Fluxo real do AppViewModel com o Dailymotion simulado no MockWebServer:
+ * escolha de idioma, fallback, single-flight, retry, upgrade para dublado e
+ * crescimento do feed de Clipes sem o teto antigo de 30 itens.
+ */
+@RunWith(AndroidJUnit4::class)
+class TrailerFlowTest {
+    private lateinit var fake: FakeDailymotion
+    private lateinit var vm: AppViewModel
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+
+    @Before
+    fun setUp() {
+        TrailerSources.resetForTest(clearPrefs = true)
+        fake = FakeDailymotion { emptyList() }
+        fake.start()
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        instrumentation.runOnMainSync { vm = AppViewModel(app) }
+    }
+
+    @After
+    fun tearDown() {
+        fake.shutdown()
+    }
+
+    private fun onMain(block: () -> Unit) = instrumentation.runOnMainSync(block)
+
+    private fun awaitUntil(timeoutMs: Long = 10_000L, condition: () -> Boolean): Boolean {
+        val end = SystemClock.uptimeMillis() + timeoutMs
+        while (SystemClock.uptimeMillis() < end) {
+            var ok = false
+            onMain { ok = condition() }
+            if (ok) return true
+            SystemClock.sleep(50)
+        }
+        var ok = false
+        onMain { ok = condition() }
+        return ok
+    }
+
+    private fun clipOf(m: Meta): TrailerClip? {
+        var out: TrailerClip? = null
+        onMain { out = vm.trailerClip(m) }
+        return out
+    }
+
+    private fun pendingOf(m: Meta): Boolean {
+        var out = true
+        onMain { out = vm.trailerPending(m) }
+        return out
+    }
+
+    @Test
+    fun dubbedFromUnknownChannelWinsOverVerifiedOfficial() = runBlocking {
+        val name = "Dublado Filme Teste"
+        fake.onSearch = { q ->
+            if (q.contains("dublado", ignoreCase = true)) {
+                listOf(
+                    FakeVideo(
+                        id = "dub1", title = "$name Trailer Dublado", language = "en",
+                        owner = "Canal Pequeno", verified = false, views = 7L,
+                    ),
+                )
+            } else {
+                listOf(
+                    FakeVideo(
+                        id = "orig1", title = "$name Official Trailer", language = "en",
+                        owner = "Warner Bros", verified = true, views = 5_000_000L,
+                    ),
+                )
+            }
+        }
+        val m = metaFor(name, 1)
+        vm.loadTrailer(m, fast = true)
+        val c = clipOf(m)
+        assertNotNull(c)
+        assertEquals("dm:dub1", c!!.id)
+        assertTrue(TrailerPolicy.isDubbed(c))
+    }
+
+    @Test
+    fun fallbackOriginalKeepsTrailerWhenNoDubbedExists() = runBlocking {
+        val name = "Original Filme Teste"
+        fake.onSearch = {
+            listOf(
+                FakeVideo(
+                    id = "orig2", title = "$name Trailer Oficial", language = "en",
+                    owner = "Canal Comum", verified = false, views = 4L,
+                ),
+            )
+        }
+        val m = metaFor(name, 2)
+        vm.loadTrailer(m, fast = true)
+        val c = clipOf(m)
+        assertNotNull(c)
+        assertEquals("dm:orig2", c!!.id)
+        assertFalse(TrailerPolicy.isDubbed(c))
+        assertEquals(1, TrailerPolicy.languageTier(c))
+        assertFalse(pendingOf(m))
+    }
+
+    @Test
+    fun spanishOnlyIsRejectedAndEndsLoading() = runBlocking {
+        val name = "Espanhol Filme Teste"
+        fake.onSearch = {
+            listOf(
+                FakeVideo(
+                    id = "es1", title = "$name Tráiler Oficial en Español", language = "es",
+                    owner = "Canal Español", verified = true, views = 900_000L,
+                ),
+            )
+        }
+        val m = metaFor(name, 3)
+        vm.loadTrailer(m, fast = true)
+        assertTrue(awaitUntil { !pendingOf(m) })
+        assertNull(clipOf(m))
+    }
+
+    @Test
+    fun concurrentLoadsShareOneSearchRequest() = runBlocking {
+        val name = "Single Flight Teste"
+        fake.onSearch = {
+            listOf(
+                FakeVideo(
+                    id = "sf1", title = "$name Trailer Oficial", language = "en",
+                    owner = "Canal Comum",
+                ),
+            )
+        }
+        val m = metaFor(name, 4)
+        fake.searchCount.set(0)
+        coroutineScope {
+            listOf(async { vm.loadTrailer(m, fast = true) }, async { vm.loadTrailer(m, fast = true) }).awaitAll()
+        }
+        // A rodada curta tem 4 consultas distintas; o segundo pedido aguarda o mesmo job.
+        assertEquals(4, fake.searchCount.get())
+        assertNotNull(clipOf(m))
+    }
+
+    @Test
+    fun retryAfterTemporaryFailureFindsTrailer() = runBlocking {
+        val name = "Retry Filme Teste"
+        fake.failSearches = true
+        val m = metaFor(name, 5)
+        vm.loadTrailer(m, fast = true)
+        assertTrue(awaitUntil { !pendingOf(m) })
+        assertNull(clipOf(m))
+
+        fake.failSearches = false
+        fake.onSearch = {
+            listOf(
+                FakeVideo(
+                    id = "retry1", title = "$name Trailer Oficial", language = "en",
+                    owner = "Canal Comum",
+                ),
+            )
+        }
+        onMain { vm.retryTrailer(m) }
+        assertTrue(awaitUntil { clipOf(m)?.id == "dm:retry1" })
+        assertEquals("dm:retry1", clipOf(m)?.id)
+    }
+
+    @Test
+    fun detailsUpgradeFallbackToDubbedInBackground() = runBlocking {
+        val name = "Melhora Dublada Teste"
+        fake.onSearch = { q ->
+            val dubbedQuery = q.contains("oficial dublado", ignoreCase = true) ||
+                q.contains("final dublado", ignoreCase = true)
+            if (dubbedQuery) {
+                listOf(
+                    FakeVideo(
+                        id = "upDub", title = "$name Trailer Oficial Dublado",
+                        language = "en", owner = "Canal Comum", views = 5L,
+                    ),
+                )
+            } else {
+                listOf(
+                    FakeVideo(
+                        id = "upOrig", title = "$name Trailer Oficial",
+                        language = "en", owner = "Canal Comum", views = 5L,
+                    ),
+                )
+            }
+        }
+        val m = metaFor(name, 6)
+        vm.loadTrailer(m, fast = true)
+        assertEquals("dm:upOrig", clipOf(m)?.id)
+        assertFalse(TrailerPolicy.isDubbed(clipOf(m)!!))
+
+        vm.loadTrailer(m, fast = false)
+        assertTrue(awaitUntil { clipOf(m)?.id == "dm:upDub" })
+        assertEquals("dm:upDub", clipOf(m)?.id)
+        assertTrue(TrailerPolicy.isDubbed(clipOf(m)!!))
+    }
+
+    @Test
+    fun clipsFeedPublishesFallbackAndGrowsBeyondThirty() {
+        val count = 34
+        val names = (1..count).map { "Feed Teste %02d".format(it) }
+        fake.onSearch = { q ->
+            val hit = names.firstOrNull { q.contains(it, ignoreCase = true) }
+            if (hit == null) emptyList() else listOf(
+                FakeVideo(
+                    id = "feed-${names.indexOf(hit)}",
+                    title = "$hit Trailer Oficial",
+                    language = "en",
+                    owner = "Canal Comum",
+                    views = 8L,
+                ),
+            )
+        }
+        val metas = names.mapIndexed { i, n -> metaFor(n, 100 + i) }
+        onMain { vm.refreshClipFeed(metas, UserData("Teste")) }
+        assertTrue(
+            awaitUntil(30_000L) {
+                var loading = true
+                var size = 0
+                onMain {
+                    loading = vm.clipsLoading
+                    size = vm.clipFeed.size
+                }
+                !loading && size >= count
+            },
+        )
+        val feed = mutableListOf<Meta>()
+        onMain { feed += vm.clipFeed }
+        assertTrue("feed deveria passar de 30, veio ${feed.size}", feed.size >= 31)
+        assertEquals(count, feed.size)
+        val first = feed.first()
+        val clip = clipOf(first)
+        assertNotNull(clip)
+        assertFalse(TrailerPolicy.isSpanishClip(clip!!))
+        assertTrue(TrailerPolicy.languageTier(clip) > 0)
+    }
+}

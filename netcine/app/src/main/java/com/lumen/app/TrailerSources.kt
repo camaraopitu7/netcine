@@ -59,6 +59,33 @@ class TrailerStream(
 object TrailerSources {
     private class Reply(val body: String, val setCookies: List<String>, val code: Int = 200)
 
+    private const val DEFAULT_DM_API = "https://api.dailymotion.com"
+    private const val DEFAULT_DM_WEB = "https://www.dailymotion.com"
+    @Volatile private var dmApiBase: String = DEFAULT_DM_API
+    @Volatile private var dmWebBase: String = DEFAULT_DM_WEB
+
+    /**
+     * Só para testes instrumentados: aponta as chamadas do Dailymotion ao
+     * MockWebServer local. Em produção os valores ficam nos padrões acima.
+     */
+    fun setEndpointsForTest(apiBase: String?, webBase: String?) {
+        dmApiBase = (apiBase ?: DEFAULT_DM_API).trimEnd('/')
+        dmWebBase = (webBase ?: DEFAULT_DM_WEB).trimEnd('/')
+    }
+
+    /** Limpa caches de memória e preferências de trailers entre testes. */
+    fun resetForTest(clearPrefs: Boolean = false) {
+        setEndpointsForTest(null, null)
+        queryCache.clear()
+        cache.clear()
+        failedAt.clear()
+        inflight.clear()
+        titleCache.clear()
+        filmstripCache.evictAll()
+        filmstripFailed.clear()
+        if (clearPrefs) prefs?.edit()?.clear()?.commit()
+    }
+
     // Cliente curto para busca e metadados. Os cookies são tratados na mão (viram
     // cabeçalho "Cookie" no player), porque o CDN do Dailymotion exige o cookie
     // emitido pelo próprio metadata junto com Referer e Origin.
@@ -575,7 +602,7 @@ object TrailerSources {
 
     private suspend fun fetchDailymotion(query: String, count: Int): List<TrailerClip>? =
         withContext(Dispatchers.IO) {
-            val url = "https://api.dailymotion.com/videos?search=${Uri.encode(query)}" +
+            val url = "$dmApiBase/videos?search=${Uri.encode(query)}" +
                 "&fields=id,title,description,duration,thumbnail_720_url,language,owner.screenname,owner.verified,views_total&limit=$count&sort=relevance"
             val req = Request.Builder()
                 .url(url)
@@ -771,7 +798,7 @@ object TrailerSources {
         // ao Dailymotion e tenta de novo com cookie novo antes de desistir.
         for (attempt in 0 until 2) {
             val req = Request.Builder()
-                .url("https://www.dailymotion.com/player/metadata/video/${Uri.encode(videoId)}")
+                .url("$dmWebBase/player/metadata/video/${Uri.encode(videoId)}")
                 .header("User-Agent", Http.PLAYER_UA)
                 .header("Accept", "application/json")
                 .header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")

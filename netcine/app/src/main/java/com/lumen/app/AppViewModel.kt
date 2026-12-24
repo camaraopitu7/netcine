@@ -18,6 +18,7 @@ import com.lumen.app.ui.dlLookOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -432,6 +433,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // trailer como "indisponível" por 10 minutos.
     private val trailerTransientRetryMs = 20 * 1000L
     private fun markTrailerMiss(key: String, retryMs: Long = trailerRetryMs) {
+        if (hasActiveTrailerJob(key)) return
         if (trailerCache[key].isNullOrEmpty() && trailerLists[key].isNullOrEmpty()) {
             trailerCache[key] = ""
             trailerLists[key] = emptyList()
@@ -451,9 +453,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     private val runtimeLoading = ConcurrentHashMap.newKeySet<String>()
     private val creditsLoading = ConcurrentHashMap.newKeySet<String>()
-    private val trailerQuickLoading = HashSet<String>()
-    private val trailerFullLoading = HashSet<String>()
+    private val trailerFullLoading = ConcurrentHashMap.newKeySet<String>()
     private val trailerFailedIds = ConcurrentHashMap<String, MutableSet<String>>()
+
+    // Single-flight real: todos os pedidos do mesmo título (feed, detalhes, TV)
+    // aguardam a mesma busca em vez de duplicar rede ou desistir depois de 7s.
+    private class TrailerJob(
+        val id: Long,
+        val full: Boolean,
+        val result: CompletableDeferred<List<TrailerClip>?>,
+        var job: Job? = null,
+    )
+    private val trailerJobs = HashMap<String, TrailerJob>()
+    private val trailerJobLock = Any()
+    private var trailerJobSeq = 0L
+    private val trailerFullAttempted = ConcurrentHashMap.newKeySet<String>()
+    private val trailerUpgrading = ConcurrentHashMap.newKeySet<String>()
 
     // O mesmo título pode vir de add-ons com ids diferentes; trailer, lista e
     // falhas usam a identidade canônica para reaproveitar o trabalho entre eles.
@@ -837,490 +852,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         queueOrWarmTranslations(todo)
     }
 
-    private fun clipRaw(c: TrailerClip): String = c.sourceTitle ?: c.title
-
-    private fun clipDesc(c: TrailerClip): String = SearchRank.norm(c.description.orEmpty())
-
-    private fun hasDubMark(t: String): Boolean =
-        t.contains("dublado") || t.contains("dublada") || t.contains("dublagem") ||
-            t.contains("dual audio") || t.contains("audio em portugues") ||
-            t.contains("audio portugues") || t.contains("audio em pt") ||
-            t.contains("audio pt br") || t.contains("em portugues") ||
-            t.contains("pt br") || t.contains("ptbr") ||
-            t.contains("versao brasileira") ||
-            Regex("\\bdub\\b").containsMatchIn(t)
-
-    /**
-     * O título (ou, quando o título omite, a descrição) indica áudio dublado em
-     * português? O campo language do Dailymotion é pouco confiável: canais
-     * marcam trailer dublado como "en" e trailer original como "pt".
-     */
-    private fun isDubbed(c: TrailerClip): Boolean {
-        val t = SearchRank.norm(clipRaw(c))
-        if (hasDubMark(t)) return true
-        if (t.contains("legendado") || t.contains("legendada") || t.contains("subtitled") ||
-            t.contains("original") || t.contains("vose")
-        ) return false
-        val d = clipDesc(c)
-        return hasDubMark(d)
-    }
-
-    /** O título da fonte indica português (dublado, legendado ou produção nacional)? */
-    private fun isPortugueseClip(c: TrailerClip): Boolean {
-        val lang = c.language.orEmpty()
-        if (lang.equals("pt", true) || lang.equals("por", true) || lang.equals("pt-br", true)) return true
-        val t = SearchRank.norm(clipRaw(c))
-        return t.contains("portugues") || t.contains("brasil") || t.contains("nacional") ||
-            t.contains("pt br") || t.contains("ptbr") || t.contains("dublado") ||
-            t.contains("dublada") || t.contains("dublagem") || t.contains("legendado") ||
-            t.contains("legendada")
-    }
-
-    /** Texto com marcas de espanhol (título, descrição ou idioma declarado). */
-    private fun isSpanishClip(c: TrailerClip): Boolean {
-        val raw = clipRaw(c).lowercase()
-        val t = SearchRank.norm(clipRaw(c))
-        val esWords = listOf("tráiler", "película", "español", "versión", "próximamente", "estreno", "doblaje")
-        if (raw.any { it in "áéíóúñü" } && esWords.any { raw.contains(it) }) return true
-        val marks = listOf(
-            "doblado", "doblada", "doblaje", "subtitulado", "subtitulada", "castellano",
-            "latino", "latina", "espanol", "espanola", "pelicula", "proximamente",
-            "estreno", "solo en cines", "avance", "trailer espanol", "en espanol",
-        )
-        if (marks.any { t.contains(it) }) return true
-        return c.language.equals("es", true) && !isPortugueseClip(c)
-    }
-
-    // Palavras que indicam o começo do "miolo" do vídeo (o nome do filme/série vem antes).
-    private val clipMarkers = setOf(
-        "trailer", "teaser", "avance", "previa", "previas", "dublado", "dublada", "dublagem",
-        "legendado", "legendada", "oficial", "official", "novo", "nova", "final", "hd", "4k",
-        "cine", "cinema", "estreia", "assistir", "online", "movie", "filme",
-    )
-    /** Marcadores que realmente iniciam o rótulo do clipe (o nome do título vem antes). */
-    private val clipHardMarkers = setOf(
-        "trailer", "teaser", "avance", "previa", "previas", "dublado", "dublada", "dublagem",
-        "legendado", "legendada", "assistir", "online", "estreia",
-    )
-    /** Palavras fracas que podem anteceder o marcador ("Novo Trailer", "Trailer Oficial"). */
-    private val clipWeakTail = setOf(
-        "novo", "nova", "final", "oficial", "official", "hd", "4k",
-        "dublado", "dublada", "dublagem", "legendado", "legendada",
-    )
-    private val clipExtra = setOf(
-        "temporada", "season", "parte", "part", "capitulo", "chapter", "episodio", "episode",
-        "volume", "vol", "nova", "novo", "new", "oficial", "official", "final", "hd", "4k",
-        "dublado", "legendado", "l", "e",
-    )
-    private val clipArticles = setOf("the", "a", "o", "os", "as", "um", "uma")
-    private val clipPartWords = setOf("parte", "part", "chapter", "capitulo", "volume", "vol")
-    private val clipPartRe = Regex("\\b(?:parte|part|chapter|capitulo|volume|vol)\\s+(\\d{1,2})\\b")
-    private val clipBad = listOf(
-        "resumo", "explicado", "parodia", "fan made", "fanmade", "review", "analise",
-        "react", "reaction", "reagindo", "reacao", "gameplay", "melhores momentos",
-        "teoria", "curiosidades", "erros de", "making of", "bastidores", "entrevista",
-        "podcast", "ao vivo", "trailer fals", "filme completo", "full movie", "compilado",
-        "compilation", "episodio completo", "episodios completos",
-        // Chama o espectador para o cinema/streaming em vez de ser só o trailer puro.
-        "data de estreia", "data de lancamento", "estreia dia", "estreia em",
-        "chega dia", "chega aos cinemas", "chega ao streaming",
-        "somente nos cinemas", "so nos cinemas", "apenas nos cinemas",
-        "vinheta", "chamada oficial", "divulgacao", "teaser de data", "date announcement",
-        "contagem regressiva", "countdown", "comunicado", "release date",
-        // Vídeos de canal/criador (muitos com a vinheta e a tela final do YouTube)
-        "se inscreva", "inscreva se", "deixe seu like", "deixa seu like", "deixe o like",
-        "da um like", "curta e compartilhe", "like e compartilhe", "compartilhe o video",
-        "ative o sininho", "sininho", "notificacoes", "no canal", "do canal", "nosso canal",
-        "meu canal", "youtube", "youtuber", "top 10", "top10", "assistir online",
-        "como baixar", "tutorial", "dublado completo", "trailer completo",
-        // Edições de fã, concept trailers, montagens e vídeos de análise/clickbait.
-        "fan edit", "fanedit", "fan trailer", "fan made trailer", "criado por fa", "criada por fa",
-        "feito por fa", "feita por fa", "edicao de fa", "concept trailer", "trailer conceitual",
-        "trailer conceito", "mashup", "recut", "reeditado", "re editado", "reedicao",
-        "breakdown", "analise do trailer", "trailer analisado", "explicando o trailer",
-        "final explicado", "ending explained", "easter egg", "easter eggs",
-        "cena pos creditos", "cenas pos creditos", "post creditos", "post credits",
-        "cena deletada", "cenas deletadas", "deleted scene", "vazamento", "leaked",
-        "rumor", "noticia", "novidade", "reagindo", "reacao ao trailer", "reacao trailer",
-        "primeira reacao", "assistindo o trailer", "comentando o trailer",
-        "voce nao viu", "voce nao percebeu", "nao acredito", "chocante", "surpreendente",
-        "inacreditavel", "imperdivel", "melhor trailer", "tudo sobre", "quem e",
-        "o que significa", "o que acontece", "assista antes", "nunca notou",
-        "featurette", "making of oficial", "official clip", "clip oficial", "cena oficial",
-        "trecho oficial", "first clip", "primeiro clipe", "exclusive clip", "clipe exclusivo",
-    )
-    private val clipDescBad = listOf(
-        "fan edit", "fanedit", "fan made", "fanmade", "criado por fa", "feito por fa",
-        "concept trailer", "trailer conceitual", "mashup", "recut", "reeditado",
-        "nao oficial", "not official", "unnofficial", "unofficial", "breakdown",
-        "final explicado", "ending explained", "easter eggs", "pos creditos",
-        "deleted scene", "cena deletada", "parodia", "parody",
-    )
-
-    // Palavras curtas que precisam de limite de palavra para não bloquear títulos
-    // legítimos (ex.: "Spotlight" não é "spot", "Prometheus" não é "promo").
-    private val clipBadWords = Regex(
-        "\\b(?:spot|spots|promo|promos|promocao|promocional|comercial|propaganda|" +
-            "anuncio|anuncios|vinheta|contagem\\s+regressiva|countdown|" +
-            "em\\s+breve|" +
-            "dia\\s+\\d{1,2}|\\d{1,2}\\s+(?:de\\s+)?[a-z]+\\s+(?:no|nos|nas|em|de)\\s+(?:streaming|cinemas|cinema|tv)|" +
-            "disponivel\\s+(?:dia|em|a\\s+partir|no|na)|assista\\s+(?:dia|em|a\\s+partir)|" +
-            "coming\\s+soon|somente\\s+em|apenas\\s+em)\\b",
-    )
-
-    // Canais de cinema/estúdios/distribuidoras conhecidos: trailer oficial de verdade.
-    private val clipGoodChannels = listOf(
-        "adorocinema", "filmow", "ingresso", "cinemark", "kinoplex", "warner", "disney",
-        "marvel", "paramount", "universal", "sony", "netflix", "amazon", "prime video",
-        "globoplay", "telecine", "hbo", "max", "star", "fox", "apple tv", "lionsgate",
-        "dreamworks", "pixar", "dc", "studiocanal", "imagem filmes", "paris filmes",
-        "diamond films", "galeria distribuidora", "sinister", "playarte", "globo",
-        "cinephile", "portal de filmes", "tomatazos",
-    )
-
-    /**
-     * Nome que vem antes de "Trailer/Teaser/Dublado..." no título do vídeo, com os
-     * números por extenso/romanos padronizados ("Parte Dois" = "Part Two" = "Parte 2").
-     * Se o vídeo começa com "Trailer Oficial | Nome...", usa também o trecho depois.
-     */
-    private fun clipBaseTokens(raw: String, year: String?): List<List<String>> {
-        val ts = SearchRank.clipTokens(raw)
-        fun clean(list: List<String>): List<String> = if (year != null) list.filter { it != year } else list
-        val out = ArrayList<List<String>>()
-        fun push(list: List<String>) {
-            if (list.isEmpty()) return
-            val k = list.joinToString(" ")
-            if (out.none { it.joinToString(" ") == k }) out += list
-        }
-        // Corta só no primeiro marcador forte, para títulos como "Um Novo Dia" ou
-        // "Destino Final" não perderem palavras que também são marcadores fracos.
-        val cut = ts.indexOfFirst { it in clipHardMarkers }
-        if (cut > 0) {
-            val head = clean(ts.take(cut))
-            push(head)
-            var end = head.size
-            while (end > 0 && head[end - 1] in clipWeakTail) end--
-            if (end > 0 && end < head.size) push(head.take(end))
-        } else if (cut == -1) {
-            push(clean(ts))
-        }
-        if (out.isEmpty()) {
-            var i = 0
-            while (i < ts.size) {
-                val tok = ts[i]
-                val n = tok.toIntOrNull()
-                if (tok in clipMarkers || (n != null && n in 1..9)) i++ else break
-            }
-            push(clean(ts.drop(i)))
-        }
-        return out
-    }
-
-    /** Chave do título do trailer (sem marcadores como "trailer dublado", "4K"...). */
-    private fun clipTitleKey(c: TrailerClip): String {
-        val raw = clipRaw(c)
-        return clipBaseTokens(raw, null).firstOrNull()?.joinToString(" ")
-            ?: SearchRank.clipTokens(raw).joinToString(" ")
-    }
-
-    /** Assinatura para não repetir o mesmo trailer vindo de canais/IDs diferentes. */
-    private fun clipSignature(c: TrailerClip): String {
-        val d = c.durationSeconds
-        val bucket = if (d > 0) Math.round(d / 5.0) else 0L
-        return clipTitleKey(c) + "|" + bucket
-    }
-
-    private fun dedupeClips(list: List<TrailerClip>): List<TrailerClip> {
-        val seenId = HashSet<String>()
-        val seenSig = HashSet<String>()
-        val out = ArrayList<TrailerClip>()
-        for (c in list) {
-            if (!seenId.add(c.id)) continue
-            if (!seenSig.add(clipSignature(c))) continue
-            out += c
-        }
-        return out
-    }
-
-    /** Nomes alternativos do título (original + localizados), com e sem artigo inicial. */
-    private fun clipAliasVariants(aliases: List<String>): List<List<String>> {
-        val out = ArrayList<List<String>>()
-        val seen = HashSet<String>()
-        for (a in aliases) {
-            val toks = SearchRank.clipTokens(a)
-            if (toks.isEmpty()) continue
-            val list = ArrayList<List<String>>()
-            list += toks
-            if (toks.size > 1 && toks[0] in clipArticles) list += toks.drop(1)
-            for (v in list) {
-                val k = v.joinToString(" ")
-                if (k.isNotEmpty() && seen.add(k)) out += v
-            }
-        }
-        return out.sortedByDescending { it.size }
-    }
-
-    /** 100 = nome do vídeo é exatamente o título; 80 = título + temporada/parte/ligação. */
-    private fun clipBaseMatch(alias: List<String>, base: List<String>, isSeries: Boolean): Int {
-        if (alias.isEmpty() || base.isEmpty()) return 0
-        if (base == alias) return 100
-        if (base.size > alias.size && base.subList(0, alias.size) == alias) {
-            val extra = base.subList(alias.size, base.size)
-            // Em filme, número solto depois do título é sequência/parte errada; extras
-            // só valem se forem palavras de ligação. Em série, temporada e episódio valem.
-            if (isSeries || extra.all { it in clipExtra }) return 80
-        }
-        return 0
-    }
-
-    private fun clipMatch(aliases: List<String>, c: TrailerClip, isSeries: Boolean, year: String?): Int {
-        val variants = clipAliasVariants(aliases)
-        if (variants.isEmpty()) return 0
-        var best = 0
-        for (base in clipBaseTokens(clipRaw(c), year)) {
-            for (v in variants) {
-                val s = clipBaseMatch(v, base, isSeries)
-                if (s > best) best = s
-                if (best == 100) return 100
-            }
-        }
-        return best
-    }
-
-    /** Parte/sequência que o próprio título pede ("Parte 2", "Part Two", "II", "Inside Out 2"). */
-    private fun clipExpectedPart(aliases: List<String>): Int {
-        val toks = SearchRank.clipTokens(aliases.firstOrNull().orEmpty())
-        for (i in toks.indices) {
-            if (toks[i] in clipPartWords && i + 1 < toks.size) {
-                val n = toks[i + 1].toIntOrNull()
-                if (n != null && n in 1..20) return n
-            }
-        }
-        val last = toks.lastOrNull()?.toIntOrNull()
-        if (last != null && last in 2..20) return last
-        return 1
-    }
-
-    /** Parte/sequência dita no título do vídeo ("Duna: Parte 3" -> 3), quando houver. */
-    private fun clipResultPart(title: String): Int? {
-        val t = SearchRank.clipTokens(title).joinToString(" ")
-        return clipPartRe.find(t)?.groupValues?.get(1)?.toIntOrNull()
-    }
-
-    /** O título do vídeo cita outro ano (trailer do filme antigo/continuação errada)? */
-    private fun clipYearMismatch(c: TrailerClip, year: String?): Boolean {
-        if (year == null || year.length != 4) return false
-        val years = Regex("\\b(?:19|20)\\d{2}\\b").findAll(clipRaw(c)).map { it.value }.toList()
-        if (years.isEmpty()) return false
-        return year !in years
-    }
-
-    /**
-     * Uma nota do clipe: dublado em português vale muito mais que legendado/idioma
-     * original, e marcas de espanhol/outros idiomas derrubam o resultado. Duração de
-     * trailer ganha pontos; vídeo longo perde, para não abrir "filme completo".
-     */
-    private fun clipScore(c: TrailerClip, aliases: List<String>, year: String?, isSeries: Boolean): Int {
-        val raw = clipRaw(c)
-        val t = SearchRank.norm(raw)
-        val lang = c.language?.lowercase().orEmpty()
-        var s = 0
-        if (isDubbed(c)) {
-            // Dublado é o que o usuário procura: fica bem acima de qualquer
-            // legendado/oficial, mesmo de canal verificado com muitas views.
-            // Reupload de canal desconhecido ainda ganha, mas menos: pode vir com
-            // marca d'água ou cortado.
-            val owner = SearchRank.norm(c.owner.orEmpty())
-            val known = c.verified || (owner.isNotEmpty() && clipGoodChannels.any { owner.contains(it) })
-            s += if (known) 320 else 180
-        } else {
-            // Legendado/original em inglês perde para o áudio em português; antes
-            // o legendado ainda ganhava pontos e vencia o dublado em alguns casos.
-            if (isPortugueseSubbed(c) || t.contains("original")) s -= 60
-            else if (isPortugueseClip(c)) s += 48
-        }
-        if (lang == "pt" || lang == "por" || lang == "pt-br") s += 12
-        if (isSpanishClip(c)) s -= 160
-        else if (lang in setOf("es", "fr", "it", "de", "ja", "ko", "ru", "ar")) s -= 90
-        if (t.contains("oficial") || t.contains("official")) s += 12
-        // Prioriza trailer oficial de canal verificado/conhecido, com boa audiência.
-        // Canal desconhecido (sem selo e fora da lista de estúdios/distribuidoras)
-        // costuma ser reupload ou trailer de fã.
-        if (c.verified) s += 90
-        val owner = SearchRank.norm(c.owner.orEmpty())
-        val trusted = owner.isNotEmpty() && clipGoodChannels.any { owner.contains(it) }
-        if (trusted) s += 85
-        else if (!c.verified) s -= 20
-        if (c.views >= 100_000L) s += 30
-        else if (c.views >= 10_000L) s += 18
-        else if (c.views >= 1_000L) s += 8
-        else if (c.views in 1..99L) s -= 25
-        if (Regex("\\bofficial trailer\\b|\\btrailer oficial\\b").containsMatchIn(t)) s += 22
-        // O trailer principal vale mais que teaser, "special look" ou chamada curta;
-        // "Trailer Final" costuma ser o trailer principal completo do lançamento.
-        val isTrailerWord = Regex("\\btrailers?\\b").containsMatchIn(t)
-        if (isTrailerWord) s += 25
-        if (Regex("\\btrailer\\s+(?:final|oficial|official)\\b").containsMatchIn(t)) s += 15
-        if (Regex("\\bteasers?\\b").containsMatchIn(t)) s -= 90
-        if (t.contains("special look") || t.contains("first look") || t.contains("primeiro olhar")) s -= 45
-        if (Regex("\\btrailer\\s*(?:#|n[ºo°]?\\.?\\s*)?[2-9]\\b").containsMatchIn(t)) s -= 10
-        if (Regex("\\b(?:trailer|teaser)\\s+(?:oficial dublado|dublado)\\b").containsMatchIn(t)) s += 10
-        if (year != null && t.contains(year)) s += 16
-        val match = clipMatch(aliases, c, isSeries, year)
-        if (match == 100) {
-            val longest = aliases.maxOfOrNull { SearchRank.clipTokens(it).size } ?: 1
-            s += 78 + minOf(20, longest * 4)
-        } else if (match > 0) {
-            s += 50
-        }
-        // Alta qualidade: 4K/UHD/1080p/full HD valem mais que um trailer em baixa resolução.
-        val hd = Regex("\\b(?:4k|uhd|hd|1080p|fullhd|full hd|ultra hd|alta qualidade|qualidade maxima)\\b")
-            .containsMatchIn(t)
-        if (hd) s += 18
-        val d = c.durationSeconds
-        // Trailer principal costuma ter 1:30 a 2:30; os de ~1 min são chamadas curtas.
-        if (d in 85..210) s += 28
-        else if (d in 45..84) s += 18
-        else if (d in 211..260) s += 20
-        else if (d in 30..44) s += 10
-        else if (d in 261..330) s += 4
-        else if (d > 360) s -= 60
-        else if (d in 1..29) s += 2
-        return s
-    }
-
-    /**
-     * Provavelmente tem áudio em inglês (trailer original/legendado de produção
-     * estrangeira). Dublado nunca conta como inglês, mesmo quando o Dailymotion
-     * marca o vídeo como language: en (caso da AdoroCinema).
-     */
-    private fun isEnglishAudio(c: TrailerClip): Boolean {
-        if (isDubbed(c)) return false
-        if (isSpanishClip(c)) return false
-        val lang = c.language.orEmpty().lowercase()
-        val t = SearchRank.norm(clipRaw(c))
-        // Marca explícita de legendado/original vence o campo language, que o
-        // Dailymotion preenche errado com frequência (dublado como "en",
-        // original como "pt").
-        if (isPortugueseSubbed(c) || t.contains("original") || t.contains("subtitled")) return true
-        // Sem marca de legendado/original, um vídeo declarado em português é
-        // áudio em português. Antes ele era tratado como inglês só por não ter a
-        // palavra "português/brasil" no título, e trailers dublados/em pt-BR
-        // perdiam para os "legendados" da AdoroCinema/Filmow.
-        if (lang == "pt" || lang == "por" || lang == "pt-br") return false
-        return true
-    }
-
-    /**
-     * Português com certeza: dublado ou com marca explícita no título. O campo
-     * language sozinho não basta (o Dailymotion marca trailer original de canal
-     * gringo como "pt"), e a descrição costuma citar "Brasil" em texto de
-     * divulgação, então só o título vale aqui.
-     */
-    private fun isConfidentPortuguese(c: TrailerClip): Boolean {
-        if (isDubbed(c)) return true
-        val t = SearchRank.norm(clipRaw(c))
-        val marks = listOf("portugues", "brasil", "nacional", "pt br", "ptbr", "dublado", "dublada", "dublagem")
-        return marks.any { t.contains(it) }
-    }
-
-    private fun isPortugueseSubbed(c: TrailerClip): Boolean {
-        val t = SearchRank.norm(clipRaw(c))
-        if (t.contains("legendado") || t.contains("legendada") || t.contains("subtitulado") || t.contains("vose")) return true
-        val d = clipDesc(c)
-        return d.contains("legendado") || d.contains("legendada") || d.contains("subtitulado") || d.contains("vose")
-    }
-
-    /**
-     * Só trailer/clipe com dublagem em português do Brasil: nada de original em
-     * inglês, legendado ou espanhol entra no lugar de um dublado.
-     */
-    private fun bestLanguageClips(list: List<TrailerClip>): List<TrailerClip> =
-        list.filter { isDubbed(it) }
-
+    private fun clipRaw(c: TrailerClip): String = TrailerPolicy.clipRaw(c)
+    private fun clipDesc(c: TrailerClip): String = TrailerPolicy.clipDesc(c)
+    private fun isDubbed(c: TrailerClip): Boolean = TrailerPolicy.isDubbed(c)
+    private fun isPortugueseClip(c: TrailerClip): Boolean = TrailerPolicy.isPortugueseClip(c)
+    private fun isSpanishClip(c: TrailerClip): Boolean = TrailerPolicy.isSpanishClip(c)
+    private fun clipTitleKey(c: TrailerClip): String = TrailerPolicy.clipTitleKey(c)
+    private fun clipSignature(c: TrailerClip): String = TrailerPolicy.clipSignature(c)
+    private fun dedupeClips(list: List<TrailerClip>): List<TrailerClip> = TrailerPolicy.dedupeClips(list)
+    private fun clipMatch(aliases: List<String>, c: TrailerClip, isSeries: Boolean, year: String?): Int =
+        TrailerPolicy.clipMatch(aliases, c, isSeries, year)
+    private fun clipScore(c: TrailerClip, aliases: List<String>, year: String?, isSeries: Boolean): Int =
+        TrailerPolicy.clipScore(c, aliases, year, isSeries)
+    private fun isEnglishAudio(c: TrailerClip): Boolean = TrailerPolicy.isEnglishAudio(c)
+    private fun isConfidentPortuguese(c: TrailerClip): Boolean = TrailerPolicy.isConfidentPortuguese(c)
+    private fun isPortugueseSubbed(c: TrailerClip): Boolean = TrailerPolicy.isPortugueseSubbed(c)
+    private fun languageTier(c: TrailerClip): Int = TrailerPolicy.languageTier(c)
+    private fun bestLanguageClips(list: List<TrailerClip>): List<TrailerClip> = TrailerPolicy.bestLanguageClips(list)
     private fun rankedRelevant(
         list: List<TrailerClip>,
         aliases: List<String>,
         year: String?,
         isSeries: Boolean,
         ok: (TrailerClip) -> Boolean,
-    ): List<TrailerClip> {
-        val relevant = list
-            .filter { ok(it) && !isSpanishClip(it) && clipRelevant(aliases, it, year, isSeries) }
-            .sortedWith(compareByDescending<TrailerClip> { clipScore(it, aliases, year, isSeries) })
-        return dedupeClips(relevant)
-    }
-
-    // Nomes de personagens/franquias usados como isca em títulos de vídeos que não
-    // são o trailer do título pedido ("Vingadores ... | THOR ..."). Só barra quando
-    // o nome não faz parte do título/aliases originais.
-    private val clipClickbaitNames = listOf(
-        "thor", "loki", "thanos", "hulk", "coringa", "batman", "superman", "homem aranha",
-        "homem de ferro", "capitao america", "doutor estranho", "feiticeira escarlate",
-        "pantera negra", "deadpool", "wolverine", "venom", "flash", "aquaman",
-        "mulher maravilha", "goku", "naruto", "luffy", "sonic", "mario",
-    )
-
-    /** Título do vídeo indica anúncio/data/vinheta/fan edit em vez de trailer puro? */
-    private fun isPromoOrAnnouncement(c: TrailerClip): Boolean {
-        val t = SearchRank.norm(clipRaw(c))
-        if (clipBad.any { t.contains(it) }) return true
-        if (clipBadWords.containsMatchIn(t)) return true
-        val d = clipDesc(c)
-        return clipDescBad.any { d.contains(it) }
-    }
-
-    private fun hasClickbaitName(aliases: List<String>, c: TrailerClip): Boolean {
-        val t = SearchRank.norm(clipRaw(c))
-        val known = aliases.joinToString(" ") { SearchRank.norm(it) }
-        fun has(text: String, n: String): Boolean =
-            Regex("(?<![a-z0-9])" + Regex.escape(n) + "(?![a-z0-9])").containsMatchIn(text)
-        return clipClickbaitNames.any { n -> has(t, n) && !has(known, n) }
-    }
-
-    /** O resultado realmente é trailer do título pedido (e não resumo, reação, sequência ou outro filme)? */
-    private fun clipRelevant(aliases: List<String>, c: TrailerClip, year: String? = null, isSeries: Boolean = false): Boolean {
-        val raw = clipRaw(c)
-        val t = SearchRank.norm(raw)
-        if (c.spam) return false
-        if (isPromoOrAnnouncement(c)) return false
-        if (hasClickbaitName(aliases, c)) return false
-        if (!(t.contains("trailer") || t.contains("teaser") || t.contains("avance") ||
-                t.contains("previa") || t.contains("previas"))
-        ) return false
-        if (c.durationSeconds > 0 && c.durationSeconds !in 12..360) return false
-        // Canal não verificado com quase nenhuma audiência costuma ser reupload aleatório.
-        val owner = SearchRank.norm(c.owner.orEmpty())
-        val trusted = owner.isNotEmpty() && clipGoodChannels.any { owner.contains(it) }
-        if (c.source == "Dailymotion" && !c.verified && !trusted && c.views in 1..199L &&
-            !(t.contains("oficial") || t.contains("official"))
-        ) return false
-        if (!isSeries && clipYearMismatch(c, year)) return false
-        if (clipMatch(aliases, c, isSeries, year) <= 0) return false
-        if (!isSeries) {
-            val exp = clipExpectedPart(aliases)
-            val got = clipResultPart(raw)
-            if (got != null && got != exp) return false
-        }
-        return true
-    }
-
-    private fun mentionsSeason(title: String, season: Int): Boolean {
-        val t = SearchRank.norm(title)
-        if (t.contains("temporada $season") || t.contains("season $season") ||
-            t.contains("${season}ª") || t.contains("${season}a temporada")
-        ) return true
-        return Regex("\\bt$season\\b").containsMatchIn(t) ||
-            Regex("\\bs0?$season\\b").containsMatchIn(t)
-    }
-
-    private fun labelClips(list: List<TrailerClip>): List<TrailerClip> =
-        list.mapIndexed { i, c ->
-            c.copy(
-                title = if (i == 0) "Trailer oficial" else "Trailer ${i + 1}",
-                season = null,
-            )
-        }
+    ): List<TrailerClip> = TrailerPolicy.rankedRelevant(list, aliases, year, isSeries, ok)
+    private fun isPromoOrAnnouncement(c: TrailerClip): Boolean = TrailerPolicy.isPromoOrAnnouncement(c)
+    private fun clipRelevant(aliases: List<String>, c: TrailerClip, year: String? = null, isSeries: Boolean = false): Boolean =
+        TrailerPolicy.clipRelevant(aliases, c, year, isSeries)
+    private fun mentionsSeason(title: String, season: Int): Boolean = TrailerPolicy.mentionsSeason(title, season)
+    private fun labelClips(list: List<TrailerClip>): List<TrailerClip> = TrailerPolicy.labelClips(list)
 
     /** Nomes do título para busca: pt-BR + original em inglês (ou localizado em outra fonte). */
     private suspend fun aliasesFor(m: Meta, year: String?): List<String> = coroutineScope {
@@ -1355,6 +915,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Lista para a aba "Trailers e mais". */
     fun trailersFor(m: Meta): List<TrailerClip> = trailerLists[trailerKey(m)].orEmpty()
 
+    /** Mantém o clipe atual se ele já tem a melhor faixa de idioma; senão sobe para o melhor. */
+    private fun bestClipChoice(list: List<TrailerClip>, currentId: String?): TrailerClip? {
+        if (list.isEmpty()) return null
+        val best = list.first()
+        val cur = list.firstOrNull { it.id == currentId } ?: return best
+        return if (languageTier(cur) >= languageTier(best)) cur else best
+    }
+
     private fun yearOf(m: Meta): String? =
         m.releaseInfo?.take(4)?.takeIf { it.length == 4 && it.all { ch -> ch.isDigit() } }
 
@@ -1374,10 +942,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Busca rápida (feed de clipes e topo dos detalhes): procura trailer dublado
-     * em português do Brasil pelo nome informado; se não achar de cara, espera os
-     * nomes localizados (em paralelo) e faz buscas extras por eles e por clássicos.
-     * Só devolve clipes com dublagem pt-BR.
+     * Busca do trailer principal (feed e detalhes): prioriza dublado pt-BR;
+     * se não houver, aceita pt-BR/legendado e por fim trailer original não
+     * espanhol, sempre do título certo e sem paródia/fan edit/resumo/anúncio.
+     * No modo [fast] (feed) faz uma rodada curta e aceita o melhor fallback;
+     * no modo completo continua procurando um dublado antes de cair no fallback.
      */
     private suspend fun quickTrailerList(m: Meta, fast: Boolean = false): List<TrailerClip>? = coroutineScope {
         if (Artwork.isChannel(m) || m.name.isBlank()) return@coroutineScope emptyList()
@@ -1388,10 +957,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         fun ok(c: TrailerClip) = c.id.isNotBlank() && failed?.contains(c.id) != true
         val year = yearOf(m)
         val isSeries = m.type == "series"
-        val sem = Semaphore(6)
+        val sem = Semaphore(if (fast) 4 else 6)
         // null = falha/timeout de rede; lista vazia = consulta respondeu sem vídeos.
-        // O tempo limite agora fica dentro de searchDailymotion e só começa depois de
-        // a consulta ganhar a vez na fila global: esperar na fila não é falha de rede.
         suspend fun search(q: String, limit: Int = 8): List<TrailerClip>? =
             sem.withPermit {
                 try {
@@ -1402,16 +969,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     null
                 }
             }
-        val known = Titles.titleSearchNames(m.name)
-        // No feed de clipes não gasta rede localizando o título: a rodada curta usa
-        // só o nome e o primeiro alias conhecido e já devolve o que veio.
+        // Aliases curados + títulos já localizados no aparelho entram na hora, sem rede.
+        val names = LinkedHashSet<String>()
+        names += m.name.trim()
+        Titles.titleSearchNames(m.name).forEach { names += it }
+        runCatching { TrailerSources.cachedTitles(m.name, Artwork.imdbId(m.id)) }
+            .getOrNull().orEmpty().forEach { names += it }
+        val known = names.filter { it.isNotBlank() }.take(5)
         val aliasJob = if (fast) null else async { aliasesFor(m, year) }
         val collected = ArrayList<TrailerClip>()
         var anyOk = false
-        // Dispara as consultas da rodada em paralelo e devolve assim que uma delas
-        // trouxer clipe dublado relevante; as demais são canceladas para liberar a
-        // fila de rede dos próximos títulos.
-        suspend fun runRound(queries: List<String>, names: List<String>): List<TrailerClip>? =
+        // Dispara a rodada em paralelo e devolve cedo só quando já achou dublado;
+        // se não houver, espera as consultas da rodada e o chamador decide o fallback.
+        suspend fun runRound(queries: List<String>, targetNames: List<String>): List<TrailerClip>? =
             coroutineScope {
                 if (queries.isEmpty()) return@coroutineScope null
                 val results = Channel<List<TrailerClip>?>(Channel.UNLIMITED)
@@ -1425,7 +995,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         anyOk = true
                         collected += raw
                     }
-                    val ranked = rankedRelevant(collected, names, year, isSeries, ::ok)
+                    val ranked = rankedRelevant(collected, targetNames, year, isSeries, ::ok)
                     if (ranked.any { isDubbed(it) }) {
                         early = labelClips(bestLanguageClips(ranked).take(3))
                         jobs.forEach { it.cancel() }
@@ -1433,19 +1003,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 early
             }
-        // Caminho feliz: duas consultas — o nome do catálogo e o primeiro alias
-        // conhecido (ex.: "Duna" e "Dune") — já trazem o dublado sem esperar
-        // localização por rede nem consultas extras.
-        val firstKnown = known.ifEmpty { listOf(m.name) }
-        val baseQueries = buildList {
-            add("${m.name} trailer dublado")
-            val alias = known.drop(1).firstOrNull()
-            if (alias != null) add("$alias trailer dublado") else add("${m.name} dublado")
-            add("${m.name} dublado")
-            add("${m.name} trailer oficial dublado")
-            add("${m.name} trailer final dublado")
+        fun fallback(namesUsed: List<String>): List<TrailerClip> {
+            val ranked = rankedRelevant(collected, namesUsed, year, isSeries, ::ok)
+            return labelClips(bestLanguageClips(ranked).take(3))
+        }
+        val firstKnown = known.take(2).ifEmpty { listOf(m.name) }
+        val primary = known.firstOrNull() ?: m.name
+        val secondary = known.drop(1).firstOrNull()
+        // Rodada curta: dublado pelo nome/alias + trailer pelo nome/alias. Assim o
+        // feed acha dublado quando existe e fallback original quando não existe.
+        val fastQueries = buildList {
+            add("$primary trailer dublado")
+            if (secondary != null) add("$secondary trailer dublado") else add("$primary dublado")
+            add("$primary trailer")
+            if (secondary != null) add("$secondary trailer") else add("$primary trailer oficial")
         }.distinct()
-        runRound(baseQueries.take(2), firstKnown)?.let { hits ->
+        runRound(fastQueries, firstKnown)?.let { hits ->
             aliasJob?.cancel()
             return@coroutineScope hits
         }
@@ -1456,37 +1029,45 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return@coroutineScope null
         }
         if (fast) {
-            // O feed prova muitos títulos em paralelo; sem dublado nesta rodada curta,
-            // deixa para o próximo candidato em vez de prender a fila de rede.
             aliasJob?.cancel()
-            return@coroutineScope emptyList()
+            return@coroutineScope fallback(firstKnown)
         }
         awaitPlaybackIdle()
-        // Sem dublado nas duas primeiras: completa as variações do próprio nome.
-        runRound(baseQueries.drop(2), firstKnown)?.let { hits ->
+        // Completa as variações dubladas do próprio nome antes de aceitar fallback.
+        val extraDub = buildList {
+            add("$primary trailer oficial dublado")
+            add("$primary trailer final dublado")
+            add("$primary dublado")
+            secondary?.let { add("$it trailer oficial dublado") }
+        }.distinct().filterNot { it in fastQueries }
+        runRound(extraDub, firstKnown)?.let { hits ->
             aliasJob?.cancel()
             return@coroutineScope hits
         }
-        // Sem dublado nas buscas do próprio nome: completa pelos nomes localizados.
-        val aliases = aliasJob?.await() ?: firstKnown
+        val aliases = aliasJob?.await()?.ifEmpty { null } ?: known.ifEmpty { listOf(m.name) }
         val aliasNames = aliases.drop(1)
             .filter { SearchRank.norm(it) != SearchRank.norm(m.name) }
             .take(3)
-        val baseSet = baseQueries.toSet()
         val aliasQueries = aliasNames.take(2).flatMap { dubQueries(it) }
-            .distinct().filterNot { it in baseSet }.take(4)
+            .distinct().filterNot { it in fastQueries || it in extraDub }.take(4)
         runRound(aliasQueries, aliases)?.let { return@coroutineScope it }
-        var list = rankedRelevant(collected, aliases, year, isSeries, ::ok)
-        if (list.any { isDubbed(it) }) {
-            return@coroutineScope labelClips(bestLanguageClips(list).take(3))
-        }
+        val soFar = fallback(aliases)
+        if (soFar.isNotEmpty() && isDubbed(soFar.first())) return@coroutineScope soFar
         awaitPlaybackIdle()
-        // Ainda sem dublado: busca por cenas/clássicos e pelo último alias.
+        // Buscas de trailer original/legendado caso não exista dublado relevante.
+        val originalQueries = buildList {
+            add("$primary trailer oficial")
+            add("$primary teaser")
+            secondary?.let { add("$it trailer oficial") }
+            add("$primary trailer legendado")
+        }.distinct().filterNot { it in fastQueries || it in extraDub || it in aliasQueries }
+        runRound(originalQueries.take(4), aliases)?.let { return@coroutineScope it }
         val moreQueries = (dubQueries(m.name, extra = true) + aliasNames.drop(2).flatMap { dubQueries(it) })
-            .distinct().filterNot { it in baseSet || it in aliasQueries }.take(6)
+            .distinct()
+            .filterNot { it in fastQueries || it in extraDub || it in aliasQueries || it in originalQueries }
+            .take(4)
         runRound(moreQueries, aliases)?.let { return@coroutineScope it }
-        list = rankedRelevant(collected, aliases, year, isSeries, ::ok)
-        labelClips(bestLanguageClips(list).take(3))
+        fallback(aliases)
     }
 
     /**
@@ -1498,10 +1079,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val cached = trailerListCache[key]
         if (cached != null) {
             if (cached.isNotEmpty()) {
-                if (trailerLists[key] !== cached) trailerLists[key] = cached
+                val ordered = bestLanguageClips(dedupeClips(cached))
+                if (trailerLists[key] !== ordered) trailerLists[key] = ordered
                 trailerMissAt.remove(key)
                 trailerMissTtl.remove(key)
-                if (trailerCache[key].isNullOrBlank()) trailerCache[key] = cached.firstOrNull()?.id ?: ""
+                trailerCache[key] = bestClipChoice(ordered, trailerCache[key])?.id ?: ""
                 return
             }
             // Lista vazia antiga: só reaproveita por um tempo, depois tenta buscar de novo.
@@ -1513,14 +1095,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val out = buildTrailerList(m)
                 val prev = trailerLists[key].orEmpty()
-                val merged = if (out.isEmpty()) prev else (out + prev.filter { p -> out.none { it.id == p.id } }).take(24)
+                val merged = if (out.isEmpty()) {
+                    bestLanguageClips(dedupeClips(prev))
+                } else {
+                    bestLanguageClips(dedupeClips(out + prev)).take(24)
+                }
                 if (merged.isNotEmpty()) {
                     trailerListCache[key] = merged
                     trailerLists[key] = merged
                     trailerMissAt.remove(key)
                     trailerMissTtl.remove(key)
-                    val cur = trailerCache[key]
-                    trailerCache[key] = cur?.takeIf { id -> merged.any { it.id == id } } ?: merged.first().id
+                    trailerCache[key] = bestClipChoice(merged, trailerCache[key])?.id ?: ""
+                    trailerFullAttempted.add(key)
                     TrailerSources.saveList(key, merged)
                     prefetchTrailerStreams(merged)
                 } else if (out.isEmpty() && prev.isEmpty()) {
@@ -1567,6 +1153,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         aliases.drop(1).take(1).forEach { add("$it trailer final dublado", null) }
         add("${m.name} trailer dublado pt br", null)
         add("${m.name} teaser dublado", null)
+        // Fallback real: trailer oficial/legendado quando não há dublado relevante.
+        add("${m.name} trailer", null)
+        add("${m.name} trailer oficial", null)
+        aliases.drop(1).take(2).forEach { add("$it trailer", null) }
+        aliases.drop(1).take(1).forEach { add("$it trailer oficial", null) }
         add("${m.name} trailer classico dublado", null)
         add("${m.name} cena dublada", null)
         add("${m.name} melhores cenas dublado", null)
@@ -1574,7 +1165,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         val sem = Semaphore(6)
         val results = coroutineScope {
-            queries.take(24).map { (q, season) ->
+            queries.take(28).map { (q, season) ->
                 async {
                     val clips = sem.withPermit {
                         try {
@@ -1632,7 +1223,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return true
         }
 
-        // A aba inteira só mostra trailers/cenas com dublagem em português do Brasil.
+        // Dublado pt-BR primeiro; sem dublado, trailer pt-BR/original não espanhol.
         fun bestFor(list: List<TrailerClip>): List<TrailerClip> = bestLanguageClips(list)
 
         val rankedGeneric = bestFor(rankedRelevant(generic, aliases, year, isSeries, ::ok))
@@ -1657,14 +1248,138 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return final.values.toList()
     }
 
-    /** Busca o trailer principal para o feed de clipes e para os detalhes.
-     *  Roda junto com a busca completa, sem esperar por ela. */
+    /** Publica a melhor lista disponível sem rebaixar um dublado já encontrado para fallback. */
+    private fun publishTrailerList(key: String, list: List<TrailerClip>) {
+        if (list.isEmpty()) return
+        val existing = trailerLists[key].orEmpty()
+        val ordered = dedupeClips(bestLanguageClips(list + existing))
+        val selected = ordered.take(12)
+        if (selected.isEmpty()) return
+        trailerLists[key] = selected
+        trailerCache[key] = bestClipChoice(selected, trailerCache[key])?.id ?: ""
+        trailerMissAt.remove(key)
+        trailerMissTtl.remove(key)
+        TrailerSources.saveList(key, selected)
+        prefetchTrailerStreams(selected)
+    }
+
+    private fun applyTrailerOutcome(key: String, list: List<TrailerClip>?, fast: Boolean) {
+        val fullDone = trailerListCache[key]
+        if (fullDone != null && fullDone.isNotEmpty()) {
+            publishTrailerList(key, fullDone)
+            return
+        }
+        if (list == null) {
+            if (fast) markFastMiss(key) else markTrailerMiss(key, trailerTransientRetryMs)
+            return
+        }
+        if (list.isNotEmpty()) {
+            publishTrailerList(key, list)
+        } else if (!fast) {
+            markTrailerMiss(key)
+        } else {
+            markFastMiss(key)
+        }
+    }
+
+    private suspend fun awaitTrailerJob(job: TrailerJob): List<TrailerClip>? =
+        try {
+            job.result.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+
+    /**
+     * Pega a busca em andamento do título ou inicia uma única busca compartilhada.
+     * O job vive no viewModelScope: fechar a tela não cancela a busca que o feed
+     * ou outra tela também aguarda, e nenhum chamador desiste com timeout fixo.
+     */
+    private fun acquireTrailerJob(m: Meta, fast: Boolean): TrailerJob {
+        val key = trailerKey(m)
+        synchronized(trailerJobLock) {
+            trailerJobs[key]?.let { return it }
+            val token = ++trailerJobSeq
+            val result = CompletableDeferred<List<TrailerClip>?>()
+            val job = TrailerJob(token, full = !fast, result)
+            trailerJobs[key] = job
+            val launched = viewModelScope.launch(safeHandler, start = CoroutineStart.LAZY) {
+                var out: List<TrailerClip>? = null
+                try {
+                    out = quickTrailerList(m, fast)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    out = null
+                } finally {
+                    synchronized(trailerJobLock) {
+                        if (trailerJobs[key]?.id == token) trailerJobs.remove(key)
+                    }
+                    if (!result.isCompleted) result.complete(out)
+                }
+            }
+            job.job = launched
+            launched.start()
+            return job
+        }
+    }
+
+    /** Busca completa: tenta achar um dublado/pt-BR antes de aceitar o fallback original. */
+    private suspend fun fullTrailerSearch(m: Meta) {
+        val key = trailerKey(m)
+        var attempts = 0
+        while (attempts < 3) {
+            attempts++
+            val job = acquireTrailerJob(m, fast = false)
+            val list = awaitTrailerJob(job)
+            applyTrailerOutcome(key, list, fast = !job.full)
+            if (job.full) {
+                if (list != null) trailerFullAttempted.add(key)
+                return
+            }
+            // Veio de uma rodada curta iniciada pelo feed: se ela já achou um
+            // dublado ótimo; senão assume agora a rodada completa.
+            if (list != null && list.firstOrNull()?.let { isDubbed(it) } == true) {
+                trailerFullAttempted.add(key)
+                return
+            }
+        }
+    }
+
+    /** Em segundo plano, sobe um fallback para dublado/pt-BR se a busca completa achar um. */
+    private fun upgradeTrailerIfNeeded(m: Meta) {
+        val key = trailerKey(m)
+        if (trailerFullAttempted.contains(key) || trailerUpgrading.contains(key)) return
+        val cur = trailerClip(m) ?: return
+        if (isDubbed(cur)) return
+        if (!trailerUpgrading.add(key)) return
+        viewModelScope.launch(safeHandler) {
+            try {
+                fullTrailerSearch(m)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            } finally {
+                trailerUpgrading.remove(key)
+            }
+        }
+    }
+
+    /** Busca o trailer principal para o feed de clipes e para os detalhes. */
     suspend fun loadTrailer(m: Meta, fast: Boolean = false) {
+        if (Artwork.isChannel(m) || m.name.isBlank()) return
         val key = trailerKey(m)
         val cachedId = trailerCache[key]
-        // Já encontrado: não repete a busca. Sem trailer, só tenta de novo depois de um tempo.
-        if (!cachedId.isNullOrEmpty()) return
+        // Já encontrado: não repete a busca. Se for fallback e a tela pediu a busca
+        // completa, tenta subir para dublado em segundo plano sem atrasar o play.
+        if (!cachedId.isNullOrEmpty()) {
+            if (!fast) upgradeTrailerIfNeeded(m)
+            return
+        }
         if (cachedId != null) {
+            // Sentinela de "sem resultado": falha completa respeita o TTL curto;
+            // a rodada curta do feed não bloqueia a busca completa dos detalhes.
             if (trailerMissRecent(key)) return
             trailerCache.remove(key)
             trailerLists.remove(key)
@@ -1673,6 +1388,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             trailerCache[key] = c.id
             trailerMissAt.remove(key)
             trailerMissTtl.remove(key)
+            if (!fast) upgradeTrailerIfNeeded(m)
             return
         }
         // Lista já escolhida antes (mesmo depois de fechar o app): abre na hora e
@@ -1680,84 +1396,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (trailerListCache[key] == null) {
             val failedNow = trailerFailedIds[key]
             val saved = TrailerSources.cachedList(key)
-                ?.filter { failedNow?.contains(it.id) != true && !isPromoOrAnnouncement(it) && !it.spam && isDubbed(it) }
+                ?.filter {
+                    failedNow?.contains(it.id) != true && !isPromoOrAnnouncement(it) &&
+                        !it.spam && !isSpanishClip(it)
+                }
+                ?.let { bestLanguageClips(it) }
             if (!saved.isNullOrEmpty()) {
-                trailerLists[key] = saved
-                trailerCache[key] = saved.first().id
-                prefetchTrailerStreams(saved)
+                publishTrailerList(key, saved)
+                if (!fast) upgradeTrailerIfNeeded(m)
                 return
             }
         }
-        if (!trailerQuickLoading.add(key)) {
-            if (fast) return
-            // O feed pode estar fazendo a rodada curta deste título. Espera ela
-            // terminar e, se não achou, assume a busca completa em vez de deixar
-            // a tela de detalhes presa em "carregando" para sempre.
-            var waited = 0
-            while (trailerQuickLoading.contains(key) && waited < 70) {
-                delay(100)
-                waited++
-            }
-            if (trailerQuickLoading.contains(key)) return
-            if (trailerMissRecent(key)) return
-            val foundNow = trailerCache[key]
-            if (!foundNow.isNullOrEmpty() || trailerLists[key]?.isNotEmpty() == true) return
-            if (foundNow != null) {
-                // Sentinela da rodada curta (sem bloqueio de "sem trailer"): libera.
-                trailerCache.remove(key)
-                trailerLists.remove(key)
-            }
-            if (!trailerQuickLoading.add(key)) return
+        if (!fast) {
+            fullTrailerSearch(m)
+            return
         }
-        try {
-            val list = quickTrailerList(m, fast)
-            val fullDone = trailerListCache[key]
-            if (fullDone == null) {
-                if (list == null) {
-                    // Rede falhou/timeout: curto bloqueio para tentar de novo logo.
-                    // No feed (fast) deixa só uma sentinela vazia, sem bloquear a
-                    // busca completa que a tela de detalhes faz em seguida.
-                    if (!fast) markTrailerMiss(key, trailerTransientRetryMs)
-                    else markFastMiss(key)
-                } else if (list.isNotEmpty()) {
-                    trailerLists[key] = list
-                    trailerCache[key] = list.first().id
-                    trailerMissAt.remove(key)
-                    trailerMissTtl.remove(key)
-                    TrailerSources.saveList(key, list)
-                    // Já resolve o endereço do vídeo enquanto a tela de detalhes monta.
-                    prefetchTrailerStreams(list)
-                } else if (trailerLists[key].isNullOrEmpty()) {
-                    if (!fast) markTrailerMiss(key) else markFastMiss(key)
-                }
-            } else {
-                if (trailerLists[key].isNullOrEmpty() && fullDone.isNotEmpty()) trailerLists[key] = fullDone
-                if (trailerCache[key].isNullOrBlank()) {
-                    val id = fullDone.firstOrNull()?.id
-                    if (id != null) {
-                        trailerCache[key] = id
-                        trailerMissAt.remove(key)
-                        trailerMissTtl.remove(key)
-                    } else {
-                        markTrailerMiss(key)
-                    }
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            if (!fast) markTrailerMiss(key, trailerTransientRetryMs) else markFastMiss(key)
-        } finally {
-            trailerQuickLoading.remove(key)
-        }
+        val job = acquireTrailerJob(m, fast = true)
+        val list = awaitTrailerJob(job)
+        applyTrailerOutcome(key, list, fast = !job.full)
+        if (job.full && list != null) trailerFullAttempted.add(key)
     }
 
     /**
-     * A rodada curta do feed não conclui "sem trailer": só encerra o estado de
-     * carregando. Sem missAt/missTtl, a próxima busca (detalhes, próxima rodada
-     * do feed) tenta de novo na hora em vez de herdar um bloqueio falso.
+     * A rodada curta sem resultado só encerra o estado de carregando. Não grava
+     * missAt/missTtl, então a busca completa seguinte tenta de novo na hora.
+     * Nunca sobrescreve uma lista completa já publicada.
      */
+    private fun hasActiveTrailerJob(key: String): Boolean =
+        synchronized(trailerJobLock) { trailerJobs.containsKey(key) }
+
     private fun markFastMiss(key: String) {
+        if (trailerListCache[key]?.isNotEmpty() == true) return
+        // Uma busca mais nova (retry/detalhes) está em andamento: não grava o
+        // sentinela de "sem trailer" por cima do carregamento atual.
+        if (hasActiveTrailerJob(key)) return
         if (trailerCache[key].isNullOrEmpty() && trailerLists[key].isNullOrEmpty()) {
             trailerCache[key] = ""
             trailerLists[key] = emptyList()
@@ -1860,9 +1532,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         trailerMissAt.remove(key)
         trailerMissTtl.remove(key)
         trailerFailedIds.remove(key)?.forEach { TrailerSources.reset(it) }
+        trailerFullAttempted.remove(key)
+        trailerUpgrading.remove(key)
+        synchronized(trailerJobLock) {
+            trailerJobs.remove(key)?.job?.cancel()
+        }
         trailerCache.remove(key)
         trailerListCache.remove(key)
         trailerLists.remove(key)
+        TrailerSources.removeList(key)
         viewModelScope.launch(safeHandler) { loadTrailer(m) }
     }
 
@@ -2539,34 +2217,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Um título tem trailer principal dublado em pt-BR? 2 = sim, 0 = não/sem trailer. */
+    /**
+     * Confere o trailer principal do título para o feed: 2 = dublado pt-BR,
+     * 1 = pt-BR/legendado ou original não espanhol, 0 = sem trailer válido.
+     * Usa a mesma busca single-flight do feed/detalhes, sem timeout que desiste.
+     */
     private suspend fun probeClip(m: Meta): Int {
-        val key = trailerKey(m)
         try {
-            // O feed usa a rodada curta (fast): duas buscas no máximo, sem localizar
-            // o título por rede. Quem abre os detalhes faz a busca completa.
-            withTimeoutOrNull(6_000) { loadTrailer(m, fast = true) }
+            loadTrailer(m, fast = true)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
         }
-        // Se outra tela começou a mesma busca, espera ela terminar um pouco.
-        var wait = 0
-        while (trailerCache[key] == null && trailerQuickLoading.contains(key) && wait < 25) {
-            delay(100)
-            wait++
-        }
         val c = trailerClip(m) ?: return 0
         if (isPromoOrAnnouncement(c)) return 0
-        return if (isDubbed(c)) 2 else 0
+        return when {
+            isDubbed(c) -> 2
+            languageTier(c) > 0 -> 1
+            else -> 0
+        }
     }
 
     /**
      * Curadoria do feed de clipes: famosos/lançamentos e parecidos com o que a
-     * pessoa está assistindo agora. Só entra título com trailer DUBLADO em pt-BR.
+     * pessoa está assistindo agora. Dublado em pt-BR tem prioridade; sem dublado,
+     * entra o trailer pt-BR/legendado ou original não espanhol do título certo.
      * Os trailers já guardados no aparelho entram na hora; os demais são
      * confirmados em paralelo e publicados conforme ficam prontos, para o primeiro
-     * clipe começar a tocar sem esperar a fila inteira.
+     * clipe começar a tocar sem esperar a fila inteira. Sem teto de 30: o feed
+     * cresce conforme os candidatos são confirmados.
      */
     fun refreshClipFeed(ranked: List<Meta>, u: UserData) {
         clipsJob?.cancel()
@@ -2576,7 +2255,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         clipsJob = viewModelScope.launch(safeHandler) {
             try {
                 val candidates = withContext(Dispatchers.Default) {
-                    ClipCurator.pick(ranked, u, limit = 54)
+                    ClipCurator.pick(ranked, u, limit = 96)
                 }
                 if (candidates.isEmpty()) {
                     clipFeed = emptyList()
@@ -2584,7 +2263,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             // Já tem trailer guardado no aparelho: confere na hora. Sem cache, testa
             // os candidatos em paralelo (mais bem colocados primeiro), publicando
-            // cada clipe dublado assim que confirmado.
+            // cada clipe válido (dublado ou fallback não espanhol) assim que confirmado.
             val fast = candidates.filter {
                 val k = metaStateKey(it)
                 TrailerSources.cachedList(k) != null || trailerCache[k] != null ||
@@ -2612,7 +2291,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 var added = false
                 for (m in candidates) {
-                    if (out.size >= 30) break
                     val mKey = metaStateKey(m)
                     if (confirmed[mKey] != true || mKey in known) continue
                     val nameKey = SearchRank.norm(m.name)
@@ -2652,9 +2330,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 toProbe.map { m ->
                     async {
                         sem.withPermit {
-                            if (clipFeed.size >= 30) return@withPermit
                             val cls = probeClip(m)
-                            if (cls == 2) {
+                            if (cls > 0) {
                                 confirmed[metaStateKey(m)] = true
                                 publish()
                             }
