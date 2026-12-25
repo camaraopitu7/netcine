@@ -432,7 +432,7 @@ class TrailerFlowTest {
 
     @Test
     fun fastRoundReturnsYouTubeDubbedWithoutWaitingForSlowDailymotion() = runBlocking {
-        val name = "Rapido YouTube Teste"
+        val name = "Rapido Filme Teste"
         fake.searchDelayMs = 1_500L
         fake.onSearch = {
             listOf(

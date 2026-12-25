@@ -931,7 +931,8 @@ object TrailerSources {
         }
     }
 
-    private suspend fun fetchYouTubeSearch(query: String, count: Int): List<TrailerClip>? {
+    private suspend fun fetchYouTubeSearch(query: String, count: Int): List<TrailerClip>? =
+        withContext(Dispatchers.IO) {
         val url = "$ytBase/results?search_query=${Uri.encode(query)}&hl=pt-BR&gl=BR&sp=EgIQAQ%3D%3D"
         val req = Request.Builder()
             .url(url)
@@ -944,7 +945,7 @@ object TrailerSources {
         val root = reply?.let { extractYouTubeInitialData(it.body) }
         if (root == null) {
             recordYouTubeSearchFailure()
-            return null
+            return@withContext null
         }
         ytSearchFailStreak = 0
         ytSearchBlockedUntil = 0L
@@ -1000,7 +1001,7 @@ object TrailerSources {
             out += candidate
         }
         return out
-    }
+        }
 
     /**
      * Extrai o JSON de ytInitialData da página HTML de resultados. O YouTube

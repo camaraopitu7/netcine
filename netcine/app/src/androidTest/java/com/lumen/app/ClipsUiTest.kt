@@ -208,9 +208,9 @@ class ClipsUiTest {
             vm.clipFeed.take(2).forEach { titles += vm.title(it) }
         }
         compose.setContent { ClipsScreen(vm) }
-        // O emulador sem GPU às vezes leva mais que 8 s para o primeiro quadro;
-        // a página vizinha continua sendo exigida logo depois do primeiro título.
-        compose.waitUntil(20_000L) {
+        // O emulador sem GPU às vezes leva dezenas de segundos para o primeiro
+        // quadro; a página vizinha continua sendo exigida depois do primeiro título.
+        compose.waitUntil(30_000L) {
             runCatching {
                 compose.onNodeWithText(titles[0], substring = true).assertIsDisplayed()
             }.isSuccess
