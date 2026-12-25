@@ -54,8 +54,16 @@ data class FakeYouTubeFormat(
     val quality: String = "1080p",
 )
 
-/** Resposta de busca do InnerTube (WEB) no formato que o app percorre. */
-fun youTubeSearchJson(videos: List<FakeYouTubeVideo>): String {
+/**
+ * Página HTML de resultados de busca do YouTube no formato real: o
+ * ytInitialData vem como string JavaScript com escapes \xNN e UTF-8 literal,
+ * e os resultados usam videoWithContextRenderer (ou videoRenderer legado).
+ */
+fun youTubeSearchHtml(
+    videos: List<FakeYouTubeVideo>,
+    legacyRenderer: Boolean = false,
+    shorts: List<FakeYouTubeVideo> = emptyList(),
+): String {
     val contents = JSONArray()
     videos.forEach { v ->
         val ownerRun = JSONObject()
@@ -69,10 +77,24 @@ fun youTubeSearchJson(videos: List<FakeYouTubeVideo>): String {
             )
         val renderer = JSONObject()
             .put("videoId", v.id)
-            .put("title", JSONObject().put("runs", JSONArray().put(JSONObject().put("text", v.title))))
-            .put("ownerText", JSONObject().put("runs", JSONArray().put(ownerRun)))
-            .put("lengthText", JSONObject().put("simpleText", v.length))
-            .put("viewCountText", JSONObject().put("simpleText", v.views))
+            .put(
+                if (legacyRenderer) "title" else "headline",
+                JSONObject().put("runs", JSONArray().put(JSONObject().put("text", v.title))),
+            )
+            .put(
+                if (legacyRenderer) "ownerText" else "shortBylineText",
+                JSONObject().put("runs", JSONArray().put(ownerRun)),
+            )
+        if (legacyRenderer) {
+            renderer.put("lengthText", JSONObject().put("simpleText", v.length))
+            renderer.put("viewCountText", JSONObject().put("simpleText", v.views))
+        } else {
+            renderer.put(
+                "lengthText",
+                JSONObject().put("runs", JSONArray().put(JSONObject().put("text", v.length))),
+            )
+            renderer.put("shortViewCountText", JSONObject().put("simpleText", v.views))
+        }
         if (v.description.isNotBlank()) {
             renderer.put(
                 "detailedMetadataSnippets",
@@ -84,14 +106,33 @@ fun youTubeSearchJson(videos: List<FakeYouTubeVideo>): String {
                 ),
             )
         }
+        val key = if (legacyRenderer) "videoRenderer" else "videoWithContextRenderer"
         contents.put(
             JSONObject().put(
                 "itemSectionRenderer",
-                JSONObject().put("contents", JSONArray().put(JSONObject().put("videoRenderer", renderer))),
+                JSONObject().put("contents", JSONArray().put(JSONObject().put(key, renderer))),
             ),
         )
     }
-    return JSONObject().put(
+    shorts.forEach { v ->
+        val short = JSONObject().put(
+            "shortsLockupViewModel",
+            JSONObject().put("entityId", "shorts-shelf-item-${v.id}").put(
+                "overlayMetadata",
+                JSONObject().put(
+                    "primaryText",
+                    JSONObject().put("content", v.title),
+                ).put("secondaryText", JSONObject().put("content", v.owner)),
+            ),
+        )
+        contents.put(
+            JSONObject().put(
+                "itemSectionRenderer",
+                JSONObject().put("contents", JSONArray().put(short)),
+            ),
+        )
+    }
+    val data = JSONObject().put(
         "contents",
         JSONObject().put(
             "twoColumnSearchResultsRenderer",
@@ -104,6 +145,20 @@ fun youTubeSearchJson(videos: List<FakeYouTubeVideo>): String {
             ),
         ),
     ).toString()
+    return "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>" +
+        "<script>var ytInitialData = '" + jsHexEscaped(data) + "';</script></body></html>"
+}
+
+/** Escapa a string JS como no HTML do YouTube: ASCII em \xNN e UTF-8 literal. */
+fun jsHexEscaped(text: String): String = buildString {
+    for (ch in text) {
+        when {
+            ch == '\\' -> append("\\\\")
+            ch.code in 0x20..0x7e -> append("\\x").append(ch.code.toString(16).padStart(2, '0'))
+            ch.code < 0x20 -> append("\\x").append(ch.code.toString(16).padStart(2, '0'))
+            else -> append(ch)
+        }
+    }
 }
 
 /** Resposta do player InnerTube (IOS) com formatos adaptativos de vídeo e áudio. */
@@ -146,12 +201,14 @@ class FakeDailymotion(
     val mediaRequests = CopyOnWriteArrayList<String>()
     val mediaRanges = CopyOnWriteArrayList<String>()
     @Volatile var failSearches = false
+    @Volatile var searchDelayMs: Long = 0L
     @Volatile var onMetadata: ((String) -> MockResponse?)? = null
     @Volatile var onOwnerSearch: ((owner: String, query: String) -> List<FakeVideo>)? = null
     @Volatile var onYouTubeSearch: ((query: String) -> String?)? = null
     @Volatile var onYouTubePlayer: ((videoId: String, body: String) -> String?)? = null
     @Volatile var onMedia: ((RecordedRequest) -> MockResponse?)? = null
     @Volatile var lastYouTubeSearchQuery: String = ""
+    @Volatile var lastYouTubeSearchUrl: String = ""
     @Volatile var lastYouTubePlayerBody: String = ""
 
     fun start() {
@@ -169,9 +226,12 @@ class FakeDailymotion(
                     val q = request.requestUrl?.queryParameter("search").orEmpty()
                     val arr = JSONArray()
                     onSearch(q).forEach { arr.put(it.toJson()) }
-                    return MockResponse().setResponseCode(200)
+                    val response = MockResponse().setResponseCode(200)
                         .setHeader("Content-Type", "application/json")
                         .setBody(JSONObject().put("list", arr).toString())
+                    val delay = searchDelayMs
+                    if (delay > 0L) response.setBodyDelay(delay, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    return response
                 }
                 if (path.startsWith("/user/") && path.endsWith("/videos")) {
                     ownerSearchCount.incrementAndGet()
@@ -183,16 +243,21 @@ class FakeDailymotion(
                         .setHeader("Content-Type", "application/json")
                         .setBody(JSONObject().put("list", arr).toString())
                 }
-                if (path.startsWith("/youtubei/v1/search")) {
+                if (path == "/results") {
                     youTubeSearchCount.incrementAndGet()
-                    val body = request.body.readUtf8()
-                    val query = runCatching { JSONObject(body).optString("query") }.getOrDefault("")
+                    val url = request.requestUrl
+                    val query = url?.queryParameter("search_query").orEmpty()
                     lastYouTubeSearchQuery = query
+                    lastYouTubeSearchUrl = url?.toString().orEmpty()
                     val reply = onYouTubeSearch?.invoke(query)
                         ?: return MockResponse().setResponseCode(404)
                     return MockResponse().setResponseCode(200)
-                        .setHeader("Content-Type", "application/json")
+                        .setHeader("Content-Type", "text/html; charset=utf-8")
                         .setBody(reply)
+                }
+                if (path.startsWith("/youtubei/v1/search")) {
+                    // O app não usa mais o InnerTube de busca (bloqueado neste IP).
+                    return MockResponse().setResponseCode(403).setBody("<html>Sorry...</html>")
                 }
                 if (path.startsWith("/youtubei/v1/player")) {
                     youTubePlayerCount.incrementAndGet()

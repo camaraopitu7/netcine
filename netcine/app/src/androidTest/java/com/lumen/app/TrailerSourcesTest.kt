@@ -235,9 +235,9 @@ class TrailerSourcesTest {
     }
 
     @Test
-    fun searchYouTubeKeepsOnlyWhitelistedBrazilianChannelsAndFlagsDubbed() = runBlocking {
+    fun searchYouTubeAcceptsOfficialAndTrustedDubbedChannels() = runBlocking {
         fake.onYouTubeSearch = { q ->
-            if (!q.contains("Wandinha", ignoreCase = true)) null else youTubeSearchJson(
+            if (!q.contains("Wandinha", ignoreCase = true)) null else youTubeSearchHtml(
                 listOf(
                     FakeYouTubeVideo(
                         id = "855QySYhW1s",
@@ -260,30 +260,112 @@ class TrailerSourcesTest {
                         channelId = "UC9NXpIA01HVRhYgcEbs80Nw",
                         length = "2:05",
                     ),
+                    // Canal comum só com "Legendado" não entra: o fallback original
+                    // vem dos canais oficiais e do Dailymotion.
+                    FakeYouTubeVideo(
+                        id = "terceiro-leg",
+                        title = "Wandinha Trailer Legendado",
+                        owner = "Canal Comum",
+                        channelId = "UCcomum",
+                        length = "2:00",
+                    ),
+                    // Fan edit disfarçado de dublado também fica de fora.
+                    FakeYouTubeVideo(
+                        id = "fan-dub",
+                        title = "Wandinha Trailer Dublado | Fan Edit",
+                        owner = "Canal Fan",
+                        channelId = "UCfan",
+                        length = "2:00",
+                    ),
                 ),
             )
         }
         val list = TrailerSources.searchYouTube("Wandinha trailer oficial dublado")
         assertNotNull(list)
-        assertEquals(listOf("yt:855QySYhW1s", "yt:leg1"), list!!.map { it.id })
-        val dubbed = list[0]
-        assertEquals("YouTube", dubbed.source)
-        assertEquals("Netflix Brasil", dubbed.owner)
-        assertTrue(dubbed.verified)
-        assertTrue(dubbed.audioPtBr)
-        assertTrue(TrailerPolicy.isDubbed(dubbed))
-        assertEquals(133, dubbed.durationSeconds)
-        assertTrue(dubbed.poster.orEmpty().contains("855QySYhW1s"))
-        val subbed = list[1]
+        assertEquals(
+            listOf("yt:855QySYhW1s", "yt:4vi6ZWe_3Yc", "yt:leg1"),
+            list!!.map { it.id },
+        )
+        val official = list[0]
+        assertEquals("YouTube", official.source)
+        assertEquals("Netflix Brasil", official.owner)
+        assertTrue(official.verified)
+        assertTrue(official.audioPtBr)
+        assertTrue(TrailerPolicy.isDubbed(official))
+        assertEquals(133, official.durationSeconds)
+        assertTrue(official.poster.orEmpty().contains("855QySYhW1s"))
+
+        val dubbedChannel = list[1]
+        assertEquals("Trailers em Português", dubbedChannel.owner)
+        assertFalse(dubbedChannel.verified)
+        assertTrue(dubbedChannel.audioPtBr)
+        assertTrue(TrailerPolicy.isDubbed(dubbedChannel))
+        assertEquals(138, dubbedChannel.durationSeconds)
+
+        val subbed = list[2]
+        assertTrue(subbed.verified)
         assertFalse(subbed.audioPtBr)
         assertFalse(TrailerPolicy.isDubbed(subbed))
+
+        assertTrue(fake.lastYouTubeSearchUrl.contains("hl=pt-BR"))
+        assertTrue(fake.lastYouTubeSearchUrl.contains("gl=BR"))
+        assertTrue(fake.lastYouTubeSearchUrl.contains("EgIQAQ"))
+        assertTrue(fake.lastYouTubeSearchUrl.contains("search_query="))
         assertEquals(1, fake.youTubeSearchCount.get())
         TrailerSources.searchYouTube("Wandinha trailer oficial dublado")
         assertEquals(1, fake.youTubeSearchCount.get())
     }
 
     @Test
-    fun resolveYouTubeMergesBest1080pVideoWithAacAudio() = runBlocking {
+    fun searchYouTubeParsesLegacyRendererIgnoresShortsAndKeepsUtf8() = runBlocking {
+        fake.onYouTubeSearch = {
+            youTubeSearchHtml(
+                videos = listOf(
+                    FakeYouTubeVideo(
+                        id = "legacy1",
+                        title = "Wandinha: Temporada 2 | Trailer oficial | Netflix",
+                        owner = "Netflix Brasil",
+                        channelId = "UCc1l5mTmAv2GC_PXrBpqyKQ",
+                        length = "2:13",
+                        views = "1.094.588 visualizações",
+                        description = "Trailer dublado da nova temporada",
+                    ),
+                ),
+                legacyRenderer = true,
+                shorts = listOf(
+                    FakeYouTubeVideo(
+                        id = "short1",
+                        title = "Wandinha #shorts",
+                        owner = "Netflix Brasil",
+                        channelId = "UCc1l5mTmAv2GC_PXrBpqyKQ",
+                    ),
+                ),
+            )
+        }
+        val list = TrailerSources.searchYouTube("Wandinha trailer oficial dublado")
+        assertNotNull(list)
+        assertEquals(listOf("yt:legacy1"), list!!.map { it.id })
+        val c = list[0]
+        assertEquals("Netflix Brasil", c.owner)
+        assertEquals(133, c.durationSeconds)
+        assertEquals(1_094_588L, c.views)
+        assertTrue(c.description.orEmpty().contains("dublado"))
+        assertTrue(c.audioPtBr)
+        assertTrue(TrailerPolicy.isDubbed(c))
+    }
+
+    @Test
+    fun searchYouTubeReturnsNullWhenPageHasNoInitialData() = runBlocking {
+        fake.onYouTubeSearch = { "<html><body>Sem resultados</body></html>" }
+        assertNull(TrailerSources.searchYouTube("Wandinha trailer oficial dublado"))
+        assertNull(TrailerSources.searchYouTube("Wandinha trailer dublado"))
+        // Duas falhas seguidas abrem o circuito e a terceira consulta não sai.
+        assertNull(TrailerSources.searchYouTube("Wandinha trailer"))
+        assertEquals(2, fake.youTubeSearchCount.get())
+    }
+
+    @Test
+    fun resolveYouTubePrefers720pAvcWithAacAudio() = runBlocking {
         fake.onYouTubePlayer = { id, _ ->
             youTubePlayerJson(
                 id,
@@ -305,8 +387,16 @@ class TrailerSourcesTest {
                         bitrate = 2_200_000, height = 720, quality = "720p",
                     ),
                     FakeYouTubeFormat(
+                        135, fake.server.url("/media/v480").toString(), "video/mp4; codecs=\"avc1.4D401E\"",
+                        bitrate = 1_100_000, height = 480, quality = "480p",
+                    ),
+                    FakeYouTubeFormat(
                         140, fake.server.url("/media/a140").toString(), "audio/mp4; codecs=\"mp4a.40.2\"",
                         bitrate = 128_000, quality = "medium",
+                    ),
+                    FakeYouTubeFormat(
+                        139, fake.server.url("/media/a139").toString(), "audio/mp4; codecs=\"mp4a.40.5\"",
+                        bitrate = 48_000, quality = "low",
                     ),
                     FakeYouTubeFormat(
                         251, fake.server.url("/media/a251").toString(), "audio/webm; codecs=\"opus\"",
@@ -323,7 +413,7 @@ class TrailerSourcesTest {
             force = true,
         )
         assertNotNull(stream)
-        assertEquals(fake.server.url("/media/v1080").toString(), stream!!.url)
+        assertEquals(fake.server.url("/media/v720").toString(), stream!!.url)
         assertEquals(fake.server.url("/media/a140").toString(), stream.audioUrl)
         assertFalse(stream.hls)
         assertTrue(stream.rangeRequired)
@@ -331,6 +421,35 @@ class TrailerSourcesTest {
         assertTrue(stream.headers["User-Agent"].orEmpty().isNotBlank())
         assertTrue(fake.lastYouTubePlayerBody.contains("\"clientName\":\"IOS\""))
         assertTrue(fake.lastYouTubePlayerBody.contains("\"hl\":\"pt-BR\""))
+    }
+
+    @Test
+    fun resolveYouTubeFallsBackTo1080pWhen720pIsMissing() = runBlocking {
+        fake.onYouTubePlayer = { id, _ ->
+            youTubePlayerJson(
+                id,
+                listOf(
+                    FakeYouTubeFormat(
+                        137, fake.server.url("/media/v1080-only").toString(),
+                        "video/mp4; codecs=\"avc1.640028\"", bitrate = 4_500_000, height = 1080,
+                    ),
+                    FakeYouTubeFormat(
+                        140, fake.server.url("/media/a140-only").toString(),
+                        "audio/mp4; codecs=\"mp4a.40.2\"", bitrate = 128_000,
+                    ),
+                ),
+            )
+        }
+        val stream = TrailerSources.resolve(
+            TrailerClip(
+                id = "yt:only1080", title = "Trailer", sourceTitle = "Trailer",
+                source = "YouTube", verified = true,
+            ),
+            force = true,
+        )
+        assertNotNull(stream)
+        assertEquals(fake.server.url("/media/v1080-only").toString(), stream!!.url)
+        assertEquals(fake.server.url("/media/a140-only").toString(), stream.audioUrl)
     }
 
     @Test

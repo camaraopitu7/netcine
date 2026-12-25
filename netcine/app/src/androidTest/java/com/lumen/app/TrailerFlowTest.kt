@@ -370,7 +370,7 @@ class TrailerFlowTest {
             } else emptyList()
         }
         fake.onYouTubeSearch = { q ->
-            if (!q.contains("Wandinha", ignoreCase = true)) null else youTubeSearchJson(
+            if (!q.contains("Wandinha", ignoreCase = true)) null else youTubeSearchHtml(
                 listOf(
                     FakeYouTubeVideo(
                         id = "855QySYhW1s",
@@ -393,6 +393,76 @@ class TrailerFlowTest {
         // A rodada rápida continua com as mesmas 4 buscas globais do Dailymotion.
         assertEquals(4, fake.searchCount.get())
         assertTrue(fake.lastYouTubeSearchQuery.contains("Wandinha", ignoreCase = true))
+    }
+
+    @Test
+    fun fastRoundFindsDubbedFromNonOfficialYouTubeChannel() = runBlocking {
+        val name = "Wandinha Teste Canal"
+        fake.onSearch = {
+            listOf(
+                FakeVideo(
+                    id = "orig-canal", title = "$name Trailer Oficial",
+                    language = "en", owner = "Canal Comum", views = 80L,
+                ),
+            )
+        }
+        fake.onYouTubeSearch = { q ->
+            if (!q.contains("dublado", ignoreCase = true)) null else youTubeSearchHtml(
+                listOf(
+                    FakeYouTubeVideo(
+                        id = "dub-yt-canal",
+                        title = "$name | Trailer Dublado (Brasil)",
+                        owner = "Trailers em Português",
+                        channelId = "UClONba3MjCLpwVBG0sqt1cQ",
+                        length = "2:10",
+                    ),
+                ),
+            )
+        }
+        val m = metaFor(name, 32)
+        vm.loadTrailer(m, fast = true)
+        val c = clipOf(m)
+        assertNotNull(c)
+        assertEquals("yt:dub-yt-canal", c!!.id)
+        assertFalse(c.verified)
+        assertTrue(c.audioPtBr)
+        assertTrue(TrailerPolicy.isDubbed(c))
+        assertEquals(3, TrailerPolicy.languageTier(c))
+    }
+
+    @Test
+    fun fastRoundReturnsYouTubeDubbedWithoutWaitingForSlowDailymotion() {
+        val name = "Rapido YouTube Teste"
+        fake.searchDelayMs = 1_500L
+        fake.onSearch = {
+            listOf(
+                FakeVideo(
+                    id = "slow-dm", title = "$name Trailer Oficial Dublado",
+                    language = "pt", owner = "Canal Comum", views = 10L,
+                ),
+            )
+        }
+        fake.onYouTubeSearch = { q ->
+            if (!q.contains("dublado", ignoreCase = true)) null else youTubeSearchHtml(
+                listOf(
+                    FakeYouTubeVideo(
+                        id = "fast-yt",
+                        title = "$name | Trailer Oficial Dublado",
+                        owner = "Netflix Brasil",
+                        channelId = "UCc1l5mTmAv2GC_PXrBpqyKQ",
+                        length = "2:00",
+                    ),
+                ),
+            )
+        }
+        val m = metaFor(name, 33)
+        val started = SystemClock.uptimeMillis()
+        vm.loadTrailer(m, fast = true)
+        val elapsed = SystemClock.uptimeMillis() - started
+        val c = clipOf(m)
+        assertNotNull(c)
+        assertEquals("yt:fast-yt", c!!.id)
+        assertTrue("a rodada rápida esperou o Dailymotion lento: ${elapsed}ms", elapsed < 1_300L)
     }
 
     @Test
