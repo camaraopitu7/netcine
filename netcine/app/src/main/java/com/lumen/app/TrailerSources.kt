@@ -443,9 +443,10 @@ object TrailerSources {
     // Lista de trailers já escolhida para um título, guardada por dias para abrir
     // os detalhes sem esperar a busca (política em SpeedTuning.trailerListCache).
 
-    // v5: inclui trailers oficiais pt-BR (YouTube/Dailymotion) e o campo explícito
-    // de áudio pt-BR; escolhas antigas são descartadas sozinhas depois da atualização.
-    private const val LIST_PREFIX = "l5:"
+    // v6: só trailers oficiais/confiáveis (estúdios, distribuidoras, streaming e
+    // portais parceiros), sem canais de TV/YouTube de terceiros. Listas antigas
+    // (v5) são descartadas sozinhas depois da atualização.
+    private const val LIST_PREFIX = "l6:"
     private fun listKey(key: String) = "list:$LIST_PREFIX$key"
     private fun listAtKey(key: String) = "listAt:$LIST_PREFIX$key"
 
@@ -825,7 +826,11 @@ object TrailerSources {
                 val poster = jstr(o, "thumbnail_720_url")
                 val lang = jstr(o, "language")
                 val owner = jstr(o, "owner.screenname")
-                val verified = o.optBoolean("owner.verified", false) || markVerified
+                // Selo de verificado só vale para canais oficiais/confiáveis: um
+                // canal de TV ou criador verificado não vira "fonte oficial".
+                val trustedOwner = TrailerPolicy.isTrustedTrailerOwner(owner)
+                val verified = trustedOwner &&
+                    (markVerified || o.optBoolean("owner.verified", false))
                 val views = o.optLong("views_total", 0L)
                 val descRaw = jstr(o, "description")
                 val creator = TrailerPolicy.isCreatorSpam(descRaw, verified)
@@ -895,9 +900,10 @@ object TrailerSources {
      * Busca trailers no YouTube pela página HTML de resultados (pt-BR/BR, só
      * vídeos). O InnerTube WEB responde 403 neste tipo de rede; a página HTML
      * pública funciona e traz o ytInitialData com videoRenderer (legado) e
-     * videoWithContextRenderer. Mantém canais oficiais brasileiros e também
-     * títulos com marca explícita de dublado/pt-BR de canal não spam (ex.:
-     * "Trailers em Português"), descartando Shorts, fan edits e vinhetas.
+     * videoWithContextRenderer. Mantém somente canais oficiais brasileiros
+     * (estúdios, distribuidoras, streaming e portais parceiros); canais comuns
+     * do YouTube, canais de TV, Shorts, fan edits, vinhetas e narrações ficam
+     * de fora.
      */
     suspend fun searchYouTube(
         query: String,
@@ -933,74 +939,69 @@ object TrailerSources {
 
     private suspend fun fetchYouTubeSearch(query: String, count: Int): List<TrailerClip>? =
         withContext(Dispatchers.IO) {
-        val url = "$ytBase/results?search_query=${Uri.encode(query)}&hl=pt-BR&gl=BR&sp=EgIQAQ%3D%3D"
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", YT_SEARCH_UA)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .header("Accept-Language", "pt-BR,pt;q=0.9")
-            .header("Cookie", "CONSENT=YES+cb.20240101-00-p0.pt+FX+410; SOCS=CAI")
-            .build()
-        val reply = get(req)
-        val root = reply?.let { extractYouTubeInitialData(it.body) }
-        if (root == null) {
-            recordYouTubeSearchFailure()
-            return@withContext null
-        }
-        ytSearchFailStreak = 0
-        ytSearchBlockedUntil = 0L
-        val renderers = ArrayList<JSONObject>()
-        collectYouTubeRenderers(root, renderers)
-        val out = ArrayList<TrailerClip>()
-        for (r in renderers) {
-            if (out.size >= count) break
-            val videoId = jstr(r, "videoId") ?: continue
-            val title = ytText(r.opt("title")) ?: ytText(r.opt("headline")) ?: continue
-            val byline = r.optJSONObject("ownerText")
-                ?: r.optJSONObject("longBylineText")
-                ?: r.optJSONObject("shortBylineText")
-            val ownerRun = byline?.optJSONArray("runs")?.optJSONObject(0)
-            val owner = ytText(ownerRun) ?: continue
-            val channelId = runCatching {
-                ownerRun?.optJSONObject("navigationEndpoint")
-                    ?.optJSONObject("browseEndpoint")?.optString("browseId")
-            }.getOrNull().orEmpty()
-            val duration = ytDurationSeconds(ytText(r.opt("lengthText")) ?: continue) ?: continue
-            if (duration <= 0) continue
-            val snippet = r.optJSONArray("detailedMetadataSnippets")?.optJSONObject(0)
-                ?.optJSONObject("snippetText")?.let { ytText(it) }
-            val official = TrailerPolicy.isBrazilianOfficialChannel(owner, channelId)
-            val dubbed = if (official) {
-                TrailerPolicy.looksDubbedByOfficialChannel(title)
-            } else {
-                // Canal de trailer/dublagem em pt-BR: só entra quando o próprio
-                // título avisa que é dublado (vinheta/fan edit cai no filtro abaixo).
-                TrailerPolicy.hasDubMark(SearchRank.norm(title))
+            val url = "$ytBase/results?search_query=${Uri.encode(query)}&hl=pt-BR&gl=BR&sp=EgIQAQ%3D%3D"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", YT_SEARCH_UA)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "pt-BR,pt;q=0.9")
+                .header("Cookie", "CONSENT=YES+cb.20240101-00-p0.pt+FX+410; SOCS=CAI")
+                .build()
+            val reply = get(req)
+            val root = reply?.let { extractYouTubeInitialData(it.body) }
+            if (root == null) {
+                recordYouTubeSearchFailure()
+                return@withContext null
             }
-            // Canal comum só com "Legendado"/original fica de fora: o fallback
-            // original vem dos canais oficiais e do Dailymotion.
-            if (!official && !dubbed) continue
-            val viewsText = ytText(r.opt("viewCountText")) ?: ytText(r.opt("shortViewCountText"))
-            val candidate = TrailerClip(
-                id = "yt:$videoId",
-                title = title,
-                sourceTitle = title,
-                description = snippet,
-                duration = fmtDuration(duration),
-                durationSeconds = duration,
-                poster = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
-                source = "YouTube",
-                language = "pt",
-                owner = owner,
-                verified = official,
-                views = ytViewCount(viewsText),
-                spam = false,
-                audioPtBr = dubbed,
-            )
-            if (TrailerPolicy.isPromoOrAnnouncement(candidate)) continue
-            out += candidate
-        }
-        return@withContext out
+            ytSearchFailStreak = 0
+            ytSearchBlockedUntil = 0L
+            val renderers = ArrayList<JSONObject>()
+            collectYouTubeRenderers(root, renderers)
+            val out = ArrayList<TrailerClip>()
+            for (r in renderers) {
+                if (out.size >= count) break
+                val videoId = jstr(r, "videoId") ?: continue
+                val title = ytText(r.opt("title")) ?: ytText(r.opt("headline")) ?: continue
+                val byline = r.optJSONObject("ownerText")
+                    ?: r.optJSONObject("longBylineText")
+                    ?: r.optJSONObject("shortBylineText")
+                val ownerRun = byline?.optJSONArray("runs")?.optJSONObject(0)
+                val owner = ytText(ownerRun) ?: continue
+                val channelId = runCatching {
+                    ownerRun?.optJSONObject("navigationEndpoint")
+                        ?.optJSONObject("browseEndpoint")?.optString("browseId")
+                }.getOrNull().orEmpty()
+                val duration = ytDurationSeconds(ytText(r.opt("lengthText")) ?: continue) ?: continue
+                if (duration <= 0) continue
+                val snippet = r.optJSONArray("detailedMetadataSnippets")?.optJSONObject(0)
+                    ?.optJSONObject("snippetText")?.let { ytText(it) }
+                val official = TrailerPolicy.isBrazilianOfficialChannel(owner, channelId)
+                // Só canais oficiais: canal comum (mesmo dizendo "Dublado") e canal de
+                // TV com trailer/chamada própria não entram. O fallback original vem
+                // dos próprios canais oficiais e dos portais confiáveis do Dailymotion.
+                if (!official) continue
+                val dubbed = TrailerPolicy.looksDubbedByOfficialChannel(title)
+                val viewsText = ytText(r.opt("viewCountText")) ?: ytText(r.opt("shortViewCountText"))
+                val candidate = TrailerClip(
+                    id = "yt:$videoId",
+                    title = title,
+                    sourceTitle = title,
+                    description = snippet,
+                    duration = fmtDuration(duration),
+                    durationSeconds = duration,
+                    poster = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                    source = "YouTube",
+                    language = "pt",
+                    owner = owner,
+                    verified = official,
+                    views = ytViewCount(viewsText),
+                    spam = false,
+                    audioPtBr = dubbed,
+                )
+                if (TrailerPolicy.isPromoOrAnnouncement(candidate)) continue
+                out += candidate
+            }
+            out
         }
 
     /**

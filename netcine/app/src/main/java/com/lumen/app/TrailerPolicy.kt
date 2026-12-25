@@ -1,10 +1,12 @@
 package com.lumen.app
 
 /**
- * Regras puras de escolha de trailer/clipe: idioma (dublado pt-BR primeiro,
- * depois pt-BR/legendado e por fim original não espanhol), correspondência real
- * de título e rejeição de paródias, fan edits, resumos, anúncios e espanhol.
- * Sem filtro por canal oficial/verificado.
+ * Regras puras de escolha de trailer/clipe: só fontes oficiais ou confiáveis
+ * (estúdios, distribuidoras, streaming e portais de cinema parceiros), idioma
+ * (dublado pt-BR primeiro, depois pt-BR/legendado e por fim original não
+ * espanhol), correspondência real de título e rejeição de canais de TV, canais
+ * comuns do YouTube, paródias, fan edits, resumos, narrações, chamadas, anúncios
+ * e espanhol.
  */
 object TrailerPolicy {
     fun clipRaw(c: TrailerClip): String = c.sourceTitle ?: c.title
@@ -74,7 +76,6 @@ object TrailerPolicy {
         "paris filmes",
         "parisfilmes",
         "diamond films brasil",
-        "cartoon network brasil",
         "apple brasil",
         "apple tv brasil",
         "20th century studios brasil",
@@ -109,7 +110,36 @@ object TrailerPolicy {
         "UC6eYZl5bPxZGRpd4M9k1NCw", // Filmow
         "UCJmCTfaqgP5AWqfQCF21fPg", // Paris Filmes
         "UCSTx0Mxios9SL45btnJhSsQ", // Diamond Films Brasil
-        "UC1toK6UDXwreacdepXYcyqA", // Cartoon Network Brasil
+    )
+
+    // Portais de cinema parceiros que publicam o trailer oficial no Dailymotion
+    // (AdoroCinema, Filmow e Ingresso.com). O nome é normalizado sem acentos/pontos.
+    private val TRUSTED_TRAILER_PORTALS = listOf(
+        "adorocinema",
+        "filmow",
+        "ingresso com",
+    )
+
+    // Estúdios/distribuidoras/streaming internacionais: só valem quando a fonte
+    // já vem verificada (nunca por um canal de TV ou canal comum).
+    private val INTERNATIONAL_OFFICIAL_NAMES = listOf(
+        "warner bros",
+        "warner bros pictures",
+        "sony pictures",
+        "universal pictures",
+        "paramount pictures",
+        "walt disney studios",
+        "disney",
+        "marvel studios",
+        "pixar",
+        "lucasfilm",
+        "20th century studios",
+        "netflix",
+        "prime video",
+        "crunchyroll",
+        "lionsgate",
+        "a24",
+        "apple tv",
     )
 
     fun isBrazilianOfficialChannel(owner: String?, channelId: String? = null): Boolean {
@@ -119,6 +149,35 @@ object TrailerPolicy {
         if (name.isEmpty()) return false
         return BRAZILIAN_OFFICIAL_NAMES.any { n ->
             Regex("(?<![a-z0-9])" + Regex.escape(n) + "(?![a-z0-9])").containsMatchIn(name)
+        }
+    }
+
+    /** Dono do canal é estúdio/distribuidora/streaming/portal oficial de trailers? */
+    fun isTrustedTrailerOwner(owner: String?): Boolean {
+        val name = SearchRank.norm(owner.orEmpty())
+        if (name.isEmpty()) return false
+        fun matches(list: List<String>) = list.any { n ->
+            Regex("(?<![a-z0-9])" + Regex.escape(n) + "(?![a-z0-9])").containsMatchIn(name)
+        }
+        return matches(TRUSTED_TRAILER_PORTALS) ||
+            matches(INTERNATIONAL_OFFICIAL_NAMES) ||
+            matches(BRAZILIAN_OFFICIAL_NAMES)
+    }
+
+    /**
+     * O clipe vem de uma fonte oficial/confiável? Só trailers oficiais do
+     * filme/série entram no app: canal de TV, canal comum do YouTube, canal de
+     * terceiro e reupload (mesmo com selo de verificado) ficam de fora.
+     */
+    fun isOfficialTrailerSource(c: TrailerClip): Boolean {
+        if (!c.verified) return false
+        return when (c.source) {
+            // No YouTube, confere o dono de novo na lista oficial (defesa extra
+            // contra um selo "verified" vindo de canal de TV/canal comum).
+            "YouTube" -> c.verified && isBrazilianOfficialChannel(c.owner)
+            // No Dailymotion, só donos da lista confiável (portais/estúdios).
+            "Dailymotion" -> isTrustedTrailerOwner(c.owner)
+            else -> false
         }
     }
 
@@ -227,6 +286,10 @@ object TrailerPolicy {
         "o que significa", "o que acontece", "assista antes", "nunca notou",
         "featurette", "making of oficial", "official clip", "clip oficial", "cena oficial",
         "trecho oficial", "first clip", "primeiro clipe", "exclusive clip", "clipe exclusivo",
+        // Narração/locução e chamada de canal de TV: não é o trailer puro do filme/série.
+        "narracao", "narrado", "narrada", "com locucao", "locucao", "locutor",
+        "chamada da", "chamada de tv", "chamada na tv", "chamada para tv", "chamada record",
+        "chamada globo", "chamada sbt", "chamada band", "chamada redetv",
     )
     val clipDescBad = listOf(
         "fan edit", "fanedit", "fan made", "fanmade", "criado por fa", "feito por fa",
@@ -234,6 +297,8 @@ object TrailerPolicy {
         "nao oficial", "not official", "unnofficial", "unofficial", "breakdown",
         "final explicado", "ending explained", "easter eggs", "pos creditos",
         "deleted scene", "cena deletada", "parodia", "parody",
+        "narracao", "narrado", "narrada", "locucao", "locutor",
+        "chamada da", "chamada de tv", "chamada na tv", "chamada para tv", "canal de tv",
     )
 
     // Palavras curtas que precisam de limite de palavra para não bloquear títulos
@@ -435,8 +500,8 @@ object TrailerPolicy {
         if (lang == "pt" || lang == "por" || lang == "pt-br") s += 12
         if (isSpanishClip(c)) s -= 160
         else if (lang in setOf("es", "fr", "it", "de", "ja", "ko", "ru", "ar")) s -= 40
-        // Preferência por fontes verificadas/limpas, sem excluir canal pequeno:
-        // em empate de idioma e título, o oficial fica na frente.
+        // Só fontes oficiais/confiáveis chegam até aqui (ver isOfficialTrailerSource);
+        // a verificação continua somando para desempatar fontes confiáveis.
         if (c.verified) s += 18 else s -= 6
         if (t.contains("oficial") || t.contains("official")) s += 12
         if (Regex("\\bofficial trailer\\b|\\btrailer oficial\\b").containsMatchIn(t)) s += 22
@@ -521,7 +586,8 @@ object TrailerPolicy {
     /**
      * Prioridade de idioma do clipe:
      * 3 = dublado em pt-BR, 2 = pt-BR/legendado, 1 = original não espanhol,
-     * -1 = espanhol (sempre descartado). Sem bloqueio por canal/verificação.
+     * -1 = espanhol (sempre descartado). A fonte oficial é conferida antes em
+     * clipRelevant/isOfficialTrailerSource.
      */
     fun languageTier(c: TrailerClip): Int {
         if (isSpanishClip(c)) return -1
@@ -583,6 +649,7 @@ object TrailerPolicy {
     fun clipRelevant(aliases: List<String>, c: TrailerClip, year: String? = null, isSeries: Boolean = false): Boolean {
         val raw = clipRaw(c)
         val t = SearchRank.norm(raw)
+        if (!isOfficialTrailerSource(c)) return false
         if (c.spam) return false
         if (isPromoOrAnnouncement(c)) return false
         if (hasClickbaitName(aliases, c)) return false

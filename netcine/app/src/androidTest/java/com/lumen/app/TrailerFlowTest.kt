@@ -74,7 +74,7 @@ class TrailerFlowTest {
     }
 
     @Test
-    fun dubbedFromUnknownChannelWinsOverVerifiedOfficial() = runBlocking {
+    fun untrustedDubbedChannelIsIgnoredAndOfficialOriginalWins() = runBlocking {
         val name = "Aventura Azul Teste"
         fake.onSearch = { q ->
             if (q.contains("dublado", ignoreCase = true)) {
@@ -97,8 +97,31 @@ class TrailerFlowTest {
         vm.loadTrailer(m, fast = true)
         val c = clipOf(m)
         assertNotNull(c)
-        assertEquals("dm:dub1", c!!.id)
-        assertTrue(TrailerPolicy.isDubbed(c))
+        assertEquals("dm:orig1", c!!.id)
+        assertFalse(TrailerPolicy.isDubbed(c))
+    }
+
+    @Test
+    fun tvChannelNarrationAndThirdPartyAreNeverShown() = runBlocking {
+        val name = "So Canal TV Teste"
+        fake.onSearch = { q ->
+            if (q.contains("dublado", ignoreCase = true)) {
+                listOf(
+                    FakeVideo(
+                        id = "tv-dub", title = "$name Trailer Dublado | Narração",
+                        language = "pt", owner = "Record TV", verified = true,
+                    ),
+                    FakeVideo(
+                        id = "yt-dub", title = "$name Trailer Dublado",
+                        language = "pt", owner = "Canal Pequeno", verified = false,
+                    ),
+                )
+            } else emptyList()
+        }
+        val m = metaFor(name, 35)
+        vm.loadTrailer(m, fast = true)
+        assertTrue(awaitUntil { !pendingOf(m) })
+        assertNull(clipOf(m))
     }
 
     @Test
@@ -108,7 +131,7 @@ class TrailerFlowTest {
             listOf(
                 FakeVideo(
                     id = "orig2", title = "$name Trailer Oficial", language = "en",
-                    owner = "Canal Comum", verified = false, views = 4L,
+                    owner = "Filmow", verified = true, views = 4L,
                 ),
             )
         }
@@ -129,7 +152,7 @@ class TrailerFlowTest {
             listOf(
                 FakeVideo(
                     id = "es1", title = "$name Tráiler Oficial en Español", language = "es",
-                    owner = "Canal Español", verified = true, views = 900_000L,
+                    owner = "Netflix Brasil", verified = true, views = 900_000L,
                 ),
             )
         }
@@ -146,7 +169,7 @@ class TrailerFlowTest {
             listOf(
                 FakeVideo(
                     id = "sf1", title = "$name Trailer Oficial", language = "en",
-                    owner = "Canal Comum",
+                    owner = "Filmow", verified = true,
                 ),
             )
         }
@@ -174,7 +197,7 @@ class TrailerFlowTest {
             listOf(
                 FakeVideo(
                     id = "retry1", title = "$name Trailer Oficial", language = "en",
-                    owner = "Canal Comum",
+                    owner = "Filmow", verified = true,
                 ),
             )
         }
@@ -193,14 +216,14 @@ class TrailerFlowTest {
                 listOf(
                     FakeVideo(
                         id = "upDub", title = "$name Trailer Oficial Dublado",
-                        language = "en", owner = "Canal Comum", views = 5L,
+                        language = "en", owner = "Filmow", verified = true, views = 5L,
                     ),
                 )
             } else {
                 listOf(
                     FakeVideo(
                         id = "upOrig", title = "$name Trailer Oficial",
-                        language = "en", owner = "Canal Comum", views = 5L,
+                        language = "en", owner = "Filmow", verified = true, views = 5L,
                     ),
                 )
             }
@@ -228,7 +251,7 @@ class TrailerFlowTest {
                         id = "preload1",
                         title = "$name Trailer Oficial",
                         language = "en",
-                        owner = "Canal Comum",
+                        owner = "Filmow", verified = true,
                         views = 9L,
                     ),
                 )
@@ -253,14 +276,14 @@ class TrailerFlowTest {
                 listOf(
                     FakeVideo(
                         id = "dub-filme", title = "$name Filme Trailer Dublado", language = "pt",
-                        owner = "Canal Comum", verified = false, views = 10L,
+                        owner = "Filmow", verified = true, views = 10L,
                     ),
                 )
             } else {
                 listOf(
                     FakeVideo(
                         id = "orig-ingles", title = "$name Official Trailer", language = "en",
-                        owner = "Estudio Oficial", verified = true, views = 500_000L,
+                        owner = "Warner Bros", verified = true, views = 500_000L,
                     ),
                 )
             }
@@ -283,14 +306,14 @@ class TrailerFlowTest {
                 listOf(
                     FakeVideo(
                         id = "clipDub", title = "$name Trailer Oficial Dublado", language = "pt",
-                        owner = "Canal Comum", verified = false, views = 10L,
+                        owner = "Filmow", verified = true, views = 10L,
                     ),
                 )
             } else {
                 listOf(
                     FakeVideo(
                         id = "clipOrig", title = "$name Trailer Oficial", language = "en",
-                        owner = "Canal Comum", verified = false, views = 10L,
+                        owner = "Filmow", verified = true, views = 10L,
                     ),
                 )
             }
@@ -327,7 +350,7 @@ class TrailerFlowTest {
                     id = "feed-${names.indexOf(hit)}",
                     title = "$hit Trailer Oficial",
                     language = "en",
-                    owner = "Canal Comum",
+                    owner = "Filmow", verified = true,
                     views = 8L,
                 ),
             )
@@ -364,7 +387,7 @@ class TrailerFlowTest {
                 listOf(
                     FakeVideo(
                         id = "orig-wed", title = "Wednesday Official Trailer",
-                        language = "en", owner = "Canal Comum", verified = false, views = 50L,
+                        language = "en", owner = "Filmow", verified = true, views = 50L,
                     ),
                 )
             } else emptyList()
@@ -396,13 +419,13 @@ class TrailerFlowTest {
     }
 
     @Test
-    fun fastRoundFindsDubbedFromNonOfficialYouTubeChannel() = runBlocking {
+    fun fastRoundIgnoresNonOfficialYouTubeDubbedChannel() = runBlocking {
         val name = "Wandinha Teste Canal"
         fake.onSearch = {
             listOf(
                 FakeVideo(
                     id = "orig-canal", title = "$name Trailer Oficial",
-                    language = "en", owner = "Canal Comum", views = 80L,
+                    language = "en", owner = "Filmow", verified = true, views = 80L,
                 ),
             )
         }
@@ -423,11 +446,10 @@ class TrailerFlowTest {
         vm.loadTrailer(m, fast = true)
         val c = clipOf(m)
         assertNotNull(c)
-        assertEquals("yt:dub-yt-canal", c!!.id)
-        assertFalse(c.verified)
-        assertTrue(c.audioPtBr)
-        assertTrue(TrailerPolicy.isDubbed(c))
-        assertEquals(3, TrailerPolicy.languageTier(c))
+        assertEquals("dm:orig-canal", c!!.id)
+        assertTrue(TrailerPolicy.isOfficialTrailerSource(c))
+        assertFalse(TrailerPolicy.isDubbed(c))
+        assertTrue(fake.youTubeSearchCount.get() > 0)
     }
 
     @Test
@@ -438,7 +460,7 @@ class TrailerFlowTest {
             listOf(
                 FakeVideo(
                     id = "slow-dm", title = "$name Trailer Oficial Dublado",
-                    language = "pt", owner = "Canal Comum", views = 10L,
+                    language = "pt", owner = "Filmow", verified = true, views = 10L,
                 ),
             )
         }
@@ -472,7 +494,7 @@ class TrailerFlowTest {
             listOf(
                 FakeVideo(
                     id = "orig-db", title = "$name Official Trailer", language = "en",
-                    owner = "Estudio Oficial", verified = true, views = 90_000L,
+                    owner = "Warner Bros", verified = true, views = 90_000L,
                 ),
             )
         }

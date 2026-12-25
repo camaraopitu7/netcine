@@ -78,7 +78,8 @@ class ClipsUiTest {
                                 id = "ui-${names.indexOf(hit)}",
                                 title = "$hit Trailer Oficial",
                                 language = "en",
-                                owner = "Canal Comum",
+                                owner = "Filmow",
+                                verified = true,
                             ).toJson(),
                         )
                     }
@@ -166,7 +167,7 @@ class ClipsUiTest {
         assertTrue("títulos repetidos: $firstTitle / $secondTitle", firstTitle != secondTitle)
         compose.setContent { ClipsScreen(vm) }
         // O primeiro quadro no emulador sem GPU pode demorar depois de testes pesados.
-        compose.waitUntil(20_000L) {
+        compose.waitUntil(30_000L) {
             runCatching {
                 compose.onNodeWithText(firstTitle, substring = true).assertIsDisplayed()
             }.isSuccess
@@ -266,7 +267,7 @@ class ClipsUiTest {
         }
         val beforeSearches = searches.get()
         compose.setContent { ClipsScreen(vm) }
-        compose.waitUntil(20_000L) {
+        compose.waitUntil(30_000L) {
             runCatching {
                 compose.onNodeWithText(titles[0], substring = true).assertIsDisplayed()
             }.isSuccess

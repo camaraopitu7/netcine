@@ -13,8 +13,8 @@ class TrailerPolicyTest {
         description: String? = null,
         duration: Int = 130,
         language: String? = null,
-        owner: String = "Canal Comum",
-        verified: Boolean = false,
+        owner: String = "Filmow",
+        verified: Boolean = true,
         views: Long = 10L,
         audioPtBr: Boolean = false,
     ) = TrailerClip(
@@ -32,10 +32,15 @@ class TrailerPolicyTest {
     )
 
     @Test
-    fun dubbedFromSmallChannelBeatsVerifiedOriginal() {
-        val dubbed = clip(
+    fun untrustedDubbedChannelIsRejectedAndOfficialDubbedBeatsOriginal() {
+        val untrusted = clip(
             "dm:dub", "Duna Trailer Dublado", language = "en", owner = "Canal Pequeno",
             verified = false, views = 12,
+        )
+        assertFalse(TrailerPolicy.clipRelevant(listOf("Duna", "Dune"), untrusted, "2021", false))
+        val officialDub = clip(
+            "dm:official-dub", "Duna Trailer Dublado", language = "pt",
+            owner = "Filmow", verified = true,
         )
         val original = clip(
             "dm:orig", "Duna Official Trailer", language = "en", owner = "Warner Bros",
@@ -43,9 +48,9 @@ class TrailerPolicyTest {
         )
         val aliases = listOf("Duna", "Dune")
         val ranked = TrailerPolicy.bestLanguageClips(
-            TrailerPolicy.rankedRelevant(listOf(original, dubbed), aliases, "2021", false) { true },
+            TrailerPolicy.rankedRelevant(listOf(original, officialDub), aliases, "2021", false) { true },
         )
-        assertEquals("dm:dub", ranked.first().id)
+        assertEquals("dm:official-dub", ranked.first().id)
         assertTrue(TrailerPolicy.isDubbed(ranked.first()))
         assertEquals(3, TrailerPolicy.languageTier(ranked.first()))
     }
@@ -54,7 +59,7 @@ class TrailerPolicyTest {
     fun originalIsAcceptedAsFallbackWhenNoDubbedExists() {
         val original = clip(
             "dm:orig", "Oppenheimer - Official Trailer", language = "en",
-            owner = "Canal Desconhecido", verified = false, views = 4,
+            owner = "Filmow", verified = true, views = 4,
         )
         val aliases = listOf("Oppenheimer")
         assertTrue(TrailerPolicy.clipRelevant(aliases, original, "2023", false))
@@ -68,13 +73,36 @@ class TrailerPolicyTest {
     }
 
     @Test
-    fun untrustedChannelWithLowViewsIsNotRejected() {
+    fun untrustedChannelWithLowViewsIsRejected() {
         val fromSmallChannel = clip(
             "dm:small", "Jurassic Park Trailer Dublado", owner = "x9i4hg6",
             verified = false, views = 37,
         )
-        assertTrue(TrailerPolicy.clipRelevant(listOf("Jurassic Park"), fromSmallChannel, "1993", false))
+        assertFalse(TrailerPolicy.isOfficialTrailerSource(fromSmallChannel))
+        assertFalse(TrailerPolicy.clipRelevant(listOf("Jurassic Park"), fromSmallChannel, "1993", false))
         assertEquals(3, TrailerPolicy.languageTier(fromSmallChannel))
+    }
+
+    @Test
+    fun tvChannelNarrationAndPromoAreRejectedEvenWhenVerified() {
+        val aliases = listOf("Duna")
+        val tvChannel = clip(
+            "dm:tv", "Duna Trailer Dublado", owner = "Record TV", verified = true,
+        )
+        val narration = clip(
+            "dm:nar", "Duna Trailer Dublado | Narração", owner = "Filmow", verified = true,
+        )
+        val descNarration = clip(
+            "dm:nar-desc", "Duna Trailer Dublado", owner = "Filmow", verified = true,
+            description = "Chamada de TV com narração e locução do canal.",
+        )
+        val tvCall = clip(
+            "dm:chamada", "Duna Trailer | Chamada da Record", owner = "Filmow", verified = true,
+        )
+        assertFalse(TrailerPolicy.isOfficialTrailerSource(tvChannel))
+        listOf(tvChannel, narration, descNarration, tvCall).forEach { c ->
+            assertFalse(c.id, TrailerPolicy.clipRelevant(aliases, c, "2021", false))
+        }
     }
 
     @Test
@@ -137,10 +165,12 @@ class TrailerPolicyTest {
     @Test
     fun dubbedWithExtraTitleWordBeatsOriginal() {
         val dubbed = clip(
-            "dm:dub-filme", "Duna Filme Trailer Dublado", language = "pt", owner = "Canal Comum",
+            "dm:dub-filme", "Duna Filme Trailer Dublado", language = "pt", owner = "Filmow",
+            verified = true,
         )
         val original = clip(
-            "dm:orig-filme", "Duna - Trailer Oficial", language = "en", owner = "Filmow", verified = true,
+            "dm:orig-filme", "Duna - Trailer Oficial", language = "en", owner = "Warner Bros",
+            verified = true,
         )
         val aliases = listOf("Duna", "Dune")
         assertTrue(TrailerPolicy.clipRelevant(aliases, dubbed, "2021", false))
@@ -209,7 +239,7 @@ class TrailerPolicyTest {
         assertEquals(3, TrailerPolicy.languageTier(official))
         val original = clip(
             "dm:orig", "Vingadores: Doutor Destino | Trailer Oficial",
-            language = "en", owner = "Canal Comum", verified = false,
+            language = "en", owner = "Filmow", verified = true,
         )
         val ranked = TrailerPolicy.bestLanguageClips(
             TrailerPolicy.rankedRelevant(
@@ -244,13 +274,13 @@ class TrailerPolicyTest {
     }
 
     @Test
-    fun cleanVerifiedSourceBeatsUnverifiedWithSameTitleAndLanguage() {
+    fun unverifiedSourceIsRejectedEvenWithSameTitleAndLanguage() {
         val aliases = listOf("Matrix")
         val unverified = clip("dm:u", "Matrix Trailer Dublado", owner = "Canal Comum", verified = false)
         val verified = clip("dm:v", "Matrix Trailer Dublado", owner = "Warner Bros", verified = true)
         val ranked = TrailerPolicy.bestLanguageClips(
             TrailerPolicy.rankedRelevant(listOf(unverified, verified), aliases, "1999", false) { true },
         )
-        assertEquals("dm:v", ranked.first().id)
+        assertEquals(listOf("dm:v"), ranked.map { it.id })
     }
 }

@@ -65,6 +65,29 @@ class TrailerSourcesTest {
     }
 
     @Test
+    fun searchDailymotionDoesNotTrustVerifiedBadgeFromTvChannel() = runBlocking {
+        fake.server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val tv = FakeVideo(
+                    id = "tv123",
+                    title = "Duna Trailer Dublado | Chamada da Record",
+                    owner = "Record TV",
+                    verified = true,
+                )
+                return MockResponse().setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(org.json.JSONObject().put("list", org.json.JSONArray().put(tv.toJson())).toString())
+            }
+        }
+        val list = TrailerSources.searchDailymotion("Duna trailer dublado", 5)
+        assertNotNull(list)
+        val c = list!!.single()
+        assertFalse(c.verified)
+        assertFalse(TrailerPolicy.isOfficialTrailerSource(c))
+        assertFalse(TrailerPolicy.clipRelevant(listOf("Duna"), c, "2021", false))
+    }
+
+    @Test
     fun resolveDailymotionFollowsMetadataToHlsMaster() = runBlocking {
         val masterUrl = fake.server.url("/hls/master.m3u8").toString()
         fake.onMetadata = { id ->
@@ -227,6 +250,7 @@ class TrailerSourcesTest {
         assertEquals("dm:x8ch8qm", clip.id)
         assertEquals("adorocinema", clip.owner)
         assertTrue(clip.verified)
+        assertTrue(TrailerPolicy.isOfficialTrailerSource(clip))
         assertTrue(TrailerPolicy.isDubbed(clip))
         assertEquals(3, paths.count { it.startsWith("/user/") && it.endsWith("/videos") })
         // Segunda busca igual sai do cache por owner+consulta, sem novas requisições.
@@ -235,7 +259,7 @@ class TrailerSourcesTest {
     }
 
     @Test
-    fun searchYouTubeAcceptsOfficialAndTrustedDubbedChannels() = runBlocking {
+    fun searchYouTubeAcceptsOnlyOfficialChannels() = runBlocking {
         fake.onYouTubeSearch = { q ->
             if (!q.contains("Wandinha", ignoreCase = true)) null else youTubeSearchHtml(
                 listOf(
@@ -260,13 +284,20 @@ class TrailerSourcesTest {
                         channelId = "UC9NXpIA01HVRhYgcEbs80Nw",
                         length = "2:05",
                     ),
-                    // Canal comum só com "Legendado" não entra: o fallback original
-                    // vem dos canais oficiais e do Dailymotion.
+                    // Canal comum só com "Legendado" não entra.
                     FakeYouTubeVideo(
                         id = "terceiro-leg",
                         title = "Wandinha Trailer Legendado",
                         owner = "Canal Comum",
                         channelId = "UCcomum",
+                        length = "2:00",
+                    ),
+                    // Canal de TV com chamada/trailer próprio também fica de fora.
+                    FakeYouTubeVideo(
+                        id = "tv-dub",
+                        title = "Wandinha Trailer Dublado | Chamada da Record",
+                        owner = "Record TV",
+                        channelId = "UCrecord",
                         length = "2:00",
                     ),
                     // Fan edit disfarçado de dublado também fica de fora.
@@ -283,7 +314,7 @@ class TrailerSourcesTest {
         val list = TrailerSources.searchYouTube("Wandinha trailer oficial dublado")
         assertNotNull(list)
         assertEquals(
-            listOf("yt:855QySYhW1s", "yt:4vi6ZWe_3Yc", "yt:leg1"),
+            listOf("yt:855QySYhW1s", "yt:leg1"),
             list!!.map { it.id },
         )
         val official = list[0]
@@ -292,17 +323,11 @@ class TrailerSourcesTest {
         assertTrue(official.verified)
         assertTrue(official.audioPtBr)
         assertTrue(TrailerPolicy.isDubbed(official))
+        assertTrue(TrailerPolicy.isOfficialTrailerSource(official))
         assertEquals(133, official.durationSeconds)
         assertTrue(official.poster.orEmpty().contains("855QySYhW1s"))
 
-        val dubbedChannel = list[1]
-        assertEquals("Trailers em Português", dubbedChannel.owner)
-        assertFalse(dubbedChannel.verified)
-        assertTrue(dubbedChannel.audioPtBr)
-        assertTrue(TrailerPolicy.isDubbed(dubbedChannel))
-        assertEquals(138, dubbedChannel.durationSeconds)
-
-        val subbed = list[2]
+        val subbed = list[1]
         assertTrue(subbed.verified)
         assertFalse(subbed.audioPtBr)
         assertFalse(TrailerPolicy.isDubbed(subbed))

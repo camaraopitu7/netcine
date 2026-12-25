@@ -1652,7 +1652,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 TrailerSources.cachedList(key)
                     ?.filter {
                         failedNow?.contains(it.id) != true && !isPromoOrAnnouncement(it) &&
-                            !it.spam && !isSpanishClip(it)
+                            !it.spam && !isSpanishClip(it) && TrailerPolicy.isOfficialTrailerSource(it)
                     }
                     ?.let { bestLanguageClips(it) } to TrailerSources.cachedListNeedsRefresh(key)
             }
@@ -2621,7 +2621,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } catch (_: Throwable) {
         }
         val c = trailerClip(m) ?: return 0
-        if (isPromoOrAnnouncement(c)) return 0
+        if (isPromoOrAnnouncement(c) || !TrailerPolicy.isOfficialTrailerSource(c)) return 0
         return when {
             isDubbed(c) -> 2
             languageTier(c) > 0 -> 1
