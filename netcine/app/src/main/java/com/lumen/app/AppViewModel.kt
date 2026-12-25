@@ -1603,7 +1603,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val picks = clipFeed.filter { it.poster != null || it.background != null }.take(limit)
         for (m in picks) {
             if (!clipPrewarmed.add(trailerKey(m))) continue
-            warmTrailer(m, fast = true, upgrade = true, prefetchMedia = true)
+            // Só a rodada curta + primeiros segundos no cache: a busca completa
+            // (dublado) fica para quando a aba Clipes abrir, sem rajada de buscas
+            // enquanto o feed ainda está sendo confirmado em segundo plano.
+            warmTrailer(m, fast = true, upgrade = false, prefetchMedia = true)
         }
     }
 
