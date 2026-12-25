@@ -101,7 +101,7 @@ class QualityPolicyTest {
 
     @Test
     fun defaultFenixFlixAsksFor4k() {
-        assertTrue(Repository.FENIXFLIX.contains("qualities=4k,"))
+        assertTrue(FENIXFLIX.contains("qualities=4k,"))
     }
 
     @Test
