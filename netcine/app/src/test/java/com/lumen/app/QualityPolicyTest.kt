@@ -67,7 +67,7 @@ class QualityPolicyTest {
     }
 
     @Test
-    fun 4kDirectSourceIsPreferredWhenOnlyOption() {
+    fun fourKDirectSourceIsPreferredWhenOnlyOption() {
         val out = QualityPolicy.order(
             listOf(
                 stream("480", "480p", dubbed = true),
