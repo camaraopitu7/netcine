@@ -152,10 +152,21 @@ fun AddonsScreen(vm: AppViewModel) {
         }
 
         if (!isUrl) {
+            item { SectionLabel("Qualidade das fontes") }
+            item {
+                Text(
+                    "Prioridade: dublado em pt-BR primeiro; 4K > 1080p > 720p. " +
+                        "O piso é 720p: o 480p só entra quando não há fonte ≥720p. " +
+                        "Torrents ≥720p ficam à frente de qualquer link 480p.",
+                    color = Muted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             item { SectionLabel("Instalados") }
             items(installed.distinctBy { it.transportUrl }, key = { it.transportUrl }) { a ->
                 AddonCard(
                     a,
+                    health = vm.addonHealthSummary(a),
                     onRemove = { vm.removeAddon(a) },
                     onRetry = { vm.retryAddon(a) },
                     onOpenSite = { vm.openAddonSite(a) },
@@ -222,6 +233,7 @@ private fun Avatar(logo: String?, name: String) {
 @Composable
 private fun AddonCard(
     a: Addon,
+    health: String?,
     onRemove: () -> Unit,
     onRetry: () -> Unit,
     onOpenSite: () -> Unit,
@@ -240,6 +252,17 @@ private fun AddonCard(
             )
             if (a.description.isNotEmpty()) {
                 Text(a.description, color = Muted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (a.builtin || health != null) {
+                Text(
+                    listOfNotNull(
+                        "Embutido no app".takeIf { a.builtin },
+                        health?.let { "Saúde: $it" },
+                    ).joinToString("  ·  "),
+                    color = Gold,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
             }
             if (a.loadError != null) {
                 Text(

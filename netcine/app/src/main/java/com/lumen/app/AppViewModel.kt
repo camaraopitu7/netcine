@@ -141,7 +141,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var dlWifiOnly by mutableStateOf(downloads.wifiOnly); private set
     var dlSaver by mutableStateOf(downloads.saver); private set
 
-    var addons by mutableStateOf(listOf(ArchiveSource.addon)); private set
+    var addons by mutableStateOf(listOf(ArchiveSource.addon, MovieBoxSource.addon)); private set
     var homeRows by mutableStateOf<List<HomeRow>>(emptyList()); private set
     var homeLoading by mutableStateOf(true); private set
     // Fileiras editoriais canônicas (JSON estático): ficam no topo da Home e
@@ -3248,12 +3248,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         warmTranslations(m)
         // Já busca elenco/direção/criadores que faltarem, em paralelo aos metadados.
         enrichCredits(d, m)
+        // Guarda o título/ano para os provedores nativos (MovieBox) antes de
+        // qualquer aquecimento de fontes — inclusive do episódio que vai tocar.
+        repo.rememberTitle(m.type, m.id, m.name, m.releaseInfo)
         // Já começa a preparar as fontes do título (e legendas) antes mesmo de o
         // restante da tela carregar, para o "Assistir" abrir sem espera.
         if (Artwork.isLive(m.id, m.type) || m.type == "movie") {
             warmPlayback(m.type, m.id, isAdTitle(m))
         } else if (m.videos.isNotEmpty()) {
-            target(m).video?.let { warmPlayback(m.type, it.id, isAdTitle(m)) }
+            target(m).video?.let {
+                repo.rememberTitle(m.type, it.id, m.name, m.releaseInfo)
+                warmPlayback(m.type, it.id, isAdTitle(m))
+            }
         }
         // A tela de detalhes procura o trailer principal assim que aparece e só
         // depois carrega a lista completa em segundo plano, sem competir com o
@@ -3271,7 +3277,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     warmTranslations(merged)
                     enrichCredits(d, merged)
                     // Já prepara fontes e legendas do episódio que vai continuar.
-                    target(merged).video?.let { v -> warmPlayback(merged.type, v.id, isAdTitle(merged)) }
+                    repo.rememberTitle(merged.type, merged.id, merged.name, merged.releaseInfo)
+                    target(merged).video?.let { v ->
+                        repo.rememberTitle(merged.type, v.id, merged.name, merged.releaseInfo)
+                        warmPlayback(merged.type, v.id, isAdTitle(merged))
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -3285,7 +3295,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // séries que já vieram com episódios aquecem o que vai continuar.
                 val seeded = if (Artwork.isLive(m.id, m.type) || m.type == "movie") m.id else null
                 if (seeded == null && m.videos.isNotEmpty()) {
-                    target(m).video?.let { warmPlayback(m.type, it.id, isAdTitle(m)) }
+                    target(m).video?.let {
+                        repo.rememberTitle(m.type, it.id, m.name, m.releaseInfo)
+                        warmPlayback(m.type, it.id, isAdTitle(m))
+                    }
                 }
                 // Um add-on lento ou fora do ar não pode deixar o esqueleto preso para sempre.
                 val full = withTimeoutOrNull(12_000) {
@@ -3336,7 +3349,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     mergedShown.type == "movie" -> mergedShown.id
                     else -> target(mergedShown).video?.id
                 }
-                if (warmId != null) warmPlayback(mergedShown.type, warmId, isAdTitle(mergedShown))
+                if (warmId != null) {
+                    repo.rememberTitle(mergedShown.type, mergedShown.id, mergedShown.name, mergedShown.releaseInfo)
+                    repo.rememberTitle(mergedShown.type, warmId, mergedShown.name, mergedShown.releaseInfo)
+                    warmPlayback(mergedShown.type, warmId, isAdTitle(mergedShown))
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -3390,7 +3407,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // reaproveitado se a busca já terminou. Lote só com torrents espera:
             // o link direto tem prioridade quando existir.
             val playable = cached.filter(::autoPlayableSource)
-            val directOk = playable.any { !it.torrent && (!wantsPt || it.dubbed) }
+            val directOk = playable.any {
+                !it.torrent && (!wantsPt || it.dubbed) && QualityPolicy.meetsPreferredFloor(it)
+            }
             val adOk = wantsAd && playable.any { it.audioDescription }
             if (directOk || adOk || streamInfo[key]?.final == true) {
                 // Stale-while-revalidate: devolve o cache na hora e renova em segundo plano.
@@ -3412,19 +3431,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             putStreamCache(key, r.items)
                             if (!deferred.isCompleted) {
                                 val playable = r.items.filter(::autoPlayableSource)
-                                val directOk = playable.any { !it.torrent && (!wantsPt || it.dubbed) }
+                                val directAny = playable.any { !it.torrent && (!wantsPt || it.dubbed) }
+                                val directOk = playable.any {
+                                    !it.torrent && (!wantsPt || it.dubbed) && QualityPolicy.meetsPreferredFloor(it)
+                                }
                                 val adOk = wantsAd && playable.any { it.audioDescription }
                                 if (directOk || adOk || r.final) {
                                     PerfMetrics.record("stream.first_ms", System.currentTimeMillis() - began)
                                     deferred.complete(r.items)
                                 } else if (graceJob == null) {
-                                    // Primeiro lote só com torrents ou em outro idioma: dá um
-                                    // instante curto para o link direto/dublado responder e
-                                    // libera o player de qualquer forma se ele não chegar.
-                                    val waitMs = if (playable.isNotEmpty() && playable.none { !it.torrent }) {
-                                        directWaitMs
-                                    } else {
-                                        dubWaitMs
+                                    // Primeiro lote só com torrents, em outro idioma ou apenas
+                                    // 480p/360p: dá um instante curto para o link direto,
+                                    // dublado ou ≥720p responder e libera o player de qualquer
+                                    // forma se ele não chegar (o 480p não some).
+                                    val waitMs = when {
+                                        playable.isNotEmpty() && playable.none { !it.torrent } -> directWaitMs
+                                        directAny -> SpeedTuning.QUALITY_WAIT_MS
+                                        else -> dubWaitMs
                                     }
                                     graceJob = viewModelScope.launch(safeHandler) {
                                         delay(waitMs)
@@ -3588,8 +3611,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val wantsAd = isAdTitle(m)
         val wantsPt = prefersPtAudio()
         val began = System.currentTimeMillis()
+        repo.rememberTitle(m.type, id, m.name, m.releaseInfo)
         fun directReady(items: List<StreamItem>): Boolean {
-            val direct = items.filter { autoPlayableSource(it) && !it.torrent }
+            val direct = items.filter {
+                autoPlayableSource(it) && !it.torrent && QualityPolicy.meetsPreferredFloor(it)
+            }
             return if (wantsPt) direct.any { it.dubbed } else direct.isNotEmpty()
         }
         fun adReady(items: List<StreamItem>): Boolean =
@@ -4319,16 +4345,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * de reserva). CAM/TS e torrent sem sementes não são escolhidos sozinhos.
      */
     private fun pickStreams(m: Meta, streams: List<StreamItem>): List<StreamItem> {
-        val ordered = orderByHealth(streams).filter(::autoPlayableSource)
-        fun directThenTorrent(list: List<StreamItem>): List<StreamItem> {
-            val (direct, torrents) = list.partition { !it.torrent }
-            return direct.sortedByDescending { it.dubbed } +
-                torrents.sortedByDescending { it.dubbed }
-        }
-        if (!isAdTitle(m)) return directThenTorrent(ordered)
-        val (ad, normal) = ordered.partition { it.audioDescription }
-        return directThenTorrent(ad) + directThenTorrent(normal)
+        val playable = streams.filter(::autoPlayableSource)
+        // Fase 6: dublado pt-BR primeiro; 4K > 1080p > 720p > 480p (fallback);
+        // torrents ≥720p entram antes de qualquer 480p. Servidores que acabaram
+        // de falhar vão para o fim, sem mudar a ordem de qualidade dos demais.
+        val ranked = QualityPolicy.order(playable, wantsAd = isAdTitle(m))
+        return orderByHealth(ranked)
     }
+
+    /** Resumo da saúde de um add-on para a tela de Add-ons. */
+    fun addonHealthSummary(a: Addon): String? = repo.addonHealthSummary(a.transportUrl)
 
     /** Toca direto: continua de onde parou, ou começa do primeiro episódio. */
     fun quickPlay(m: Meta) {
@@ -4340,11 +4366,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playJob = viewModelScope.launch(safeHandler) {
             preparing = true
             try {
+                repo.rememberTitle(m.type, m.id, m.name, m.releaseInfo)
                 // Antes mesmo de buscar episódios, já aquece a fonte que vai tocar.
                 if (Artwork.isLive(m.id, m.type) || m.type == "movie") {
                     warmPlayback(m.type, m.id, isAdTitle(m))
                 } else if (m.videos.isNotEmpty()) {
-                    target(m).video?.let { warmPlayback(m.type, it.id, isAdTitle(m)) }
+                    target(m).video?.let {
+                        repo.rememberTitle(m.type, it.id, m.name, m.releaseInfo)
+                        warmPlayback(m.type, it.id, isAdTitle(m))
+                    }
                 }
                 var full = m
                 if (m.type == "series" && m.videos.isEmpty()) {
@@ -4399,6 +4429,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val merged = withSeedMeta(m, full)
                 val t = target(merged)
+                repo.rememberTitle(merged.type, merged.id, merged.name, merged.releaseInfo)
+                t.video?.let { repo.rememberTitle(merged.type, it.id, merged.name, merged.releaseInfo) }
                 if (merged.type == "series" && merged.videos.isEmpty()) {
                     preparing = false
                     toast("Não consegui carregar os episódios desta série agora. Verifique a conexão e tente de novo em instantes.")
@@ -4466,6 +4498,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (m.type != "series" || Artwork.isLive(m.id, m.type)) return
         val v = m.videos.firstOrNull { it.id == videoId } ?: return
         if (downloads.localUri(v.id) != null) return
+        repo.rememberTitle(m.type, v.id, m.name, m.releaseInfo)
         warmPlayback(m.type, v.id, isAdTitle(m))
     }
 
@@ -4521,6 +4554,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (downloads.localUri(n.id) != null) return
         // Busca fontes e legendas do próximo episódio em segundo plano; o cache
         // evita repetir a busca quando ele começar de fato.
+        repo.rememberTitle(m.type, n.id, m.name, m.releaseInfo)
         warmPlayback(m.type, n.id, isAdTitle(m))
     }
 
@@ -4679,6 +4713,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         try {
             playError = null
             val key = video?.id ?: m.id
+            repo.rememberTitle(m.type, key, m.name, m.releaseInfo)
             val live = Artwork.isLive(m.id, m.type) || (video != null && Artwork.isLive(video.id, m.type))
             // A legenda é buscada junto com as fontes: assim ela não soma
             // segundos ao início do vídeo. Canal ao vivo não tem legenda, e o

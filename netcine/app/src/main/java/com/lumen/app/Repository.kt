@@ -42,9 +42,14 @@ private const val LEGACY_BRAZUCA =
 private const val LEGACY_MAGNETAR = "https://7e2a912be9c9-magnetar.baby-beamup.club/manifest.json"
 private const val LEGACY_TORRENTCLAW = "https://torrentclaw.com/api/stremio/manifest.json"
 
-// FenixFlix: só dublado (com fallback automático se não houver), 1080p/720p/480p,
-// sem 4K/CAM para abrir mais rápido. Todos os catálogos, inclusive os novos episódios.
+// FenixFlix: só dublado (com fallback automático se não houver), 4K/1080p/720p/480p.
+// Todos os catálogos, inclusive os novos episódios.
 const val FENIXFLIX = "https://fenixflix.fenixhub.online/" +
+    "qualities=4k,1080p,720p,sd%7Caudio=dublado%7C" +
+    "catalogs=populares_movie,populares_series,recentes_movie,recentes_series,sazonal_movie,episodios_novos%7C" +
+    "fallback=1/manifest.json"
+// URL configurada nas versões anteriores (sem 4K): migrada uma vez na fase 6.
+private const val LEGACY_CONFIG_FENIXFLIX = "https://fenixflix.fenixhub.online/" +
     "qualities=1080p,720p,sd%7Caudio=dublado%7C" +
     "catalogs=populares_movie,populares_series,recentes_movie,recentes_series,sazonal_movie,episodios_novos%7C" +
     "fallback=1/manifest.json"
@@ -126,6 +131,7 @@ private val DEFAULT_ADDONS = listOf(
 // troca cada uma pela versão configurada uma única vez, sem duplicar add-ons.
 private val CONFIGURED_DEFAULT_URLS = mapOf(
     LEGACY_FENIXFLIX to FENIXFLIX,
+    LEGACY_CONFIG_FENIXFLIX to FENIXFLIX,
     LEGACY_TORRENTIO to TORRENTIO,
     LEGACY_STREAMING_CATALOGS to STREAMING_CATALOGS,
     LEGACY_BRAZUCA to BRAZUCA,
@@ -138,7 +144,11 @@ data class CatalogRef(val addon: Addon, val catalog: CatalogDef)
 class Repository(private val context: Context) {
     private val prefs = AppPrefs.open(context, "netcine")
 
+    // Fontes embutidas no app (sempre presentes, não dá para remover).
+    private val builtinAddons = listOf(ArchiveSource.addon, MovieBoxSource.addon)
+
     init {
+        MovieBoxSource.init(context)
         // Quem já usava a versão anterior ganha os add-ons padrão uma vez, para
         // o "Assistir" e os catálogos funcionarem sem instalação manual.
         if (!prefs.getBoolean("stream_defaults_071", false)) {
@@ -210,6 +220,13 @@ class Repository(private val context: Context) {
             replaced.forEach { prefs.edit().remove(cacheKey(it)).apply() }
             prefs.edit().putBoolean("stream_defaults_120", true).apply()
         }
+        // Fase 6: FenixFlix passa a pedir também 4K (mantendo 1080p/720p/480p).
+        if (!prefs.getBoolean("stream_defaults_121", false)) {
+            val urls = installedUrls()
+            val converted = urls.map { if (it == LEGACY_CONFIG_FENIXFLIX) FENIXFLIX else it }
+            if (converted != urls) save(converted.distinct())
+            prefs.edit().putBoolean("stream_defaults_121", true).apply()
+        }
         // O pacote de audiodescrição segue a opção do aparelho/app: só entra
         // quando ligada e nunca é instalado em quem está com ela desligada.
         syncAdAddons(AppSettings(context).adDescription)
@@ -279,7 +296,7 @@ class Repository(private val context: Context) {
 
     /** Add-ons já conhecidos no aparelho, sem esperar a internet: a tela abre preenchida na hora. */
     fun cachedAddons(): List<Addon> =
-        (listOf(ArchiveSource.addon) + installedUrls().mapNotNull { cachedAddon(it) }).distinctBy { it.transportUrl }
+        (builtinAddons + installedUrls().mapNotNull { cachedAddon(it) }).distinctBy { it.transportUrl }
 
     /** Embutido + instalados. Add-on que não responde usa o último manifest guardado. */
     suspend fun loadAddons(): List<Addon> = coroutineScope {
@@ -302,7 +319,23 @@ class Repository(private val context: Context) {
                 }
             }
             .awaitAll()
-        (listOf(ArchiveSource.addon) + remote).distinctBy { it.transportUrl }
+        (builtinAddons + remote).distinctBy { it.transportUrl }
+    }
+
+    /** Guarda nome e ano do título para os provedores nativos (MovieBox) o acharem pelo id IMDb/TMDB. */
+    fun rememberTitle(type: String, id: String, name: String, releaseInfo: String?) {
+        if (id.isNotBlank() && name.isNotBlank()) TitleHints.remember(type, id, name, releaseInfo)
+    }
+
+    /** Resumo curto da saúde observada de um add-on, para a tela de Add-ons. */
+    fun addonHealthSummary(url: String): String? {
+        val s = runCatching { addonHealth.stat(url) }.getOrNull() ?: return null
+        if (s.ok == 0 && s.fail == 0) return null
+        val parts = ArrayList<String>()
+        if (s.ok > 0) parts += "respondeu ${s.ok}x"
+        if (s.fail > 0) parts += "falhou ${s.fail}x"
+        if (s.ok > 0 && s.latencyMs > 0L) parts += "~${s.latencyMs / 1000.0} s"
+        return parts.joinToString(" · ")
     }
 
     suspend fun install(rawUrl: String): Addon {
@@ -721,7 +754,7 @@ class Repository(private val context: Context) {
                     a to limited(4_000) {
                         runCatching {
                             if (a.builtin) {
-                                ArchiveSource.meta(id)
+                                if (a.id == MovieBoxSource.ID) null else ArchiveSource.meta(id)
                             } else if (a.id.equals("com.linvo.cinemeta", true) ||
                                 a.baseUrl.contains("cinemeta.strem.io", ignoreCase = true)
                             ) {
@@ -898,31 +931,14 @@ class Repository(private val context: Context) {
         fun searchText(o: JSONObject): String =
             (o.optString("name") + " " + o.optString("title") + " " +
                 o.optString("description") + " " + o.optString("torrentFileName")).lowercase()
-        fun score(o: JSONObject): Int {
-            val text = searchText(o)
-            val res = resolutionOf(text)
-            var s = when (res) {
-                2160 -> 380
-                1080 -> 400
-                720 -> 300
-                480 -> 150
-                360 -> 80
-                else -> 120
-            }
-            if (ptOf(o)) s += 1000
-            if (badMarks.any { it in text }) s -= 600
-            s += when (val seeds = seedOf(o)) {
-                -1 -> 0
-                0 -> -500
-                else -> minOf(seeds, 300)
-            }
-            return s
-        }
+        // Fase 6: dublado pt-BR primeiro, sem CAM/TS, 4K > 1080p > 720p > 480p;
+        // sementes só desempatam dentro da mesma qualidade (não passam na frente
+        // de uma resolução melhor).
         val sorted = valid.sortedWith(
-            compareByDescending<JSONObject> { score(it) }
-                .thenByDescending { o ->
-                    resolutionOf(searchText(o))
-                }
+            compareByDescending<JSONObject> { ptOf(it) }
+                .thenByDescending { o -> if (badMarks.any { it in searchText(o) }) 0 else 1 }
+                .thenByDescending { o -> resolutionOf(searchText(o)) }
+                .thenByDescending { o -> if (seedOf(o) == 0) 0 else 1 }
                 .thenByDescending { o -> seedOf(o) }
         )
         // Mantém a ordem do ranking e, para o mesmo torrent vindo de dois add-ons,
@@ -1031,6 +1047,11 @@ class Repository(private val context: Context) {
             return@channelFlow
         }
         val adAsked = asked.count { it.transportUrl in AD_ADDONS }
+        fun streamTimeoutMs(a: Addon): Long = when {
+            a.builtin && a.id == MovieBoxSource.ID -> 12_000L
+            (a.transportUrl + " " + a.name).contains("iracema", ignoreCase = true) -> 9_000L
+            else -> STREAM_ADDON_TIMEOUT_MS
+        }
         val lock = Any()
         val raw = ArrayList<JSONObject>()
         var torrents = 0
@@ -1048,13 +1069,20 @@ class Repository(private val context: Context) {
                     val t0 = System.nanoTime()
                     val r = try {
                         if (a.builtin) {
-                            runCatching {
-                                AddonApi.RawStreams(ArchiveSource.streams(id), 0, 0)
-                            }.getOrNull()
+                            // O provedor embutido também respeita o teto por add-on.
+                            limitedStream(streamTimeoutMs(a)) {
+                                val items = if (a.id == MovieBoxSource.ID) {
+                                    MovieBoxSource.streams(type, id)
+                                } else {
+                                    ArchiveSource.streams(id)
+                                }
+                                AddonApi.RawStreams(items, 0, 0)
+                            }
                         } else {
-                            // Teto de 5 segundos por add-on: quem não respondeu até
-                            // aqui não pode segurar o "Assistir".
-                            limitedStream(STREAM_ADDON_TIMEOUT_MS) { AddonApi.streams(a, type, id) }
+                            // Teto por add-on (5 s padrão; mais para provedores
+                            // sabidamente lentos como Iracemaflix). Quem não
+                            // respondeu até aqui não segura o "Assistir".
+                            limitedStream(streamTimeoutMs(a)) { AddonApi.streams(a, type, id) }
                         }
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
@@ -1063,10 +1091,8 @@ class Repository(private val context: Context) {
                         null
                     }
                     val elapsed = (System.nanoTime() - t0) / 1_000_000L
-                    if (!a.builtin) {
-                        addonHealth.record(a.transportUrl, elapsed, ok = r != null)
-                        PerfMetrics.record("stream.addon.${a.name}", elapsed)
-                    }
+                    addonHealth.record(a.transportUrl, elapsed, ok = r != null)
+                    PerfMetrics.record("stream.addon.${a.name}", elapsed)
                     var firstResponse = false
                     var lastResponse = false
                     val snap = synchronized(lock) {

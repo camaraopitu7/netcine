@@ -48,12 +48,14 @@ object SpeedTuning {
     // Fontes: teto por add-on depois de entrar na fila e fila maior que os 12
     // add-ons padrão, para que todos larguem juntos.
     const val STREAM_ADDON_TIMEOUT_MS = 5_000L
-    const val STREAM_GATE = 12
-    const val WARM_STREAMS_TIMEOUT_MS = 12_000L
+    const val STREAM_GATE = 16
+    const val WARM_STREAMS_TIMEOUT_MS = 16_000L
     const val FIRST_STREAMS_TIMEOUT_MS = 7_000L
     // Esperas curtas quando já existe uma fonte tocável (torrent/dublado).
     const val DUB_WAIT_MS = 1_400L
     const val DIRECT_WAIT_MS = 2_000L
+    // Fonte só em 480p/360p: espera um instante por uma ≥720p antes de abrir.
+    const val QUALITY_WAIT_MS = 1_800L
 
     // Cache de links de vídeo: renovado cedo e servido vencido por até 25 min.
     val streamsCache = CachePolicy(

@@ -101,11 +101,12 @@ fn quality_label(res: u32) -> &'static str {
 }
 
 fn score(res: u32, dubbed: bool, hdr: bool, bad: bool) -> i64 {
-    // 1080p vale mais que 4K de propósito: roda liso em qualquer celular.
+    // Fase 6: dublado em pt-BR primeiro; depois 4K > 1080p > 720p > 480p.
+    // 480p continua na lista como reserva quando não há fonte melhor.
     let mut s: i64 = match res {
-        2160 => 380,
+        2160 => 420,
         1080 => 400,
-        720 => 300,
+        720 => 320,
         480 => 150,
         360 => 80,
         _ => 120,
@@ -445,6 +446,24 @@ mod tests {
         ]"#;
         let out: Value = serde_json::from_str(&rank_streams(input)).unwrap();
         assert_eq!(out.as_array().unwrap()[0]["dubbed"], false);
+    }
+
+    #[test]
+    fn fase6_4k_vem_antes_de_1080p_e_480p_fica_como_reserva() {
+        let input = r#"[
+            {"name":"A 480p Dublado","url":"http://a"},
+            {"name":"B 1080p Dublado","url":"http://b"},
+            {"name":"C 4K Dublado","url":"http://c"},
+            {"name":"D 720p Dublado","url":"http://d"}
+        ]"#;
+        let out: Value = serde_json::from_str(&rank_streams(input)).unwrap();
+        let urls: Vec<&str> = out
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["url"].as_str().unwrap())
+            .collect();
+        assert_eq!(urls, ["http://c", "http://b", "http://d", "http://a"]);
     }
 
     #[test]
