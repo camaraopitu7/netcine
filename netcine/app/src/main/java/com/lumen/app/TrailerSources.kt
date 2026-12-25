@@ -1000,7 +1000,7 @@ object TrailerSources {
             if (TrailerPolicy.isPromoOrAnnouncement(candidate)) continue
             out += candidate
         }
-        return out
+        return@withContext out
         }
 
     /**
