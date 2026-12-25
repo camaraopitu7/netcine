@@ -49,7 +49,7 @@ private const val SUPPORT_URL = "https://camaraopitu7.github.io/netcine/apoie.ht
 fun DonationScreen(vm: AppViewModel) {
     val ctx = LocalContext.current
     val backFocus = remember { FocusRequester() }
-    val blocked = vm.detail != null || vm.playing != null || vm.showProfileSheet
+    val blocked = vm.detail != null || (vm.playing != null || vm.playerOpening) || vm.showProfileSheet
 
     if (BuildConfig.TV) {
         LaunchedEffect(Unit, blocked) {

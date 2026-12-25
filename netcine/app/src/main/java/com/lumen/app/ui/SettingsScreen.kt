@@ -97,7 +97,7 @@ fun SettingsScreen(vm: AppViewModel) {
     }
 
     val backFocus = remember { FocusRequester() }
-    val blocked = vm.detail != null || vm.playing != null || vm.showProfileSheet
+    val blocked = vm.detail != null || (vm.playing != null || vm.playerOpening) || vm.showProfileSheet
     if (BuildConfig.TV) {
         LaunchedEffect(Unit, blocked) {
             if (!blocked) {

@@ -40,7 +40,7 @@ private val AccessSubGray = Color(0xFFB3B3B3)
 @Composable
 fun AccessibilityScreen(vm: AppViewModel) {
     val backFocus = remember { FocusRequester() }
-    val blocked = vm.detail != null || vm.playing != null || vm.showProfileSheet
+    val blocked = vm.detail != null || (vm.playing != null || vm.playerOpening) || vm.showProfileSheet
     if (BuildConfig.TV) {
         LaunchedEffect(Unit, blocked) {
             if (!blocked) {

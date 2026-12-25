@@ -159,7 +159,7 @@ object Recs {
     }
 
     /** Títulos já conhecidos (assistidos, na lista, avaliados ou com trailer visto) saem das escolhas. */
-    private fun seenMetas(u: UserData): List<Meta> =
+    internal fun seenMetas(u: UserData): List<Meta> =
         dedupeMetas(
             u.history.values.map { it.toMeta() } + u.list.map { it.toMeta() } +
                 u.ratedTitles.map { it.toMeta() } + u.trailers.map { it.toMeta() },

@@ -288,7 +288,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
         vm.requestTrailers(m)
     }
     val autoPreviewOn = ProfilePrefs.autoPreview(vm.user?.name)
-    val trailerOn = activeClip != null && vm.playing == null
+    val trailerOn = activeClip != null && vm.playing == null && !vm.playerOpening
     LaunchedEffect(activeClip?.id, trailerOn, autoPreviewOn) {
         trailerCtl.reset()
         trailerControls = false
@@ -376,7 +376,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
 
     Box(Modifier.fillMaxSize().background(Color.Black).clickable(enabled = false) {}) {
         Column(Modifier.fillMaxSize()) {
-            DetailTopBar { if (vm.preparing) vm.cancelPreparing() else vm.closeDetail() }
+            DetailTopBar { if (vm.preparing || vm.playerOpening) vm.cancelPreparing() else vm.closeDetail() }
             LazyColumn(
                 Modifier.fillMaxWidth().weight(1f), state = listState, userScrollEnabled = !overlayOpen,
                 contentPadding = PaddingValues(bottom = 40.dp),

@@ -119,7 +119,7 @@ private fun ProfileScreenBody(vm: AppViewModel, page: String?) {
             else -> "Preferências"
         }
         val backFocus = remember { FocusRequester() }
-        val blocked = vm.detail != null || vm.playing != null || vm.downloadsOpen || vm.showProfileSheet
+        val blocked = vm.detail != null || (vm.playing != null || vm.playerOpening) || vm.downloadsOpen || vm.showProfileSheet
         if (BuildConfig.TV) {
             LaunchedEffect(page, blocked) {
                 if (!blocked) {
@@ -201,7 +201,7 @@ private fun ListPage(vm: AppViewModel) {
     val backFocus = remember { FocusRequester() }
     val sortFirst = remember { FocusRequester() }
     if (BuildConfig.TV) {
-        val blocked = vm.detail != null || vm.playing != null || vm.downloadsOpen || vm.showProfileSheet
+        val blocked = vm.detail != null || (vm.playing != null || vm.playerOpening) || vm.downloadsOpen || vm.showProfileSheet
         LaunchedEffect(blocked) {
             if (!blocked) {
                 delay(80)

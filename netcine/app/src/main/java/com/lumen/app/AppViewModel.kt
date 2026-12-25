@@ -143,6 +143,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     var addons by mutableStateOf(listOf(ArchiveSource.addon, MovieBoxSource.addon)); private set
     var homeRows by mutableStateOf<List<HomeRow>>(emptyList()); private set
+    /**
+     * Fileiras exibidas na Home: "Em alta" real (intacto) + editoriais
+     * personalizadas. [homeRows] continua sendo o pool bruto de candidatos
+     * (busca, recomendações, downloads) para a personalização não encolher o catálogo.
+     */
+    var homeFeed by mutableStateOf<List<HomeRow>>(emptyList()); private set
+    /** "Escolhas para você": mistura do algoritmo com descobertas do catálogo editorial. */
+    var homePicks by mutableStateOf<List<Meta>>(emptyList()); private set
+    /** Já existe um feed calculado para o perfil/catálogo atual (evita piscar "vazio" ao abrir). */
+    var homeFeedReady by mutableStateOf(false); private set
     var homeLoading by mutableStateOf(true); private set
     // Fileiras editoriais canônicas (JSON estático): ficam no topo da Home e
     // servem de catálogo de emergência mesmo sem add-ons. Só entram quando há
@@ -181,6 +191,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var clipsJob: Job? = null
     private var clipsDeferred = false
     private var clipSeq = 0L
+    // Primeiros clipes cujo trailer/endereço/primeiros segundos já foram aquecidos ao montar o feed.
+    private val clipPrewarmed = HashSet<String>()
 
     // Teclado automático da aba Buscar (primeira abertura ou volta pelo "voltar").
     var searchFocusPending by mutableStateOf(false); private set
@@ -299,6 +311,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     var playing by mutableStateOf<PlayRequest?>(null); private set
     var preparing by mutableStateOf(false); private set
+    /**
+     * Tela de reprodução já aberta (preta, carregando) enquanto a fonte ainda é
+     * resolvida. O player em si só é montado quando [playing] chega.
+     */
+    var playerOpening by mutableStateOf(false); private set
     var playError by mutableStateOf<String?>(null); private set
 
     var installBusy by mutableStateOf(false); private set
@@ -527,6 +544,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // Recomendações: trabalho de montagem e sinais da última busca.
     private var recsJob: Job? = null
+    private var homeFeedJob: Job? = null
     private var recsBuiltFor: String? = null
     private var recSearchSeed: List<Meta> = emptyList()
     /** Recomendações disparadas durante o player: só atualiza quando a reprodução acaba. */
@@ -1577,6 +1595,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         picks.forEach { m -> warmTrailer(m, fast = true, upgrade = true, prefetchMedia = true) }
     }
 
+    /**
+     * Aquece os primeiros clipes do feed assim que eles são confirmados, sem
+     * esperar a pessoa tocar na aba Clipes. Só uma vez por clipe/ciclo de feed.
+     */
+    private fun prewarmFirstClips(limit: Int = 2) {
+        val picks = clipFeed.filter { it.poster != null || it.background != null }.take(limit)
+        for (m in picks) {
+            if (!clipPrewarmed.add(trailerKey(m))) continue
+            warmTrailer(m, fast = true, upgrade = true, prefetchMedia = true)
+        }
+    }
+
     /** Aquece os trailers dos primeiros títulos do Início, que são os mais abertos. */
     private fun warmHomeTrailers() {
         val picks = homeRows.take(2).flatMap { it.items }
@@ -1819,6 +1849,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playJob?.cancel()
         playJob = null
         preparing = false
+        playerOpening = false
         playing = null
         curMeta = null
         curVideo = null
@@ -1854,11 +1885,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         detailStack.clear()
         clearStreamCaches()
         recsJob?.cancel()
+        homeFeedJob?.cancel()
+        homeFeedJob = null
         clipsJob?.cancel()
         clipsDeferred = false
         clipsLoading = false
         recs = emptyList()
         clipFeed = emptyList()
+        clipPrewarmed.clear()
+        homeFeed = emptyList()
+        homePicks = emptyList()
+        homeFeedReady = false
         homeHero = null
         homeLikeLoved = emptyList()
         homeSimilar = emptyList()
@@ -2076,6 +2113,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     x.trailers.filterNot { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) }).take(20),
             )
         }
+        // "Trailers vistos" também é sinal do gosto: atualiza a Home híbrida sem
+        // refazer o feed de clipes nem a busca completa.
+        refreshHomePersonalization(800)
     }
 
     fun toggleList(m: Meta) {
@@ -2332,6 +2372,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---------------------------------------------------------------- início
 
     /**
+     * Monta em segundo plano as fileiras exibidas na Home a partir do catálogo
+     * já carregado: "Em alta" real intacto + editoriais personalizadas +
+     * escolhas híbridas. Só roda quando catálogo/editorial ou gosto mudam.
+     */
+    private fun refreshHomePersonalization(debounceMs: Long = 0L) {
+        val u = user ?: return
+        homeFeedJob?.cancel()
+        val editorial = canonicalRows
+        val rows = homeRows
+        val ranked = recs
+        homeFeedJob = viewModelScope.launch(safeHandler) {
+            if (debounceMs > 0) delay(debounceMs)
+            val (feed, picks) = withContext(Dispatchers.Default) {
+                HomeCurator.feed(editorial, rows, u) to
+                    HomeCurator.picks(ranked.drop(1), editorial, u, limit = 24)
+            }
+            if (user?.name == u.name) {
+                homeFeed = feed
+                homePicks = picks
+                homeFeedReady = true
+            }
+        }
+    }
+
+    /**
      * Monta a lista estável de recomendações a partir dos catálogos já carregados.
      * Com [force] = false só faz na primeira vez do perfil; as abas leem [recs].
      */
@@ -2364,6 +2429,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             recs = ranked.take(80)
             recsBuiltFor = cur.name
             warmCatalogTranslations(recs)
+            refreshHomePersonalization()
             // Monta em segundo plano o feed de clipes curado (dublados primeiro).
             refreshClipFeed(ranked, cur)
         }
@@ -2411,6 +2477,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (candidates.isEmpty()) {
                     clipFeed = emptyList()
+                    clipPrewarmed.clear()
                     return@launch
                 }
             // Chaves canônicas calculadas uma vez: antes elas eram refeitas a cada
@@ -2490,6 +2557,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (added) {
                     // Só acrescenta ao fim: a página que a pessoa já está vendo nunca muda de lugar.
                     clipFeed = out
+                    // Assim que os primeiros clipes existem, já deixa trailer, endereço e
+                    // primeiros segundos prontos — a aba abre rápida sem esperar o toque.
+                    prewarmFirstClips(2)
                 }
             }
             coroutineScope {
@@ -2542,6 +2612,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (cachedRows.isNotEmpty() && homeRows.isEmpty()) {
                 homeRows = cachedRows
                 homeLoading = false
+                refreshHomePersonalization(0)
                 refreshRecs(250, force = false)
             }
             // Confere os manifests sem segurar os catálogos: a tela já usa o que
@@ -2582,6 +2653,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     CanonicalCatalog.mergeInto(canonicalRows, addonPart)
                 }
                 homeRows = merged
+                refreshHomePersonalization(0)
                 PerfMetrics.record("home.canonical_refresh_ms", System.currentTimeMillis() - started)
             }
         }
@@ -2626,6 +2698,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 PerfMetrics.record("home.cache_ms", System.currentTimeMillis() - began)
                 PerfMetrics.record("home.first_rows_ms", System.currentTimeMillis() - began)
                 firstRowsRecorded = true
+                refreshHomePersonalization(0)
                 refreshRecs(250, force = false)
                 // As linhas guardadas já aparecem na hora; as antigas continuam na
                 // fila de busca para serem revalidadas em segundo plano.
@@ -2667,6 +2740,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             homeRows = withContext(Dispatchers.Default) {
                                 CanonicalCatalog.mergeInto(canonicalRows, dedupeHomeRows(snap))
                             }
+                            refreshHomePersonalization(250)
                             if (!firstRowsRecorded) {
                                 firstRowsRecorded = true
                                 PerfMetrics.record("home.first_rows_ms", System.currentTimeMillis() - began)
@@ -2684,6 +2758,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             CanonicalCatalog.mergeInto(canonicalRows, dedupeHomeRows(finalSnap))
         }
         homeRows = finalRows.ifEmpty { homeRows }
+        refreshHomePersonalization(0)
         homeLoading = false
         if (!firstRowsRecorded) PerfMetrics.record("home.first_rows_ms", System.currentTimeMillis() - began)
         PerfMetrics.record("home.ready_ms", System.currentTimeMillis() - began)
@@ -4024,6 +4099,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (since == 0L) since = now
                     else if (now - since > 45_000L) {
                         preparing = false
+                        playerOpening = false
                         since = 0L
                         toast("Demorou demais para carregar. Tente de novo.")
                     }
@@ -4363,6 +4439,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         metaMergeJob?.cancel()
         metaMergeJob = null
         playToken++
+        // A tela do player abre na hora (preta com spinner, já deitada) enquanto
+        // a fonte é resolvida em segundo plano. Em troca de episódio/failover o
+        // player já está na tela e não passa por aqui.
+        if (playing == null) playerOpening = true
         playJob = viewModelScope.launch(safeHandler) {
             preparing = true
             try {
@@ -4433,6 +4513,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 t.video?.let { repo.rememberTitle(merged.type, it.id, merged.name, merged.releaseInfo) }
                 if (merged.type == "series" && merged.videos.isEmpty()) {
                     preparing = false
+                    playerOpening = false
                     toast("Não consegui carregar os episódios desta série agora. Verifique a conexão e tente de novo em instantes.")
                     onPlaybackIdle()
                     return@launch
@@ -4446,6 +4527,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 preparing = false
+                playerOpening = false
                 toast("Não consegui abrir este título. ${e.message ?: "Tente novamente."}")
                 onPlaybackIdle()
             }
@@ -4457,6 +4539,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         activeClip = null
         playJob?.cancel()
         playToken++
+        if (playing == null) playerOpening = true
         playJob = viewModelScope.launch(safeHandler) {
             preparing = true
             try {
@@ -4465,6 +4548,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 preparing = false
+                playerOpening = false
                 toast("Não consegui abrir este título. ${e.message ?: "Tente novamente."}")
                 onPlaybackIdle()
             }
@@ -4862,6 +4946,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // Uma tentativa cancelada não pode apagar o estado da tentativa mais nova.
             if (token == playToken) {
                 preparing = false
+                playerOpening = false
                 // Falhou antes de abrir o player (ou voltou sem tocar): retoma o que ficou esperando.
                 if (currentCoroutineContext().isActive) onPlaybackIdle()
             }
@@ -4944,6 +5029,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playJob = null
         playToken++
         preparing = false
+        playerOpening = false
         onPlaybackIdle()
     }
 
@@ -4952,6 +5038,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playJob = null
         playToken++
         preparing = false
+        playerOpening = false
         playing = null
         activeClip = null
         runCatching { TorrentEngine.release() }

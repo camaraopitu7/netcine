@@ -54,6 +54,7 @@ import coil.request.ImageRequest
 import com.lumen.app.AppViewModel
 import com.lumen.app.Artwork
 import com.lumen.app.BuildConfig
+import com.lumen.app.HomeCurator
 import com.lumen.app.Meta
 import com.lumen.app.Recs
 import com.lumen.app.WatchEntry
@@ -65,30 +66,43 @@ import com.lumen.app.toMeta
 @Composable
 fun HomeScreen(vm: AppViewModel) {
     val u = vm.user ?: return
-    val rows = vm.homeRows
+    // O catálogo bruto continua sendo o pool (busca, filtros, recomendações);
+    // as fileiras exibidas vêm da curadoria híbrida (homeFeed).
+    val catalogRows = vm.homeRows
+    val rows = vm.homeFeed
     // homeRows já sai canônico (sem repetidos e com nomes em pt-BR) do loadHome;
     // refazer o dedupe aqui na thread principal era um dos picos do ANR.
-    val pool = remember(rows) { rows.flatMap { it.items } }
+    val pool = remember(catalogRows) { catalogRows.flatMap { it.items } }
     // Recomendações estáveis da sessão: só mudam por consumo, busca, lista ou avaliação.
     val ranked = vm.recs
+    val hasTaste = Recs.hasTaste(u)
     // O destaque só é trocado quando os catálogos terminam de chegar: antes cada
     // linha que carregava já trocava o título em cena e a abertura parecia quebrada.
     // O destaque e as sugestões ficam no ViewModel: trocar de aba não recria
     // a abertura nem apaga a linha "Porque você...".
-    LaunchedEffect(ranked, vm.homeLoading) {
-        if (vm.homeLoading) return@LaunchedEffect
-        // O destaque precisa de um fundo bonito de verdade: nada de canal de TV nem capa só vertical.
-        val pick = ranked.firstOrNull { !Artwork.isChannel(it) && !it.background.isNullOrBlank() }
-            ?: ranked.firstOrNull { !Artwork.isChannel(it) && (it.poster != null || it.background != null) }
-            ?: ranked.firstOrNull()
+    LaunchedEffect(ranked, vm.homeLoading, vm.homeFeed, vm.homeFeedReady, hasTaste) {
+        if (vm.homeLoading || (!vm.homeFeedReady && catalogRows.isNotEmpty())) return@LaunchedEffect
+        // Perfil novo: o destaque é o primeiro título real de "Em alta".
+        // Com sinais de gosto: o primeiro das escolhas personalizadas.
+        val pick = if (!hasTaste) {
+            vm.homeFeed.firstOrNull { HomeCurator.isTrending(it) }
+                ?.items?.firstOrNull { !Artwork.isChannel(it) }
+                ?: vm.homeFeed.firstNotNullOfOrNull { row -> row.items.firstOrNull { !Artwork.isChannel(it) } }
+                ?: ranked.firstOrNull { !Artwork.isChannel(it) }
+        } else {
+            // O destaque precisa de um fundo bonito de verdade: nada de canal de TV nem capa só vertical.
+            ranked.firstOrNull { !Artwork.isChannel(it) && !it.background.isNullOrBlank() }
+                ?: ranked.firstOrNull { !Artwork.isChannel(it) && (it.poster != null || it.background != null) }
+                ?: ranked.firstOrNull()
+        }
         if (pick != null) vm.updateHomeHero(pick)
     }
     val featured = vm.homeHero
     val tint = featured?.let { hueColor(it.name, 0.25f) } ?: Color.Black
     val filter = vm.homeFilter
-    // Primeira abertura: enquanto os catálogos não chegam, mostra o esqueleto da
+    // Primeira abertura: enquanto os catálogos/feed não chegam, mostra o esqueleto da
     // tela em vez de meia tela com uma rodinha no fim (o "Início bugado").
-    val initial = vm.homeLoading
+    val initial = vm.homeLoading || (!vm.homeFeedReady && catalogRows.isNotEmpty())
 
     // Estas contas varrem histórico e catálogos: antes rodavam a cada recomposição
     // dentro da lista (travando a rolagem); agora só quando os dados mudam.
@@ -118,7 +132,6 @@ fun HomeScreen(vm: AppViewModel) {
             (row.title + "#" + n) to row
         }
     }
-    val rankedRow = remember(ranked) { ranked.drop(1).take(16) }
     val shown = remember(filter, pool, u.list) {
         when (filter) {
             null -> emptyList()
@@ -196,9 +209,11 @@ fun HomeScreen(vm: AppViewModel) {
                         }
                     }
                 }
-                if (ranked.isNotEmpty()) {
-                    item { SectionTitle(if (Recs.hasTaste(u)) "Escolhas para você" else "Em alta no Netcine") }
-                    item { PosterRow(rankedRow, vm) }
+                // Perfil novo não tem fileira personalizada nem "Em alta no Netcine":
+                // o destaque e as primeiras fileiras já são o catálogo editorial real.
+                if (hasTaste && vm.homePicks.isNotEmpty()) {
+                    item { SectionTitle("Escolhas para você") }
+                    item { PosterRow(vm.homePicks, vm) }
                     if (loved != null && likeLoved.size >= 4) {
                         item { SectionTitle("Porque você gostou de ${vm.title(loved)}") }
                         item { PosterRow(likeLoved, vm) }
@@ -214,9 +229,13 @@ fun HomeScreen(vm: AppViewModel) {
                         PosterRow(row.items, vm)
                     }
                 }
-                if (!vm.homeLoading && rows.isEmpty()) item {
+                if (!vm.homeLoading && vm.homeFeedReady && rows.isEmpty()) item {
                     Text(
-                        "Não consegui carregar os catálogos agora. Os servidores dos add-ons podem estar fora do ar — puxe para atualizar ou instale outro add-on em Minha Netcine > Add-ons.",
+                        if (catalogRows.isEmpty()) {
+                            "Não consegui carregar os catálogos agora. Os servidores dos add-ons podem estar fora do ar — puxe para atualizar ou instale outro add-on em Minha Netcine > Add-ons."
+                        } else {
+                            "Você já viu tudo por aqui. Descubra novidades na aba Buscar."
+                        },
                         color = Muted, modifier = Modifier.padding(24.dp),
                     )
                 }

@@ -186,7 +186,7 @@ private fun DownloadsMain(vm: AppViewModel, onBack: () -> Unit) {
     val smart = remember(all) { groupDownloads(all.filter { it.smart }) }
     var editing by remember { mutableStateOf(false) }
     val backFocus = remember { FocusRequester() }
-    val blocked = vm.detail != null || vm.playing != null || vm.showProfileSheet
+    val blocked = vm.detail != null || (vm.playing != null || vm.playerOpening) || vm.showProfileSheet
     if (BuildConfig.TV) {
         LaunchedEffect(Unit, blocked) {
             if (!blocked) {

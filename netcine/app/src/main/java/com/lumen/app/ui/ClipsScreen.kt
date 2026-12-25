@@ -149,7 +149,7 @@ fun ClipsScreen(vm: AppViewModel) {
     var appOn by remember { mutableStateOf(true) }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { appOn = false }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { appOn = true }
-    val covered = vm.detail != null || vm.playing != null || !appOn
+    val covered = vm.detail != null || (vm.playing != null || vm.playerOpening) || !appOn
     if (BuildConfig.TV) {
         // Abre com "Assistir" em foco e devolve o foco ao fechar detalhes ou o player.
         LaunchedEffect(covered) {

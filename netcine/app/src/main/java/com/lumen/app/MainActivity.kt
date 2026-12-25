@@ -201,7 +201,7 @@ class MainActivity : ComponentActivity() {
         // para aparecer sozinho quando o player fechar.
         if (intent.getBooleanExtra("open_downloads", false)) {
             intent.removeExtra("open_downloads")
-            if (vm.playing == null && !vm.preparing) vm.openDownloads()
+            if (vm.playing == null && !vm.preparing && !vm.playerOpening) vm.openDownloads()
             else vm.toast("Download concluído. Abra Downloads quando quiser assistir.")
         }
         val data = intent.data ?: return
@@ -287,14 +287,17 @@ fun NetcineRoot(vm: AppViewModel) {
 private fun MainContent(vm: AppViewModel) {
     val detail = vm.detail
     val playing = vm.playing
+    // O player já está na tela: ou tocando/preparando fonte ([playing]), ou
+    // abrindo na hora em preto com spinner ([vm.playerOpening]).
+    val playerVisible = playing != null || vm.playerOpening
 
     // Orientação presa à tela, sem esperar a animação de saída do player:
-    // no celular o player deita e, ao voltar para os detalhes, a tela já volta
-    // a ficar em pé na hora; na TV a tela nunca sai do modo deitado.
+    // no celular o player deita na hora em que o player abre (inclusive antes de
+    // a fonte chegar) e volta a ficar em pé ao sair; na TV fica sempre deitado.
     val activity = LocalContext.current as? Activity
-    LaunchedEffect(playing, activity) {
+    LaunchedEffect(playerVisible, activity) {
         if (activity != null) {
-            val target = if (BuildConfig.TV || playing != null) {
+            val target = if (BuildConfig.TV || playerVisible) {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -308,24 +311,26 @@ private fun MainContent(vm: AppViewModel) {
         if (!vm.showProfileSheet) vm.profileSheetInstant = false
     }
 
-    ImeBackHandler(enabled = playing != null) { vm.stopPlaying() }
-    // Enquanto o player prepara, o primeiro voltar só cancela o carregamento e
-    // permanece nos detalhes; o segundo é que sai da tela.
-    ImeBackHandler(enabled = playing == null && vm.preparing) { vm.cancelPreparing() }
+    ImeBackHandler(enabled = playerVisible) {
+        if (playing != null) vm.stopPlaying() else vm.cancelPreparing()
+    }
+    // Enquanto a fonte de outro fluxo (ex.: link externo) prepara sobre os
+    // detalhes, o primeiro voltar só cancela o carregamento.
+    ImeBackHandler(enabled = !playerVisible && vm.preparing) { vm.cancelPreparing() }
     val noOverlay = !vm.showProfileSheet && !vm.notifOpen && vm.dlSub == null
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail != null && noOverlay) { vm.closeDetail() }
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && vm.downloadsOpen && noOverlay) { vm.downloadsOpen = false }
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && vm.downloadsOpen && vm.dlSub != null && !vm.showProfileSheet && !vm.notifOpen) { vm.dlSub = null }
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && vm.notifOpen && !vm.showProfileSheet) { vm.notifOpen = false }
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && !vm.notifOpen && vm.dlSub == null && !vm.downloadsOpen && vm.tab == 3 && vm.page != null && !vm.showProfileSheet) { vm.backPage() }
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && !vm.notifOpen && vm.dlSub == null && !vm.downloadsOpen && vm.tab == 0 && vm.homeFilter != null && !vm.showProfileSheet) { vm.homeFilter = null }
+    ImeBackHandler(enabled = !playerVisible && !vm.preparing && detail != null && noOverlay) { vm.closeDetail() }
+    ImeBackHandler(enabled = !playerVisible && !vm.preparing && detail == null && vm.downloadsOpen && noOverlay) { vm.downloadsOpen = false }
+    ImeBackHandler(enabled = !playerVisible && !vm.preparing && detail == null && vm.downloadsOpen && vm.dlSub != null && !vm.showProfileSheet && !vm.notifOpen) { vm.dlSub = null }
+    ImeBackHandler(enabled = !playerVisible && !vm.preparing && detail == null && vm.notifOpen && !vm.showProfileSheet) { vm.notifOpen = false }
+    ImeBackHandler(enabled = !playerVisible && !vm.preparing && detail == null && !vm.notifOpen && vm.dlSub == null && !vm.downloadsOpen && vm.tab == 3 && vm.page != null && !vm.showProfileSheet) { vm.backPage() }
+    ImeBackHandler(enabled = !playerVisible && !vm.preparing && detail == null && !vm.notifOpen && vm.dlSub == null && !vm.downloadsOpen && vm.tab == 0 && vm.homeFilter != null && !vm.showProfileSheet) { vm.homeFilter = null }
     // Na aba Buscar, o primeiro voltar (botão ou gesto) limpa a pesquisa e volta
     // para a tela inicial de sugestões; só o próximo voltar sai da aba.
     val searchHasText = vm.tab == 2 && vm.query.isNotBlank()
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && !vm.notifOpen && vm.dlSub == null && !vm.downloadsOpen && searchHasText && !vm.showProfileSheet) {
+    ImeBackHandler(enabled = !playerVisible && !vm.preparing && detail == null && !vm.notifOpen && vm.dlSub == null && !vm.downloadsOpen && searchHasText && !vm.showProfileSheet) {
         vm.onQuery("")
     }
-    ImeBackHandler(enabled = playing == null && !vm.preparing && detail == null && !vm.notifOpen && vm.dlSub == null && !vm.downloadsOpen && vm.tab != 0 && vm.page == null && !searchHasText && !vm.showProfileSheet) { vm.goBackTab() }
+    ImeBackHandler(enabled = !playerVisible && !vm.preparing && detail == null && !vm.notifOpen && vm.dlSub == null && !vm.downloadsOpen && vm.tab != 0 && vm.page == null && !searchHasText && !vm.showProfileSheet) { vm.goBackTab() }
 
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -342,7 +347,7 @@ private fun MainContent(vm: AppViewModel) {
         // Guarda rolagem, filtros e estado de cada aba: trocar de aba não recria tudo do zero.
         val tabState = rememberSaveableStateHolder()
         // Na TV, o que está por trás de uma tela aberta não pode receber o foco das setas.
-        val behind = detail != null || vm.downloadsOpen || vm.notifOpen || playing != null || vm.showProfileSheet
+        val behind = detail != null || vm.downloadsOpen || vm.notifOpen || playerVisible || vm.showProfileSheet
         Box(
             Modifier.fillMaxSize()
                 .then(if (BuildConfig.TV) Modifier.tvFocusGate(behind) else Modifier)
@@ -379,8 +384,8 @@ private fun MainContent(vm: AppViewModel) {
 
         // Downloads: abre por cima da aba atual deslizando pela lateral; a barra de baixo continua visível.
         AnimatedVisibility(
-            visible = vm.downloadsOpen && detail == null && playing == null,
-            modifier = if (BuildConfig.TV) Modifier.tvFocusGate(!vm.downloadsOpen || detail != null || playing != null) else Modifier,
+            visible = vm.downloadsOpen && detail == null && !playerVisible,
+            modifier = if (BuildConfig.TV) Modifier.tvFocusGate(!vm.downloadsOpen || detail != null || playerVisible) else Modifier,
             enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it },
             exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
         ) {
@@ -391,8 +396,8 @@ private fun MainContent(vm: AppViewModel) {
 
         // Notificações: abre por cima, igual à tela de Downloads.
         AnimatedVisibility(
-            visible = vm.notifOpen && detail == null && playing == null,
-            modifier = if (BuildConfig.TV) Modifier.tvFocusGate(!vm.notifOpen || detail != null || playing != null) else Modifier,
+            visible = vm.notifOpen && detail == null && !playerVisible,
+            modifier = if (BuildConfig.TV) Modifier.tvFocusGate(!vm.notifOpen || detail != null || playerVisible) else Modifier,
             enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it },
             exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
         ) {
@@ -437,14 +442,14 @@ private fun MainContent(vm: AppViewModel) {
         LaunchedEffect(detail) { if (detail != null) shownDetail = detail }
         AnimatedVisibility(
             visible = detail != null,
-            modifier = if (BuildConfig.TV) Modifier.tvFocusGate(detail == null || playing != null || vm.showProfileSheet) else Modifier,
+            modifier = if (BuildConfig.TV) Modifier.tvFocusGate(detail == null || playerVisible || vm.showProfileSheet) else Modifier,
             enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it },
             exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
         ) {
             activeDetail?.let { d ->
                 Box(
                     Modifier.fillMaxSize().then(
-                        if (BuildConfig.TV) Modifier.tvFocusGate(playing != null || vm.showProfileSheet) else Modifier,
+                        if (BuildConfig.TV) Modifier.tvFocusGate(playerVisible || vm.showProfileSheet) else Modifier,
                     ),
                 ) {
                     key(d) { if (BuildConfig.TV) TvDetailScreen(vm, d) else DetailScreen(vm, d) }
@@ -453,50 +458,70 @@ private fun MainContent(vm: AppViewModel) {
         }
 
         var shownPlaying by remember { mutableStateOf<PlayRequest?>(null) }
-        val activePlaying = playing ?: shownPlaying
-        LaunchedEffect(playing) { if (playing != null) shownPlaying = playing }
+        var hadPlaying by remember { mutableStateOf(false) }
+        LaunchedEffect(playing) {
+            if (playing != null) {
+                shownPlaying = playing
+                hadPlaying = true
+            }
+        }
+        // Numa abertura nova (preto com spinner) o pedido antigo não pode voltar
+        // para a tela durante a saída anterior nem antes de a fonte chegar.
+        LaunchedEffect(vm.playerOpening) { if (vm.playerOpening) hadPlaying = false }
+        val activePlaying = playing ?: if (hadPlaying) shownPlaying else null
         AnimatedVisibility(
-            visible = playing != null,
-            modifier = if (BuildConfig.TV) Modifier.tvFocusGate(playing == null) else Modifier,
-            enter = fadeIn(tween(Motion.EnterMs, easing = Motion.Decel)) +
+            visible = playerVisible,
+            modifier = if (BuildConfig.TV) Modifier.tvFocusGate(!playerVisible) else Modifier,
+            // Abertura imediata: o preto com spinner já cobre a tela sem animar
+            // por cima da capa/detalhes. A saída mantém o fade suave.
+            enter = if (vm.playerOpening) EnterTransition.None
+            else fadeIn(tween(Motion.EnterMs, easing = Motion.Decel)) +
                 scaleIn(tween(Motion.EnterMs, easing = Motion.Push), initialScale = 0.96f),
             exit = fadeOut(tween(Motion.ExitMs)) +
                 scaleOut(tween(Motion.ExitMs, easing = Motion.Pop), targetScale = 0.985f),
         ) {
-            activePlaying?.let { req ->
-                // Sem key(req): trocar de fonte recria o ExoPlayer por dentro (remember(req)),
-                // mas mantém o overlay montado e evita a tela ficar virando ao tentar outra fonte.
-                PlayerOverlay(
-                    req = req,
-                    onClose = { vm.stopPlaying() },
-                    onProgress = { key, pos, dur, force -> vm.saveProgress(key, pos, dur, force) },
-                    onNext = if (req.hasNext) ({ vm.playNext() }) else null,
-                    onPrefetchNext = { vm.prefetchNext() },
-                    onWarmEpisode = { id -> vm.warmEpisode(id) },
-                    onAdChoice = { on -> vm.setAdForCurrentTitle(on) },
-                    onEpisode = { id -> vm.playEpisode(id) },
-                    onFail = { resumeAt -> vm.onPlayerFailed(resumeAt) },
-                    profile = vm.user?.name,
-                    onDownload = { id -> vm.downloadEpisode(id) },
-                    episodeProgress = { id ->
-                        val e = vm.episodeEntry(id)
-                        when {
-                            e == null -> 0f
-                            e.done -> 1f
-                            e.dur > 0L -> (e.pos.toFloat() / e.dur).coerceIn(0f, 1f)
-                            else -> 0f
-                        }
-                    },
-                    episodeSeasonName = { s, eps -> vm.seasonNameOf(eps, s) },
-                    episodeOverview = { v -> vm.episodeOverview(v) },
-                    episodeTitle = { v -> vm.curEpisodeTitle(v) },
-                    translate = { vm.title(it) },
-                    closing = playing == null,
-                )
+            Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                if (activePlaying != null) {
+                    val req = activePlaying
+                    // Sem key(req): trocar de fonte recria o ExoPlayer por dentro (remember(req)),
+                    // mas mantém o overlay montado e evita a tela ficar virando ao tentar outra fonte.
+                    PlayerOverlay(
+                        req = req,
+                        onClose = { vm.stopPlaying() },
+                        onProgress = { key, pos, dur, force -> vm.saveProgress(key, pos, dur, force) },
+                        onNext = if (req.hasNext) ({ vm.playNext() }) else null,
+                        onPrefetchNext = { vm.prefetchNext() },
+                        onWarmEpisode = { id -> vm.warmEpisode(id) },
+                        onAdChoice = { on -> vm.setAdForCurrentTitle(on) },
+                        onEpisode = { id -> vm.playEpisode(id) },
+                        onFail = { resumeAt -> vm.onPlayerFailed(resumeAt) },
+                        profile = vm.user?.name,
+                        onDownload = { id -> vm.downloadEpisode(id) },
+                        episodeProgress = { id ->
+                            val e = vm.episodeEntry(id)
+                            when {
+                                e == null -> 0f
+                                e.done -> 1f
+                                e.dur > 0L -> (e.pos.toFloat() / e.dur).coerceIn(0f, 1f)
+                                else -> 0f
+                            }
+                        },
+                        episodeSeasonName = { s, eps -> vm.seasonNameOf(eps, s) },
+                        episodeOverview = { v -> vm.episodeOverview(v) },
+                        episodeTitle = { v -> vm.curEpisodeTitle(v) },
+                        translate = { vm.title(it) },
+                        closing = playing == null,
+                    )
+                } else {
+                    // Fonte ainda sendo resolvida: tela preta com spinner, sem capa/fundo.
+                    CircularProgressIndicator(color = Gold, modifier = Modifier.size(44.dp))
+                }
             }
         }
 
-        AnimatedVisibility(visible = vm.preparing, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
+        // Spinner antigo: fica só para failover/link externo; a abertura do
+        // player pelo "Assistir" já tem a própria tela preta com spinner.
+        AnimatedVisibility(visible = vm.preparing && !vm.playerOpening, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = Gold)
             }

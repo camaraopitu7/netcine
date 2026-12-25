@@ -68,6 +68,7 @@ import com.lumen.app.AppViewModel
 import com.lumen.app.Artwork
 import com.lumen.app.BuildConfig
 import com.lumen.app.DetailState
+import com.lumen.app.HomeCurator
 import com.lumen.app.HomeRow
 import com.lumen.app.Meta
 import com.lumen.app.ProfilePrefs
@@ -272,20 +273,34 @@ fun TvHomeScreen(vm: AppViewModel) {
 @Composable
 private fun TvHomeBody(vm: AppViewModel, type: String?, active: Boolean) {
     val u = vm.user ?: return
-    val rows = vm.homeRows
+    // Fileiras exibidas = curadoria híbrida; homeRows segue como pool na busca etc.
+    val rows = vm.homeFeed
+    val editorialRows = vm.homeRows
     val shownRows = remember(rows, type) {
         if (type == null) rows.filter { r -> r.items.any { !Artwork.isChannel(it) } || r.items.isEmpty() }
         else rows.map { HomeRow(it.title, it.items.filter { m -> m.type == type }) }.filter { it.items.size >= 4 }
     }
     val ranked = remember(vm.recs, type) { vm.recs.filter { type == null || it.type == type } }
-    val hero = remember(ranked, shownRows) {
-        ranked.firstOrNull { !Artwork.isChannel(it) && !it.background.isNullOrBlank() }
-            ?: ranked.firstOrNull { !Artwork.isChannel(it) }
+    val hasTaste = Recs.hasTaste(u)
+    val hero = remember(ranked, shownRows, hasTaste) {
+        val editorial = shownRows.firstOrNull { HomeCurator.isTrending(it) }
+            ?.items?.firstOrNull { !Artwork.isChannel(it) }
             ?: shownRows.firstNotNullOfOrNull { r -> r.items.firstOrNull { !Artwork.isChannel(it) } }
+        if (!hasTaste) {
+            // Perfil novo: "Em alta" real primeiro.
+            editorial ?: ranked.firstOrNull { !Artwork.isChannel(it) }
+        } else {
+            ranked.firstOrNull { !Artwork.isChannel(it) && !it.background.isNullOrBlank() }
+                ?: ranked.firstOrNull { !Artwork.isChannel(it) }
+                ?: editorial
+        }
     }
     val cont = remember(u.history, type) { vm.continueList().filter { type == null || it.type == type } }
     val contUnique = remember(cont) { cont.distinctBy { it.key } }
-    val next = remember(ranked) { ranked.drop(1).take(18) }
+    val next = remember(vm.homePicks, type) {
+        vm.homePicks.filter { type == null || it.type == type }.take(18)
+    }
+    val feedPending = !vm.homeFeedReady && editorialRows.isNotEmpty()
     HomePreload(rows, ranked)
     // Chaves únicas por fileira (dois add-ons podem ter fileiras com o mesmo nome).
     // Sem o número da posição na chave, uma fileira nova chegando no meio da lista não
@@ -305,7 +320,7 @@ private fun TvHomeBody(vm: AppViewModel, type: String?, active: Boolean) {
     //  - ao fechar detalhes, player, downloads ou perfil: volta ao cartão em que estava.
     // O foco só é pedido nessas mudanças. Antes ele era pedido de novo toda vez que o
     // destaque mudava (catálogos chegando), e a seleção "pulava" no meio da navegação.
-    val blocked = vm.detail != null || vm.playing != null || vm.downloadsOpen || vm.showProfileSheet
+    val blocked = vm.detail != null || (vm.playing != null || vm.playerOpening) || vm.downloadsOpen || vm.showProfileSheet
     if (BuildConfig.TV) {
         LaunchedEffect(hero != null, blocked, active) {
             if (!active || blocked || hero == null) return@LaunchedEffect
@@ -318,7 +333,7 @@ private fun TvHomeBody(vm: AppViewModel, type: String?, active: Boolean) {
         Modifier.fillMaxSize().tvFocusGate(!active),
         contentPadding = PaddingValues(top = 78.dp, bottom = 48.dp),
     ) {
-        if (vm.homeLoading && shownRows.isEmpty()) {
+        if ((vm.homeLoading || feedPending) && shownRows.isEmpty()) {
             item {
                 Box(
                     Modifier.fillMaxWidth().padding(horizontal = TV_SIDE.dp).height(330.dp)
@@ -337,10 +352,12 @@ private fun TvHomeBody(vm: AppViewModel, type: String?, active: Boolean) {
                     }
                 }
             }
-            if (next.isNotEmpty()) {
+            // Só com sinais de gosto: perfil novo vê o catálogo editorial real
+            // (inclusive "Em alta") sem fileira genérica personalizada.
+            if (hasTaste && next.isNotEmpty()) {
                 item(key = "next") {
                     Column {
-                        TvRowTitle(if (Recs.hasTaste(u)) "Sua próxima sessão" else "Em alta no Netcine")
+                        TvRowTitle("Sua próxima sessão")
                         TvPosterRow(next, vm, memory, "next")
                     }
                 }
@@ -352,9 +369,13 @@ private fun TvHomeBody(vm: AppViewModel, type: String?, active: Boolean) {
                     TvPosterRow(row.items, vm, memory, rowKeys.getOrElse(i) { "row$i" })
                 }
             }
-            if (!vm.homeLoading && shownRows.isEmpty() && hero == null) item {
+            if (!vm.homeLoading && vm.homeFeedReady && shownRows.isEmpty() && hero == null) item {
                 Text(
-                    "Não consegui carregar os catálogos agora. Instale ou verifique os add-ons em Minha Netcine > Preferências.",
+                    if (editorialRows.isEmpty()) {
+                        "Não consegui carregar os catálogos agora. Instale ou verifique os add-ons em Minha Netcine > Preferências."
+                    } else {
+                        "Você já viu tudo por aqui. Descubra novidades na Busca."
+                    },
                     color = TvSoft, modifier = Modifier.padding(TV_SIDE.dp),
                 )
             }
@@ -490,7 +511,7 @@ fun TvSearchScreen(vm: AppViewModel) {
     }
     val firstKey = remember { FocusRequester() }
     val memory = remember { TvFocusMemory() }
-    val blocked = vm.detail != null || vm.playing != null || vm.downloadsOpen || vm.showProfileSheet
+    val blocked = vm.detail != null || (vm.playing != null || vm.playerOpening) || vm.downloadsOpen || vm.showProfileSheet
     if (BuildConfig.TV) {
         LaunchedEffect(blocked) {
             if (!blocked) {
@@ -597,7 +618,7 @@ fun TvMyNetcine(vm: AppViewModel) {
     val histUnique = remember(hist) { hist.distinctBy { it.key } }
     val first = remember { FocusRequester() }
     val memory = remember { TvFocusMemory() }
-    val blocked = vm.detail != null || vm.playing != null || vm.downloadsOpen || vm.showProfileSheet
+    val blocked = vm.detail != null || (vm.playing != null || vm.playerOpening) || vm.downloadsOpen || vm.showProfileSheet
     if (BuildConfig.TV) {
         LaunchedEffect(blocked) {
             if (!blocked) {
@@ -814,7 +835,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
         vm.loadTrailer(m)
     }
     if (BuildConfig.TV) {
-        val blocked = vm.playing != null
+        val blocked = (vm.playing != null || vm.playerOpening)
         LaunchedEffect(m.id, blocked) {
             if (!blocked) {
                 delay(80)
@@ -826,7 +847,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     val activeClip = vm.trailerClip(m)
     val quickPending = vm.trailerPending(m)
     val autoPreviewOn = ProfilePrefs.autoPreview(vm.user?.name)
-    val trailerOn = activeClip != null && vm.playing == null
+    val trailerOn = activeClip != null && vm.playing == null && !vm.playerOpening
     LaunchedEffect(activeClip?.id, trailerOn, autoPreviewOn) {
         trailerCtl.reset()
         trailerControls = false
