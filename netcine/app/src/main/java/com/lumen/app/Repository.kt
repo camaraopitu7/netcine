@@ -42,15 +42,16 @@ private const val LEGACY_BRAZUCA =
 private const val LEGACY_MAGNETAR = "https://7e2a912be9c9-magnetar.baby-beamup.club/manifest.json"
 private const val LEGACY_TORRENTCLAW = "https://torrentclaw.com/api/stremio/manifest.json"
 
-// FenixFlix: só dublado (com fallback automático se não houver), 4K/1080p/720p/480p.
-// Todos os catálogos, inclusive os novos episódios.
+// FenixFlix: só dublado (com fallback automático se não houver), 1080p/720p/480p,
+// sem 4K/CAM para abrir mais rápido. Todos os catálogos, inclusive os novos episódios.
 const val FENIXFLIX = "https://fenixflix.fenixhub.online/" +
-    "qualities=4k,1080p,720p,sd%7Caudio=dublado%7C" +
+    "qualities=1080p,720p,sd%7Caudio=dublado%7C" +
     "catalogs=populares_movie,populares_series,recentes_movie,recentes_series,sazonal_movie,episodios_novos%7C" +
     "fallback=1/manifest.json"
-// URL configurada nas versões anteriores (sem 4K): migrada uma vez na fase 6.
-private const val LEGACY_CONFIG_FENIXFLIX = "https://fenixflix.fenixhub.online/" +
-    "qualities=1080p,720p,sd%7Caudio=dublado%7C" +
+// URL com 4K usada por uma versão de teste da fase 6: volta para a de cima
+// porque o manifest já guardado no aparelho continua valendo (abertura rápida).
+private const val FENIXFLIX_4K = "https://fenixflix.fenixhub.online/" +
+    "qualities=4k,1080p,720p,sd%7Caudio=dublado%7C" +
     "catalogs=populares_movie,populares_series,recentes_movie,recentes_series,sazonal_movie,episodios_novos%7C" +
     "fallback=1/manifest.json"
 
@@ -131,7 +132,7 @@ private val DEFAULT_ADDONS = listOf(
 // troca cada uma pela versão configurada uma única vez, sem duplicar add-ons.
 private val CONFIGURED_DEFAULT_URLS = mapOf(
     LEGACY_FENIXFLIX to FENIXFLIX,
-    LEGACY_CONFIG_FENIXFLIX to FENIXFLIX,
+    FENIXFLIX_4K to FENIXFLIX,
     LEGACY_TORRENTIO to TORRENTIO,
     LEGACY_STREAMING_CATALOGS to STREAMING_CATALOGS,
     LEGACY_BRAZUCA to BRAZUCA,
@@ -220,12 +221,15 @@ class Repository(private val context: Context) {
             replaced.forEach { prefs.edit().remove(cacheKey(it)).apply() }
             prefs.edit().putBoolean("stream_defaults_120", true).apply()
         }
-        // Fase 6: FenixFlix passa a pedir também 4K (mantendo 1080p/720p/480p).
-        if (!prefs.getBoolean("stream_defaults_121", false)) {
+        // Fase 6: a versão de teste pediu 4K ao FenixFlix, mas o catálogo já
+        // responde igual e o manifest antigo (1080p/720p/480p) já está guardado
+        // no aparelho. Voltar para ele evita nova busca e mantém o FenixFlix
+        // disponível mesmo se a rede falhar na abertura do app.
+        if (!prefs.getBoolean("stream_defaults_122", false)) {
             val urls = installedUrls()
-            val converted = urls.map { if (it == LEGACY_CONFIG_FENIXFLIX) FENIXFLIX else it }
-            if (converted != urls) save(converted.distinct())
-            prefs.edit().putBoolean("stream_defaults_121", true).apply()
+            val converted = urls.map { if (it == FENIXFLIX_4K) FENIXFLIX else it }.distinct()
+            if (converted != urls) save(converted)
+            prefs.edit().putBoolean("stream_defaults_122", true).apply()
         }
         // O pacote de audiodescrição segue a opção do aparelho/app: só entra
         // quando ligada e nunca é instalado em quem está com ela desligada.
@@ -1048,7 +1052,7 @@ class Repository(private val context: Context) {
         }
         val adAsked = asked.count { it.transportUrl in AD_ADDONS }
         fun streamTimeoutMs(a: Addon): Long = when {
-            a.builtin && a.id == MovieBoxSource.ID -> 12_000L
+            a.builtin && a.id == MovieBoxSource.ID -> 10_000L
             (a.transportUrl + " " + a.name).contains("iracema", ignoreCase = true) -> 9_000L
             else -> STREAM_ADDON_TIMEOUT_MS
         }

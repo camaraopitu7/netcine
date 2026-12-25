@@ -155,9 +155,10 @@ fun AddonsScreen(vm: AppViewModel) {
             item { SectionLabel("Qualidade das fontes") }
             item {
                 Text(
-                    "Prioridade: dublado em pt-BR primeiro; 4K > 1080p > 720p. " +
-                        "O piso é 720p: o 480p só entra quando não há fonte ≥720p. " +
-                        "Torrents ≥720p ficam à frente de qualquer link 480p.",
+                    "Prioridade: dublado em pt-BR primeiro; 1080p > 720p > 480p. " +
+                        "O 4K fica por último (arquivo grande demora a abrir). " +
+                        "O 480p só entra quando não há fonte ≥720p; torrents ≥720p " +
+                        "ficam à frente de qualquer link 480p.",
                     color = Muted,
                     style = MaterialTheme.typography.bodySmall,
                 )

@@ -52,10 +52,12 @@ object SpeedTuning {
     const val WARM_STREAMS_TIMEOUT_MS = 16_000L
     const val FIRST_STREAMS_TIMEOUT_MS = 7_000L
     // Esperas curtas quando já existe uma fonte tocável (torrent/dublado).
-    const val DUB_WAIT_MS = 1_400L
-    const val DIRECT_WAIT_MS = 2_000L
-    // Fonte só em 480p/360p: espera um instante por uma ≥720p antes de abrir.
-    const val QUALITY_WAIT_MS = 1_800L
+    // Curtas de propósito: o que chegou já pode tocar, e uma fonte melhor que
+    // apareça depois entra na lista para troca automática se a atual falhar.
+    const val DUB_WAIT_MS = 900L
+    const val DIRECT_WAIT_MS = 1_200L
+    // Fonte só em 480p/360p (ou 4K): espera um instante por 720p/1080p antes de abrir.
+    const val QUALITY_WAIT_MS = 900L
 
     // Cache de links de vídeo: renovado cedo e servido vencido por até 25 min.
     val streamsCache = CachePolicy(

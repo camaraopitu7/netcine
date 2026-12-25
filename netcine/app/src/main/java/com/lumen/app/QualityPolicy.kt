@@ -3,14 +3,15 @@ package com.lumen.app
 /**
  * Fase 6: política de qualidade das fontes.
  *
- * Prioridade: dublado em pt-BR primeiro; dentro de cada idioma, 4K > 1080p >
- * 720p. O piso preferencial é 720p, mas 480p continua como reserva quando não
- * existe nenhuma fonte ≥720p (nunca some da lista). Torrents ≥720p entram
- * antes de qualquer link 480p; links diretos vêm antes de torrents na mesma
- * faixa de qualidade.
+ * Prioridade: dublado em pt-BR primeiro; dentro de cada idioma,
+ * 1080p > 720p > 480p. O 4K fica por último (arquivos enormes demoram a
+ * abrir e a preencher o buffer), atrás até do 480p/360p. O piso preferencial
+ * é 720p, mas 480p/360p continuam como reserva quando não existe fonte ≥720p.
+ * Links diretos vêm antes de torrents na mesma faixa de qualidade.
  */
 object QualityPolicy {
     const val PREFERRED_MIN = 720
+    const val PREFERRED_MAX = 1080
     const val FALLBACK_MIN = 480
 
     /** Resolução numérica a partir do rótulo de qualidade e do texto da fonte. */
@@ -30,22 +31,33 @@ object QualityPolicy {
     fun resolutionOf(s: StreamItem): Int =
         resolutionOf(s.quality, s.name + " " + s.title + " " + s.torrentFileName)
 
-    /** 0 = desconhecida, 1 = abaixo de 480p, 2 = 480p/desconhecida, 3 = 720p+, 4 = 1080p+, 5 = 4K. */
+    /**
+     * Faixa de preferência (quanto maior, melhor):
+     * 5 = 1080p, 4 = 720p, 3 = 480p/desconhecida, 2 = 360p (ou outra baixa),
+     * 1 = 4K (último recurso).
+     */
     fun tierOf(res: Int): Int = when {
-        res >= 2160 -> 5
-        res >= 1080 -> 4
-        res >= 720 -> 3
-        res >= 480 -> 2
-        res > 0 -> 1
-        else -> 2
+        res >= 2160 -> 1
+        res >= 1080 -> 5
+        res >= 720 -> 4
+        res >= 480 -> 3
+        res > 0 -> 2
+        else -> 3
     }
 
-    fun isPreferred(s: StreamItem): Boolean = resolutionOf(s) >= PREFERRED_MIN
+    fun isPreferred(s: StreamItem): Boolean {
+        val res = resolutionOf(s)
+        return res in PREFERRED_MIN..PREFERRED_MAX
+    }
 
-    /** Desconhecida não bloqueia o início rápido; 480p/360p esperam a chance de vir uma ≥720p. */
+    /**
+     * 1080p/720p (e qualidade desconhecida) liberam a reprodução na hora.
+     * 480p/360p esperam um instante por uma fonte melhor; 4K não conta como
+     * fonte preferencial porque costuma demorar muito para começar.
+     */
     fun meetsPreferredFloor(s: StreamItem): Boolean {
         val res = resolutionOf(s)
-        return res == 0 || res >= PREFERRED_MIN
+        return res == 0 || res in PREFERRED_MIN..PREFERRED_MAX
     }
 
     fun isFallbackResolution(s: StreamItem): Boolean {
@@ -65,18 +77,19 @@ object QualityPolicy {
 
     /**
      * Ordem de reprodução para o "Assistir": dublado em pt-BR primeiro; depois
-     * a faixa preferencial (≥720p, ou desconhecida) antes do fallback 480p;
-     * links diretos antes de torrents; por fim a resolução (4K > 1080p > 720p).
-     * Com audiodescrição ligada, fontes AD vêm antes de todas as outras.
-     * A ordenação é estável: empates mantêm a ordem original.
+     * o grupo preferencial (1080p/720p, ou desconhecida) antes do fallback
+     * (480p > 360p > 4K); links diretos antes de torrents; por fim a faixa de
+     * qualidade (1080p > 720p > 480p > 360p > 4K). Com audiodescrição ligada,
+     * fontes AD vêm antes de todas as outras. A ordenação é estável: empates
+     * mantêm a ordem original.
      */
     fun order(streams: List<StreamItem>, wantsAd: Boolean): List<StreamItem> {
         fun orderGroup(list: List<StreamItem>): List<StreamItem> =
             list.sortedWith(
                 compareBy<StreamItem> { if (it.dubbed) 0 else 1 }
-                    // Grupo preferencial (≥720p ou desconhecida) antes do fallback 480p/360p.
-                    .thenBy { if (tierOf(resolutionOf(it)) >= 3 || resolutionOf(it) == 0) 0 else 1 }
-                    // Dentro do grupo: 4K > 1080p > 720p (e 480p > 360p no fallback).
+                    // Grupo preferencial (720p–1080p ou desconhecida) antes do fallback.
+                    .thenBy { if (meetsPreferredFloor(it)) 0 else 1 }
+                    // Dentro do grupo: 1080p > 720p > 480p > 360p > 4K.
                     .thenByDescending { tierOf(resolutionOf(it)) }
                     // Mesma qualidade: link direto antes de torrent.
                     .thenBy { if (it.torrent) 1 else 0 }

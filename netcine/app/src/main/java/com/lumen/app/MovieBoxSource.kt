@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -81,6 +83,7 @@ object MovieBoxSource {
     const val ID = "netcine.moviebox"
 
     private const val MATCH_PREFIX = "mbm::"
+    private const val TOKEN_KEY = "mb_token"
     private const val MATCH_TTL_MS = 14L * 24 * 3600_000L
     private const val STREAM_TTL_MS = 8L * 60_000L
 
@@ -216,21 +219,28 @@ object MovieBoxSource {
 
     // ------------------------------------------------------------ busca e idioma
 
-    private fun resolveMatch(type: String, baseId: String): Match? {
+    private suspend fun resolveMatch(type: String, baseId: String): Match? = coroutineScope {
         val hint = TitleHints.get(type, baseId)
         // O Cinemeta também dá o título original: o add-on pode estar em pt-BR
         // ("Ainda Estou Aqui") enquanto o MovieBox indexa "I'm Still Here".
-        val cine = if (baseId.startsWith("tt", ignoreCase = true)) cinemetaHint(type, baseId) else null
+        // A busca pelo título local e o pedido ao Cinemeta largam juntos para
+        // não somar as duas latências no caminho mais comum.
+        val wantCine = baseId.startsWith("tt", ignoreCase = true)
+        val cineDeferred = if (wantCine) async(Dispatchers.IO) { cinemetaHint(type, baseId) } else null
+        val hintSearch = if (hint != null && normTitle(hint.name).isNotEmpty()) {
+            async(Dispatchers.IO) { searchSubjects(hint.name) }
+        } else null
+        val cine = cineDeferred?.await()
         val aliases = ArrayList<TitleHints.Hint>()
         if (hint != null) aliases += hint
         if (cine != null && aliases.none { normTitle(it.name) == normTitle(cine.name) }) aliases += cine
-        if (aliases.isEmpty()) return null
+        if (aliases.isEmpty()) return@coroutineScope null
         val wantType = if (type == "series") 2 else 1
         val byId = LinkedHashMap<String, Pair<JSONObject, Int>>()
-        for (alias in aliases) {
+        fun ingest(alias: TitleHints.Hint, subjects: List<JSONObject>) {
             val q = normTitle(alias.name)
-            if (q.isEmpty()) continue
-            for (s in searchSubjects(alias.name)) {
+            if (q.isEmpty()) return
+            for (s in subjects) {
                 if (s.optInt("subjectType", 0) != wantType) continue
                 val sid = idOf(s) ?: continue
                 val sc = aliases.mapNotNull { h ->
@@ -240,8 +250,14 @@ object MovieBoxSource {
                 if (prev == null || sc > prev.second) byId[sid] = s to sc
             }
         }
+        if (hint != null && hintSearch != null) ingest(hint, hintSearch.await())
+        for (alias in aliases) {
+            // O primeiro alias (título local) já foi buscado em paralelo.
+            if (hint != null && normTitle(alias.name) == normTitle(hint.name)) continue
+            ingest(alias, searchSubjects(alias.name))
+        }
         val scored = byId.values.sortedByDescending { it.second }
-        val deadline = System.currentTimeMillis() + 7_500
+        val deadline = System.currentTimeMillis() + 6_500
         var tried = 0
         for ((cand, _) in scored) {
             if (tried >= 4 || System.currentTimeMillis() > deadline) break
@@ -249,7 +265,7 @@ object MovieBoxSource {
             tried++
             val detail = getSubject(sid) ?: continue
             val track = chooseTrack(detail) ?: continue
-            return Match(
+            return@coroutineScope Match(
                 subjectId = track.subjectId,
                 dubbed = track.dubbed,
                 track = track.name,
@@ -257,7 +273,7 @@ object MovieBoxSource {
                 at = System.currentTimeMillis(),
             )
         }
-        return null
+        null
     }
 
     private fun cinemetaHint(type: String, baseId: String): TitleHints.Hint? {
@@ -662,7 +678,7 @@ object MovieBoxSource {
                 if (!xUser.isNullOrBlank()) {
                     runCatching {
                         val tk = JSONObject(xUser).optString("token")
-                        if (tk.isNotBlank() && authToken?.isNotBlank() == true) token = tk
+                        if (tk.isNotBlank() && authToken?.isNotBlank() == true) saveToken(tk)
                     }
                 }
                 val code = resp.code
@@ -681,13 +697,28 @@ object MovieBoxSource {
         return ApiResult(-1, null)
     }
 
+    private fun savedToken(): String? {
+        token?.takeIf { it.isNotBlank() }?.let { return it }
+        val saved = prefs?.getString(TOKEN_KEY, null)
+        if (!saved.isNullOrBlank()) token = saved
+        return token
+    }
+
+    private fun saveToken(tk: String) {
+        token = tk
+        prefs?.edit()?.putString(TOKEN_KEY, tk)?.apply()
+    }
+
     private fun ensureToken(force: Boolean): String? {
-        if (!force) token?.takeIf { it.isNotBlank() }?.let { return it }
+        if (!force) savedToken()?.let { return it }
         synchronized(loginLock) {
-            if (!force) token?.takeIf { it.isNotBlank() }?.let { return it }
+            if (!force) savedToken()?.let { return it }
             val res = apiCall("POST", "/wefeed-mobile-bff/user-api/visitor-login", "{}", null)
             val tk = res.json?.optJSONObject("data")?.optString("token")?.takeIf { it.isNotBlank() }
-            if (tk != null) token = tk
+            if (tk != null) saveToken(tk) else if (force) {
+                token = null
+                prefs?.edit()?.remove(TOKEN_KEY)?.apply()
+            }
             return tk
         }
     }

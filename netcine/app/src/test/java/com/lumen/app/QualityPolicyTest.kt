@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Fase 6: piso 720p preferencial (480p como fallback), 4K > 1080p > 720p e MovieBox. */
+/** Fase 6: piso 720p preferencial (480p como fallback), 1080p > 720p > 480p (4K por último) e MovieBox. */
 class QualityPolicyTest {
     private fun stream(
         url: String,
@@ -41,7 +41,8 @@ class QualityPolicyTest {
     fun preferredFloorKeeps480AsFallbackButWaitsFor720() {
         assertTrue(QualityPolicy.meetsPreferredFloor(stream("a", "720p")))
         assertTrue(QualityPolicy.meetsPreferredFloor(stream("b", "1080p")))
-        assertTrue(QualityPolicy.meetsPreferredFloor(stream("c", "4K")))
+        // 4K não segura a abertura: arquivo enorme demora muito para começar.
+        assertFalse(QualityPolicy.meetsPreferredFloor(stream("c", "4K")))
         assertFalse(QualityPolicy.meetsPreferredFloor(stream("d", "480p")))
         assertFalse(QualityPolicy.meetsPreferredFloor(stream("e", "360p")))
         // Qualidade desconhecida não bloqueia a abertura rápida.
@@ -52,17 +53,17 @@ class QualityPolicyTest {
     }
 
     @Test
-    fun ranks4kOver1080pOver720pInsideTheSameLanguage() {
+    fun ranks1080pOver720pOver480pAndLeaves4kLast() {
         val out = QualityPolicy.order(
             listOf(
+                stream("4k", "4K", dubbed = true),
                 stream("480", "480p", dubbed = true),
                 stream("720", "720p", dubbed = true),
                 stream("1080", "1080p", dubbed = true),
-                stream("4k", "4K", dubbed = true),
             ),
             wantsAd = false,
         )
-        assertEquals(listOf("4k", "1080", "720", "480"), out.map { it.url })
+        assertEquals(listOf("1080", "720", "480", "4k"), out.map { it.url })
     }
 
     @Test
@@ -76,7 +77,7 @@ class QualityPolicyTest {
             ),
             wantsAd = false,
         )
-        assertEquals(listOf("pt720", "pt480", "orig4k", "orig1080"), out.map { it.url })
+        assertEquals(listOf("pt720", "pt480", "orig1080", "orig4k"), out.map { it.url })
     }
 
     @Test
@@ -91,7 +92,7 @@ class QualityPolicyTest {
             ),
             wantsAd = false,
         )
-        // 4K > 1080p > 720p; dentro da mesma qualidade, direto antes de torrent;
+        // 1080p > 720p > 480p; dentro da mesma qualidade, direto antes de torrent;
         // só depois de todos os ≥720p é que o 480p aparece.
         assertEquals(listOf("d1080", "t1080", "d720", "t720", "d480"), out.map { it.url })
     }
