@@ -469,25 +469,25 @@ private fun MainContent(vm: AppViewModel) {
         // para a tela durante a saída anterior nem antes de a fonte chegar.
         LaunchedEffect(vm.playerOpening) { if (vm.playerOpening) hadPlaying = false }
         val activePlaying = playing ?: if (hadPlaying && !vm.playerOpening) shownPlaying else null
-        // Troca suave entre o "preparando" (preto + spinner) e a reprodução:
-        // o player entra em fade assim que a fonte fica pronta, sem espera extra.
+        // Troca rápida entre a tela preta (enquanto a fonte é resolvida) e a
+        // reprodução: o player entra em fade curto assim que fica pronto.
         val contentAlpha by animateFloatAsState(
             targetValue = if (activePlaying != null) 1f else 0f,
-            animationSpec = tween(Motion.FadeInMs, easing = Motion.Decel),
+            animationSpec = tween(140, easing = Motion.Decel),
             label = "playerContentAlpha",
         )
         val spinnerAlpha by animateFloatAsState(
             targetValue = if (activePlaying != null) 0f else 1f,
-            animationSpec = tween(Motion.FadeOutMs + 30, easing = Motion.Decel),
+            animationSpec = tween(110, easing = Motion.Decel),
             label = "playerSpinnerAlpha",
         )
         AnimatedVisibility(
             visible = playerVisible,
             modifier = if (BuildConfig.TV) Modifier.tvFocusGate(!playerVisible) else Modifier,
-            // Abertura suave da tela de reprodução (inclusive pelo "Assistir"):
-            // fade com leve escala, sem corte seco por cima da capa/detalhes.
-            enter = fadeIn(tween(Motion.EnterMs, easing = Motion.Decel)) +
-                scaleIn(tween(Motion.EnterMs, easing = Motion.Push), initialScale = 0.96f),
+            // Abertura suave e rápida da tela de reprodução (inclusive pelo
+            // "Assistir"): fade de 180 ms com escala bem discreta, sem cortes.
+            enter = fadeIn(tween(180, easing = Motion.Decel)) +
+                scaleIn(tween(200, easing = Motion.Decel), initialScale = 0.985f),
             exit = fadeOut(tween(Motion.ExitMs)) +
                 scaleOut(tween(Motion.ExitMs, easing = Motion.Pop), targetScale = 0.985f),
         ) {
