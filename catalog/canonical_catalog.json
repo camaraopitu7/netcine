@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-24T22:49:02Z",
+  "updated": "2026-12-25T13:57:12Z",
   "source": "FenixFlix (catálogos públicos em pt-BR)",
   "rows": [
     {
@@ -44,6 +44,13 @@
           "description": "A jornada de Paul Atreides continua. Ele está determinado a buscar vingança contra aqueles que destruíram sua família e seu lar. Com a ajuda de Chani e dos Fremen, ele embarca em uma jornada espiritual, mística e marcial. Se torna Muad'Dib, o líder messiânico dos Fremen, enquant…"
         },
         {
+          "id": "tt0099785",
+          "type": "movie",
+          "name": "Esqueceram de Mim",
+          "poster": "https://image.tmdb.org/t/p/w500/AeaRJ5a4SxFJSo4AHOLKpr3PEyi.jpg",
+          "description": "Uma família de Chicago planeja passar o Natal em Paris. Porém, em meio às confusões da viagem, um dos filhos, Kevin, acaba esquecido em casa. O garoto de apenas oito anos é obrigado a se virar sozinho e defender a casa de dois insistentes ladrões."
+        },
+        {
           "id": "tt4154756",
           "type": "movie",
           "name": "Vingadores: Guerra Infinita",
@@ -56,13 +63,6 @@
           "name": "Vingadores: Ultimato",
           "poster": "https://image.tmdb.org/t/p/w500/q6725aR8Zs4IwGMXzZT8aC8lh41.jpg",
           "description": "Após os eventos devastadores de \"Vingadores: Guerra Infinita\", o universo está em ruínas devido aos esforços do Titã Louco, Thanos. Com a ajuda de aliados remanescentes, os Vingadores devem se reunir mais uma vez a fim de desfazer as ações de Thanos e restaurar a ordem no univer…"
-        },
-        {
-          "id": "tt0099785",
-          "type": "movie",
-          "name": "Esqueceram de Mim",
-          "poster": "https://image.tmdb.org/t/p/w500/AeaRJ5a4SxFJSo4AHOLKpr3PEyi.jpg",
-          "description": "Uma família de Chicago planeja passar o Natal em Paris. Porém, em meio às confusões da viagem, um dos filhos, Kevin, acaba esquecido em casa. O garoto de apenas oito anos é obrigado a se virar sozinho e defender a casa de dois insistentes ladrões."
         },
         {
           "id": "tt0848228",
@@ -86,6 +86,13 @@
           "description": "Um apático Wade Wilson trabalha duro na vida civil. Seus dias como mercenário moralmente flexível, Deadpool, ficaram para trás. Quando seu planeta enfrenta uma ameaça, Wade deve relutantemente vestir-se novamente com um ainda mais relutante... relutante? Mais relutante? Ele deve…"
         },
         {
+          "id": "tt36408401",
+          "type": "movie",
+          "name": "As Novas Desventuras de Cliff Booth",
+          "poster": "https://image.tmdb.org/t/p/w500/yVqtzYkxx8EDEZql4JfBUzCcejq.jpg",
+          "description": "Oito anos após os eventos de “Era uma vez em… Hollywood”, Cliff Booth navega pelo sistema de estúdio em seu novo papel como um arrumador."
+        },
+        {
           "id": "tt38973703",
           "type": "movie",
           "name": "Em Nome de Outro",
@@ -107,11 +114,11 @@
           "description": "Tony Stark é um industrial bilionário, que também é um brilhante inventor. Ao ser sequestrado ele é obrigado por terroristas a construir uma arma devastadora mas, ao invés disto, constrói uma armadura de alta tecnologia que permite que fuja de seu cativeiro. A partir de então el…"
         },
         {
-          "id": "tt36408401",
+          "id": "tt0241527",
           "type": "movie",
-          "name": "As Novas Desventuras de Cliff Booth",
-          "poster": "https://image.tmdb.org/t/p/w500/yVqtzYkxx8EDEZql4JfBUzCcejq.jpg",
-          "description": "Oito anos após os eventos de “Era uma vez em… Hollywood”, Cliff Booth navega pelo sistema de estúdio em seu novo papel como um arrumador."
+          "name": "Harry Potter e a Pedra Filosofal",
+          "poster": "https://image.tmdb.org/t/p/w500/4rtsbE9aQ1qw4gv7yYwaNYfWFoS.jpg",
+          "description": "Harry Potter é um garoto órfão que vive infeliz com seus tios, os Dursley. Em seu aniversário de 11 anos ele recebe uma carta que mudará sua vida: um convite para ingressar em Hogwarts, uma Escola de Magia e Bruxaria."
         },
         {
           "id": "tt27419420",
@@ -133,13 +140,6 @@
           "name": "Obsessão",
           "poster": "https://image.tmdb.org/t/p/w500/k8o9SAPxgSxmMCVhEdwSx3ctmd9.jpg",
           "description": "Sem grandes pretensões, um romântico incurável compra um brinquedo que promete realizar desejos únicos. Ele quebra o artefato misterioso enquanto pede para conquistar a crush e consegue exatamente o que desejava, mas descobre que a consequência é sinistra."
-        },
-        {
-          "id": "tt0241527",
-          "type": "movie",
-          "name": "Harry Potter e a Pedra Filosofal",
-          "poster": "https://image.tmdb.org/t/p/w500/4rtsbE9aQ1qw4gv7yYwaNYfWFoS.jpg",
-          "description": "Harry Potter é um garoto órfão que vive infeliz com seus tios, os Dursley. Em seu aniversário de 11 anos ele recebe uma carta que mudará sua vida: um convite para ingressar em Hogwarts, uma Escola de Magia e Bruxaria."
         },
         {
           "id": "tt0458339",
@@ -212,18 +212,18 @@
           "description": "Desvende o mistério de uma cidade no centro dos EUA. Enquanto os moradores lutam para manter um senso de normalidade, eles também devem sobreviver às ameaças da floresta ao redor, incluindo as criaturas aterrorizantes que surgem quando o sol se põe."
         },
         {
-          "id": "tt0121955",
-          "type": "series",
-          "name": "South Park",
-          "poster": "https://image.tmdb.org/t/p/w500/ojwZ7dO7CUVUjbUDW81XaBjqy6h.jpg",
-          "description": "Série animada que satiriza com muito humor negro a sociedade estadounidense ao apresentar situações bizarras e surreais protagonizadas por Stan, Kyle, Eric e Kenny, as crianças mais travessas de South Park."
-        },
-        {
           "id": "tt16358384",
           "type": "series",
           "name": "Tulsa King",
           "poster": "https://image.tmdb.org/t/p/w500/y13WOeZ2rz2Ezpws0RJ0I8sQpG4.jpg",
           "description": "Depois de cumprir 25 anos de prisão, Dwight Manfredi é exilado sem cerimônia por seu chefe da máfia para se estabelecer em Oklahoma. Dwight lentamente constrói um novo império criminoso em Tulsa."
+        },
+        {
+          "id": "tt0121955",
+          "type": "series",
+          "name": "South Park",
+          "poster": "https://image.tmdb.org/t/p/w500/ojwZ7dO7CUVUjbUDW81XaBjqy6h.jpg",
+          "description": "Série animada que satiriza com muito humor negro a sociedade estadounidense ao apresentar situações bizarras e surreais protagonizadas por Stan, Kyle, Eric e Kenny, as crianças mais travessas de South Park."
         },
         {
           "id": "tt0988824",
@@ -247,6 +247,13 @@
           "description": "Maomao levava uma vida tranquila ao lado de seu pai, um boticário renomado. No entanto, sua vida muda da noite pro dia quando ela é vendida como uma simples serva no palácio do imperador. Incapaz de se adaptar à vida na realeza, Maomao decide tomar medidas drásticas quando os he…"
         },
         {
+          "id": "tt7587890",
+          "type": "series",
+          "name": "O Novato",
+          "poster": "https://image.tmdb.org/t/p/w500/yCPGrd6fzbftuaH97OUS6tUdE4B.jpg",
+          "description": "John Nolan, um homem de 40 anos, deixa para trás sua vida confortável em uma cidade pequena para viver seu sonho de ser um agente policial no Departamento de Polícia de Los Angeles. Como o novato mais velho, ele enfrenta a descrença de seus colegas."
+        },
+        {
           "id": "tt26598805",
           "type": "series",
           "name": "Noturno",
@@ -261,11 +268,11 @@
           "description": "Quando o policial militar aposentado Jack Reacher é preso por um assassinato que não cometeu, ele se vê no meio de uma trama mortal cheia de policiais corruptos, empresários obscuros e políticos conspiradores. Só com sua inteligência, ele precisa descobrir o que está havendo em…"
         },
         {
-          "id": "tt7587890",
+          "id": "tt5607616",
           "type": "series",
-          "name": "O Novato",
-          "poster": "https://image.tmdb.org/t/p/w500/yCPGrd6fzbftuaH97OUS6tUdE4B.jpg",
-          "description": "John Nolan, um homem de 40 anos, deixa para trás sua vida confortável em uma cidade pequena para viver seu sonho de ser um agente policial no Departamento de Polícia de Los Angeles. Como o novato mais velho, ele enfrenta a descrença de seus colegas."
+          "name": "Re:Zero - Começando uma Vida em Outro Mundo",
+          "poster": "https://image.tmdb.org/t/p/w500/2FvWqbgJDG2IWGgUxhROYQxE98p.jpg",
+          "description": "Natsuki Subaru, um adolescente comum, conhece uma linda garota de cabelos prateados vinda de outro mundo. Subaru quer ficar ao lado dela, mas o fardo que ela carrega é maior do que Subaru pode imaginar. Eles enfrentam o feroz ataque de monstros, traições, violência irracional...…"
         },
         {
           "id": "tt0434665",
@@ -275,13 +282,6 @@
           "description": "Ichigo Kurosaki, um adolescente de quinze anos, nunca pediu o dom de ver fantasmas — ele simplesmente nasceu com essa habilidade. Quando sua família é atacada por um Hollow, uma alma perdida e maligna, Ichigo conhece Rukia, uma Ceifeira de Almas que acaba lhe transferindo seus p…"
         },
         {
-          "id": "tt5607616",
-          "type": "series",
-          "name": "Re:Zero - Começando uma Vida em Outro Mundo",
-          "poster": "https://image.tmdb.org/t/p/w500/2FvWqbgJDG2IWGgUxhROYQxE98p.jpg",
-          "description": "Natsuki Subaru, um adolescente comum, conhece uma linda garota de cabelos prateados vinda de outro mundo. Subaru quer ficar ao lado dela, mas o fardo que ela carrega é maior do que Subaru pode imaginar. Eles enfrentam o feroz ataque de monstros, traições, violência irracional...…"
-        },
-        {
           "id": "tt0386676",
           "type": "series",
           "name": "The Office",
@@ -289,11 +289,11 @@
           "description": "Michael Scott é o egocêntrico, insensível e incompetente gerente regional de uma subsidiária da Dunder Mifflin Paper Company. Michael acredita ser o cara mais engraçado do escritório, uma fonte de sabedoria para negócios e o melhor amigo de seus funcionários. Ele nem desconfia q…"
         },
         {
-          "id": "tt42751057",
+          "id": "tt21209876",
           "type": "series",
-          "name": "Quem Ama Cuida",
-          "poster": "https://image.tmdb.org/t/p/w500/p97unAJ9n9gpNrICCwEKuZdrb1t.jpg",
-          "description": "Adriana é fisioterapeuta de Arthur Brandão. Arthur a pede em casamento para passar para ela sua herança e morre no dia. Adriana é condenada por um crime que não cometeu."
+          "name": "Solo Leveling",
+          "poster": "https://image.tmdb.org/t/p/w500/eCD7WS9h4lCT8N4Xavc9u8R1IGk.jpg",
+          "description": "Há mais de uma década, surgiu uma misteriosa passagem chamada \"portal\", que conecta este mundo a uma dimensão diferente, o que fez com que pessoas despertassem poderes únicos… e essas pessoas são chamadas de \"caçadores\". Os caçadores usam seus poderes sobre-humanos para conquist…"
         }
       ]
     },
