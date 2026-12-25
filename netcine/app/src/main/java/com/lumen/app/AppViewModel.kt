@@ -3463,6 +3463,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun hasSubtitleAddons(): Boolean =
         addons.any { a -> a.resources.any { it.name.equals("subtitles", ignoreCase = true) } }
 
+    /** Existe um link direto em 4K (no idioma preferido) já pronto na lista? */
+    private fun hasDirect4K(items: List<StreamItem>, wantsPt: Boolean): Boolean =
+        items.any {
+            autoPlayableSource(it) && !it.torrent && QualityPolicy.resolutionOf(it) >= 2160 &&
+                (!wantsPt || it.dubbed)
+        }
+
     /**
      * Inicia (ou reaproveita) a busca das fontes em segundo plano. O primeiro lote
      * já libera o player; os add-ons mais lentos continuam chegando e ampliando a
@@ -3483,13 +3490,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         cachedStreamList(key)?.let { cached ->
             // Com áudio preferido em português, um cache sem dublagem só é
             // reaproveitado se a busca já terminou. Lote só com torrents espera:
-            // o link direto tem prioridade quando existir.
+            // o link direto tem prioridade quando existir. Um cache parcial sem
+            // 4K não fecha a busca: o 4K ainda pode chegar.
             val playable = cached.filter(::autoPlayableSource)
-            val directOk = playable.any {
-                !it.torrent && (!wantsPt || it.dubbed) && QualityPolicy.meetsPreferredFloor(it)
-            }
             val adOk = wantsAd && playable.any { it.audioDescription }
-            if (directOk || adOk || streamInfo[key]?.final == true) {
+            val fourKOk = hasDirect4K(cached, wantsPt)
+            if (fourKOk || adOk || streamInfo[key]?.final == true) {
                 // Stale-while-revalidate: devolve o cache na hora e renova em segundo plano.
                 if (streamCacheNeedsRefresh(key)) refreshStreamsInBackground(key, type, id)
                 PerfMetrics.record("stream.cache_ms", 0)
@@ -3514,17 +3520,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                     !it.torrent && (!wantsPt || it.dubbed) && QualityPolicy.meetsPreferredFloor(it)
                                 }
                                 val adOk = wantsAd && playable.any { it.audioDescription }
-                                if (directOk || adOk || r.final) {
+                                val fourKOk = hasDirect4K(r.items, wantsPt)
+                                if (fourKOk || adOk || r.final) {
                                     PerfMetrics.record("stream.first_ms", System.currentTimeMillis() - began)
                                     deferred.complete(r.items)
                                 } else if (graceJob == null) {
-                                    // Primeiro lote só com torrents, em outro idioma ou apenas
-                                    // 480p/360p: dá um instante curto para o link direto,
-                                    // dublado ou ≥720p responder e libera o player de qualquer
-                                    // forma se ele não chegar (o 480p não some).
+                                    // 4K é a prioridade quando existe. Se só chegou 1080p/720p,
+                                    // espera um instante curto por um 4K de outro add-on; se o
+                                    // 4K chegar nesse intervalo, ele é o escolhido. Sem 4K, o
+                                    // 1080p/720p (ou o que houver) libera o player assim mesmo.
                                     val waitMs = when {
                                         playable.isNotEmpty() && playable.none { !it.torrent } -> directWaitMs
-                                        directAny -> SpeedTuning.QUALITY_WAIT_MS
+                                        directOk || directAny -> SpeedTuning.QUALITY_WAIT_MS
                                         else -> dubWaitMs
                                     }
                                     graceJob = viewModelScope.launch(safeHandler) {
@@ -3690,22 +3697,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val wantsPt = prefersPtAudio()
         val began = System.currentTimeMillis()
         repo.rememberTitle(m.type, id, m.name, m.releaseInfo)
-        fun directReady(items: List<StreamItem>): Boolean {
-            val direct = items.filter {
-                autoPlayableSource(it) && !it.torrent && QualityPolicy.meetsPreferredFloor(it)
-            }
-            return if (wantsPt) direct.any { it.dubbed } else direct.isNotEmpty()
-        }
         fun adReady(items: List<StreamItem>): Boolean =
             items.any { autoPlayableSource(it) && it.audioDescription }
         cachedStreamList(key)?.let { cached ->
-            // Com AD ligada, um cache sem AD só é reaproveitado quando a busca já
-            // terminou. Fora da AD, espera o link direto (e dublado, se o perfil
-            // prefere português) em vez de começar por um torrent que chegou antes.
+            // A busca já terminou: o cache é a lista completa e vale como está.
             if (streamInfo[key]?.final == true) return cached
             if (wantsAd) {
                 if (adReady(cached)) return cached
-            } else if (directReady(cached)) {
+            } else if (hasDirect4K(cached, wantsPt)) {
+                // Só um cache parcial com 4K evita a nova busca: sem 4K ele pode estar
+                // para chegar de outro add-on, e o 4K tem prioridade.
                 return cached
             }
         }
@@ -4823,7 +4824,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     cand = listOf(StreamItem("local", "Baixado", "", local, "", false, emptyMap()))
                 } else {
                     val wantsAd = isAdTitle(m)
-                    val remembered = if (live) null else lastSource(key)?.takeIf {
+                    val rememberedRaw = if (live) null else lastSource(key)?.takeIf {
                         // Se a pessoa prefere português, não reabre direto numa fonte
                         // lembrada sem dublagem quando outra fonte dublada pode existir.
                         // Com AD ligada, só reaproveita fonte AD (e pt-BR quando é a
@@ -4834,6 +4835,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             !it.audioDescription
                         }
                         (!prefersPtAudio() || it.dubbed) && adOk
+                    }
+                    // A fonte lembrada não pode passar na frente de um 4K já disponível:
+                    // se o cache do título tem 4K e a lembrada é inferior, refaz a escolha.
+                    val remembered = rememberedRaw?.takeIf { r ->
+                        QualityPolicy.resolutionOf(r) >= 2160 ||
+                            cachedStreamList(key)?.let { !hasDirect4K(it, prefersPtAudio()) } != false
                     }
                     if (remembered != null) {
                         // Fonte que já tocou neste aparelho: o vídeo abre na hora,

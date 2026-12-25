@@ -79,6 +79,27 @@ class QualityPolicyTest {
     }
 
     @Test
+    fun qualityPriorityOnlyFallsBackWhen4kIsAbsent() {
+        val out = QualityPolicy.order(
+            listOf(
+                stream("1080", "1080p", dubbed = true),
+                stream("720", "720p", dubbed = true),
+                stream("480", "480p", dubbed = true),
+            ),
+            wantsAd = false,
+        )
+        assertEquals(listOf("1080", "720", "480"), out.map { it.url })
+        val with4k = QualityPolicy.order(
+            listOf(
+                stream("1080", "1080p", dubbed = true),
+                stream("4k", "4K", dubbed = true),
+            ),
+            wantsAd = false,
+        )
+        assertEquals(listOf("4k", "1080"), with4k.map { it.url })
+    }
+
+    @Test
     fun defaultFenixFlixAsksFor4k() {
         assertTrue(Repository.FENIXFLIX.contains("qualities=4k,"))
     }
