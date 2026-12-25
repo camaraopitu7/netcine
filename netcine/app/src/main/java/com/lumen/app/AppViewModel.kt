@@ -1091,9 +1091,55 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             add("$primary trailer")
             if (secondary != null) add("$secondary trailer") else add("$primary trailer oficial")
         }.distinct()
-        runRound(fastQueries, firstKnown)?.let { hits ->
+        // Título localizado em pt-BR (ex.: Wednesday -> Wandinha): é por ele que
+        // os canais oficiais brasileiros (YouTube e Dailymotion) batizam o trailer.
+        val localized = known.drop(1).firstOrNull {
+            SearchRank.norm(it) != SearchRank.norm(primary)
+        } ?: primary
+        // Fontes oficiais correm em paralelo com a rodada global do Dailymotion.
+        // O timeout curto interno garante que um canal lento nunca prenda o feed:
+        // se não responder a tempo, cai no fallback original sem travar a tela.
+        val officialJob = async {
+            val ownerQuery = "$localized trailer dublado"
+            val ytQuery = "$localized trailer oficial dublado"
+            val owners = async {
+                try {
+                    TrailerSources.searchDailymotionOfficial(ownerQuery, limit = 5, timeoutMs = 2_500L)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            val yt = async {
+                try {
+                    TrailerSources.searchYouTube(ytQuery, limit = 6, timeoutMs = 2_500L)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            owners.await() to yt.await()
+        }
+        val fastHits = runRound(fastQueries, firstKnown)
+        if (fastHits != null) {
+            officialJob.cancel()
             aliasJob?.cancel()
-            return@coroutineScope hits
+            return@coroutineScope fastHits
+        }
+        val officialPair = officialJob.await()
+        if (officialPair.first != null || officialPair.second != null) anyOk = true
+        val officialClips = officialPair.first.orEmpty() + officialPair.second.orEmpty()
+        if (officialClips.isNotEmpty()) {
+            collected += officialClips
+            val hits = withContext(Dispatchers.Default) {
+                labelClips(bestLanguageClips(rankedRelevant(collected, firstKnown, year, isSeries, ::ok)).take(3))
+            }
+            if (hits.any { isDubbed(it) }) {
+                aliasJob?.cancel()
+                return@coroutineScope hits
+            }
         }
         // Nenhuma busca respondeu (rede fora/instável): falha curta em vez de
         // repetir o mesmo problema em mais rodadas.
@@ -1242,8 +1288,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         ptName?.let { add("$it trailer classico dublado", null) }
 
         val sem = Semaphore(6)
+        val localizedName = ptName ?: m.name
         val results = coroutineScope {
-            queries.take(28).map { (q, season) ->
+            val dm = queries.take(28).map { (q, season) ->
                 async {
                     val clips = sem.withPermit {
                         try {
@@ -1259,7 +1306,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     season to clips
                 }
-            }.awaitAll()
+            }
+            // Canais oficiais brasileiros entram em paralelo com as buscas globais:
+            // AdoroCinema/Filmow/Ingresso.com no Dailymotion e YouTube oficial.
+            val owners = async {
+                try {
+                    TrailerSources.searchDailymotionOfficial("$localizedName trailer dublado", 5, 3_000L).orEmpty()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            }
+            val yt = async {
+                try {
+                    TrailerSources.searchYouTube("$localizedName trailer oficial dublado", 6, 3_000L).orEmpty()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            }
+            dm.awaitAll() + (null to owners.await()) + (null to yt.await())
         }
 
         val seasonClips = LinkedHashMap<Int, MutableList<TrailerClip>>()

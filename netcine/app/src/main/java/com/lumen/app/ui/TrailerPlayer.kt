@@ -36,6 +36,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -222,9 +223,11 @@ fun TrailerPlayer(
     }
 
     val exo = remember(s, clip.id) {
-        val headers = HashMap(s.headers)
-        if (headers.keys.none { it.equals("User-Agent", true) }) headers["User-Agent"] = Http.PLAYER_UA
-        val http = OkHttpDataSource.Factory(TrailerSources.mediaClient).setDefaultRequestProperties(headers)
+        fun mediaFactory(headers: Map<String, String>): OkHttpDataSource.Factory {
+            val h = HashMap(headers)
+            if (h.keys.none { it.equals("User-Agent", true) }) h["User-Agent"] = Http.PLAYER_UA
+            return OkHttpDataSource.Factory(TrailerSources.mediaClientFor(s)).setDefaultRequestProperties(h)
+        }
         // Começa a tocar com pouco buffer (primeiro quadro mais rápido) e mantém
         // uma reserva maior depois, para o clipe não engasgar no meio.
         val load = DefaultLoadControl.Builder()
@@ -240,13 +243,30 @@ fun TrailerPlayer(
             )
             .build()
             .apply {
-                val dsf = TrailerMediaCache.dataSourceFactory(context, http)
+                val dsf = TrailerMediaCache.dataSourceFactory(context, mediaFactory(s.headers))
                 val item = MediaItem.fromUri(s.url)
                 // Uma falha de rede não fica repetindo com espera longa: o clipe
                 // passa para a próxima fonte em vez de travar a tela.
                 val policy = DefaultLoadErrorHandlingPolicy(1)
-                if (s.hls) setMediaSource(HlsMediaSource.Factory(dsf).setLoadErrorHandlingPolicy(policy).createMediaSource(item))
-                else setMediaSource(ProgressiveMediaSource.Factory(dsf).setLoadErrorHandlingPolicy(policy).createMediaSource(item))
+                val audioUrl = s.audioUrl
+                if (s.hls) {
+                    setMediaSource(HlsMediaSource.Factory(dsf).setLoadErrorHandlingPolicy(policy).createMediaSource(item))
+                } else if (!audioUrl.isNullOrBlank()) {
+                    // YouTube/DASH: vídeo e áudio vêm em faixas separadas; o player
+                    // sincroniza as duas e toca como um trailer único.
+                    val audioDsf = TrailerMediaCache.dataSourceFactory(
+                        context,
+                        mediaFactory(if (s.audioHeaders.isNotEmpty()) s.audioHeaders else s.headers),
+                    )
+                    val videoSource = ProgressiveMediaSource.Factory(dsf)
+                        .setLoadErrorHandlingPolicy(policy).createMediaSource(item)
+                    val audioSource = ProgressiveMediaSource.Factory(audioDsf)
+                        .setLoadErrorHandlingPolicy(policy)
+                        .createMediaSource(MediaItem.fromUri(audioUrl))
+                    setMediaSource(MergingMediaSource(videoSource, audioSource))
+                } else {
+                    setMediaSource(ProgressiveMediaSource.Factory(dsf).setLoadErrorHandlingPolicy(policy).createMediaSource(item))
+                }
                 repeatMode = Player.REPEAT_MODE_ONE
                 volume = if (sound) 1f else 0f
                 // Já nasce tocando quando o clipe está no topo e o app em foco:

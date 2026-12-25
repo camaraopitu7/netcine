@@ -16,6 +16,7 @@ class TrailerPolicyTest {
         owner: String = "Canal Comum",
         verified: Boolean = false,
         views: Long = 10L,
+        audioPtBr: Boolean = false,
     ) = TrailerClip(
         id = id,
         title = title,
@@ -27,6 +28,7 @@ class TrailerPolicyTest {
         owner = owner,
         verified = verified,
         views = views,
+        audioPtBr = audioPtBr,
     )
 
     @Test
@@ -187,6 +189,58 @@ class TrailerPolicyTest {
                 TrailerPolicy.clipRelevant(aliases, clip("dm:ruido-$i", title), "2021", false),
             )
         }
+    }
+
+    @Test
+    fun dubTypoDuladoAndDuladaCountAsDubbed() {
+        val dulada = clip("dm:dulada", "Duna Trailer Dulada", language = "en", owner = "adorocinema", verified = true)
+        assertTrue(TrailerPolicy.hasDubMark(SearchRank.norm("Trailer Dulado")))
+        assertTrue(TrailerPolicy.isDubbed(dulada))
+        assertEquals(3, TrailerPolicy.languageTier(dulada))
+    }
+
+    @Test
+    fun explicitBrazilianAudioFlagMarksDubbedEvenWithoutDubWord() {
+        val official = clip(
+            "yt:official", "Vingadores: Doutor Destino | Trailer Oficial",
+            language = "pt", owner = "Marvel Brasil", verified = true, audioPtBr = true,
+        )
+        assertTrue(TrailerPolicy.isDubbed(official))
+        assertEquals(3, TrailerPolicy.languageTier(official))
+        val original = clip(
+            "dm:orig", "Vingadores: Doutor Destino | Trailer Oficial",
+            language = "en", owner = "Canal Comum", verified = false,
+        )
+        val ranked = TrailerPolicy.bestLanguageClips(
+            TrailerPolicy.rankedRelevant(
+                listOf(original, official),
+                listOf("Vingadores: Doutor Destino", "Avengers: Doomsday"), "2026", false,
+            ) { true },
+        )
+        assertEquals("yt:official", ranked.first().id)
+    }
+
+    @Test
+    fun officialChannelTrailerWithoutDubWordIsDubbedUnlessMarkedLegendadoOrOriginal() {
+        assertTrue(TrailerPolicy.isBrazilianOfficialChannel("Netflix Brasil", "UCc1l5mTmAv2GC_PXrBpqyKQ"))
+        assertTrue(TrailerPolicy.isBrazilianOfficialChannel("Marvel Brasil e Walt Disney Studios BR", ""))
+        assertTrue(TrailerPolicy.isBrazilianOfficialChannel("ingresso.com", "UC5XG4yYM-_DQ-3HPRuam76Q"))
+        assertFalse(TrailerPolicy.isBrazilianOfficialChannel("Trailers em Português", "UClONba3MjCLpwVBG0sqt1cQ"))
+        assertTrue(TrailerPolicy.looksDubbedByOfficialChannel("Wandinha: Temporada 2 | Trailer oficial | Netflix"))
+        assertTrue(TrailerPolicy.looksDubbedByOfficialChannel("Solo Leveling em PORTUGUÊS | TRAILER OFICIAL"))
+        assertFalse(TrailerPolicy.looksDubbedByOfficialChannel("A Lenda de Zelda | Trailer Oficial | Legendado"))
+        assertFalse(TrailerPolicy.looksDubbedByOfficialChannel("Duna | Official Trailer"))
+    }
+
+    @Test
+    fun localizedAliasMatchesTranslatedTrailerTitle() {
+        val c = clip(
+            "dm:x8ch8qm", "Dragon Ball Super: Super Herói Trailer Dulado",
+            duration = 57, language = "en", owner = "adorocinema", verified = true,
+        )
+        val aliases = listOf("Dragon Ball Super: Super Hero", "Dragon Ball Super: Super-Herói")
+        assertTrue(TrailerPolicy.clipRelevant(aliases, c, "2022", false))
+        assertEquals(3, TrailerPolicy.languageTier(c))
     }
 
     @Test

@@ -39,6 +39,9 @@ object TrailerMediaCache {
     private const val MAX_SEGMENT_BYTES = 4 * 1024 * 1024
     private const val MAX_PLAYLIST_BYTES = 512 * 1024
     private const val NETWORK_GATE = 4
+    // YouTube/DASH: primeiros segundos de vídeo e áudio (o player junta os dois).
+    private const val YT_VIDEO_PREFETCH_BYTES = 2 * 1024 * 1024
+    private const val YT_AUDIO_PREFETCH_BYTES = 512 * 1024
 
     private val gate = Semaphore(NETWORK_GATE)
     @Volatile private var appContext: Context? = null
@@ -79,10 +82,10 @@ object TrailerMediaCache {
      * vídeo e áudio do HLS. Idempotente e compartilhado entre chamadas iguais.
      */
     suspend fun prefetch(stream: TrailerStream) {
-        if (!stream.hls) return
+        if (!stream.hls && stream.audioUrl.isNullOrBlank()) return
         val ctx = appContext ?: return
         val c = runCatching { ensureCache(ctx) }.getOrNull() ?: return
-        val key = stream.url
+        val key = stream.url + "|" + stream.audioUrl.orEmpty()
         if (key in ready) return
         val mine = CompletableDeferred<Unit>()
         val prev = inflight.putIfAbsent(key, mine)
@@ -103,6 +106,10 @@ object TrailerMediaCache {
     }
 
     private suspend fun prefetchInternal(c: SimpleCache, stream: TrailerStream): Boolean {
+        if (!stream.hls) {
+            warmProgressive(c, stream)
+            return true
+        }
         val first = readText(c, stream, stream.url, MAX_PLAYLIST_BYTES) ?: return false
         val plan = TrailerPrefetchPlan.parse(first, stream.url)
         if (plan.isMaster) {
@@ -130,9 +137,31 @@ object TrailerMediaCache {
         coroutineScope {
             urls.map { url ->
                 async {
-                    if (!alreadyCached(c, url)) consume(c, stream, url, MAX_SEGMENT_BYTES)
+                    if (!alreadyCached(c, url)) consume(c, stream, url, maxBytes = MAX_SEGMENT_BYTES)
                 }
             }.awaitAll()
+        }
+    }
+
+    private suspend fun warmProgressive(c: SimpleCache, stream: TrailerStream) {
+        coroutineScope {
+            val jobs = ArrayList<kotlinx.coroutines.Deferred<Unit>>()
+            if (stream.url.isNotBlank()) {
+                jobs += async {
+                    if (!alreadyCached(c, stream.url)) {
+                        consume(c, stream, stream.url, stream.headers, YT_VIDEO_PREFETCH_BYTES)
+                    }
+                }
+            }
+            stream.audioUrl?.takeIf { it.isNotBlank() }?.let { audio ->
+                val headers = if (stream.audioHeaders.isNotEmpty()) stream.audioHeaders else stream.headers
+                jobs += async {
+                    if (!alreadyCached(c, audio)) {
+                        consume(c, stream, audio, headers, YT_AUDIO_PREFETCH_BYTES)
+                    }
+                }
+            }
+            jobs.awaitAll()
         }
     }
 
@@ -140,10 +169,14 @@ object TrailerMediaCache {
         c.getCachedSpans(url).any { it.isCached && it.position == 0L && it.length > 0L }
     }.getOrDefault(false)
 
-    private fun sourceFactory(c: SimpleCache, stream: TrailerStream): DataSource.Factory {
-        val headers = HashMap(stream.headers)
+    private fun sourceFactory(
+        c: SimpleCache,
+        stream: TrailerStream,
+        headersOverride: Map<String, String>? = null,
+    ): DataSource.Factory {
+        val headers = HashMap(headersOverride ?: stream.headers)
         if (headers.keys.none { it.equals("User-Agent", true) }) headers["User-Agent"] = Http.PLAYER_UA
-        val http = OkHttpDataSource.Factory(TrailerSources.mediaClient)
+        val http = OkHttpDataSource.Factory(TrailerSources.mediaClientFor(stream))
             .setDefaultRequestProperties(headers)
         return CacheDataSource.Factory()
             .setCache(c)
@@ -183,17 +216,24 @@ object TrailerMediaCache {
             }
         }
 
-    private suspend fun consume(c: SimpleCache, stream: TrailerStream, url: String, maxBytes: Int) {
+    private suspend fun consume(
+        c: SimpleCache,
+        stream: TrailerStream,
+        url: String,
+        headers: Map<String, String> = stream.headers,
+        maxBytes: Int? = null,
+    ) {
+        val limit = maxBytes ?: MAX_SEGMENT_BYTES
         withContext(Dispatchers.IO) {
             gate.withPermit {
                 runCatching {
-                    val src = sourceFactory(c, stream).createDataSource()
+                    val src = sourceFactory(c, stream, headers).createDataSource()
                     try {
                         src.open(spec(url))
                         val buf = ByteArray(16 * 1024)
                         var total = 0
-                        while (total < maxBytes) {
-                            val n = src.read(buf, 0, minOf(buf.size, maxBytes - total))
+                        while (total < limit) {
+                            val n = src.read(buf, 0, minOf(buf.size, limit - total))
                             if (n <= 0) break
                             total += n
                         }

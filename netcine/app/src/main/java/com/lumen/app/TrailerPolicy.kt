@@ -13,6 +13,8 @@ object TrailerPolicy {
 
     fun hasDubMark(t: String): Boolean =
         t.contains("dublado") || t.contains("dublada") || t.contains("dublagem") ||
+            // Erro de digitação comum nos títulos do Dailymotion ("Trailer Dulado").
+            t.contains("dulado") || t.contains("dulada") ||
             t.contains("dual audio") || t.contains("audio em portugues") ||
             t.contains("audio portugues") || t.contains("audio em pt") ||
             t.contains("audio pt br") || t.contains("em portugues") ||
@@ -26,6 +28,8 @@ object TrailerPolicy {
      * marcam trailer dublado como "en" e trailer original como "pt".
      */
     fun isDubbed(c: TrailerClip): Boolean {
+        // Origem oficial brasileira já confirmou áudio pt-BR (ex.: YouTube).
+        if (c.audioPtBr) return true
         val t = SearchRank.norm(clipRaw(c))
         if (hasDubMark(t)) return true
         if (t.contains("legendado") || t.contains("legendada") || t.contains("subtitled") ||
@@ -42,8 +46,110 @@ object TrailerPolicy {
         val t = SearchRank.norm(clipRaw(c))
         return t.contains("portugues") || t.contains("brasil") || t.contains("nacional") ||
             t.contains("pt br") || t.contains("ptbr") || t.contains("dublado") ||
-            t.contains("dublada") || t.contains("dublagem") || t.contains("legendado") ||
-            t.contains("legendada")
+            t.contains("dublada") || t.contains("dublagem") || t.contains("dulado") ||
+            t.contains("dulada") || t.contains("legendado") || t.contains("legendada")
+    }
+
+    // Canais oficiais brasileiros (distribuidoras, streamings e portais de cinema)
+    // no YouTube e no Dailymotion. O ID é a identidade forte; o nome cobre canais
+    // combinados ("Marvel Brasil e Walt Disney Studios BR"), que não têm browseId
+    // próprio no resultado da busca do YouTube.
+    private val BRAZILIAN_OFFICIAL_NAMES = listOf(
+        "netflix brasil",
+        "sony pictures brasil",
+        "crunchyroll brasil",
+        "warner bros pictures brasil",
+        "warner bros brasil",
+        "universal pictures brasil",
+        "paramount brasil",
+        "walt disney studios br",
+        "disney brasil",
+        "marvel brasil",
+        "prime video brasil",
+        "ingresso com",
+        "hbo max brasil",
+        "globoplay",
+        "adorocinema",
+        "filmow",
+        "paris filmes",
+        "parisfilmes",
+        "diamond films brasil",
+        "cartoon network brasil",
+        "apple brasil",
+        "apple tv brasil",
+        "20th century studios brasil",
+        "fox filmes brasil",
+        "lionsgate brasil",
+        "imagem filmes",
+        "telecine",
+        "mubi brasil",
+        "star brasil",
+        "disney plus brasil",
+        "marvel studios brasil",
+        "pixar brasil",
+        "dreamworks brasil",
+    )
+
+    private val BRAZILIAN_OFFICIAL_IDS = setOf(
+        "UCc1l5mTmAv2GC_PXrBpqyKQ", // Netflix Brasil
+        "UC9NXpIA01HVRhYgcEbs80Nw", // Sony Pictures Brasil
+        "UCVc-JLY3Db6-O48y7TS4N7Q", // Crunchyroll Brasil
+        "UCEOVI4AmQE01FDKNFunkV2w", // Warner Bros. Pictures Brasil
+        "UCwhVCdYsd-A32RECPqJUoPg", // Universal Pictures Brasil
+        "UCgqD3GdUEfupsdY1kmFLIrw", // Paramount Brasil
+        "UCAnCxJ1Weh2pUAKJW0bro0Q", // Paramount+ Brasil
+        "UCP6nJ-Elnfnpjv6HQRsv1Cw", // Walt Disney Studios BR
+        "UCApaSzvP6jM9rfs8UbcqD1g", // Disney+ Brasil
+        "UCItRs-h8YU1wRRfP637614w", // Marvel Brasil
+        "UCuNjvqjTzw9LcD9PVpTVWRA", // Prime Video Brasil
+        "UC5XG4yYM-_DQ-3HPRuam76Q", // ingresso.com
+        "UCR7ZwQz60rW9dK59Dirdc8w", // HBO Max Brasil
+        "UCDiJeuOsv766JDMAlpbSMHg", // Globoplay
+        "UCsTpk_fb5aBd-tsMyeFAnYQ", // AdoroCinema
+        "UC6eYZl5bPxZGRpd4M9k1NCw", // Filmow
+        "UCJmCTfaqgP5AWqfQCF21fPg", // Paris Filmes
+        "UCSTx0Mxios9SL45btnJhSsQ", // Diamond Films Brasil
+        "UC1toK6UDXwreacdepXYcyqA", // Cartoon Network Brasil
+    )
+
+    fun isBrazilianOfficialChannel(owner: String?, channelId: String? = null): Boolean {
+        val id = channelId?.trim().orEmpty()
+        if (id.isNotEmpty() && id in BRAZILIAN_OFFICIAL_IDS) return true
+        val name = SearchRank.norm(owner.orEmpty())
+        if (name.isEmpty()) return false
+        return BRAZILIAN_OFFICIAL_NAMES.any { n ->
+            Regex("(?<![a-z0-9])" + Regex.escape(n) + "(?![a-z0-9])").containsMatchIn(name)
+        }
+    }
+
+    /** Título diz explicitamente que é legendado/original (não dublado)? */
+    fun hasOriginalMark(title: String): Boolean {
+        val t = SearchRank.norm(title)
+        return t.contains("legendado") || t.contains("legendada") ||
+            t.contains("subtitulado") || t.contains("subtitled") ||
+            t.contains("original") || t.contains("vose") ||
+            t.contains("audio em ingles") || t.contains("em ingles")
+    }
+
+    /**
+     * Canal oficial brasileiro publica trailer dublado em pt-BR mesmo sem a
+     * palavra "Dublado" no título; a exceção é quando o próprio título avisa
+     * "Legendado"/"Original" ou está todo em inglês ("Official Trailer"), que
+     * pode ser a peça original/legendada.
+     */
+    fun looksDubbedByOfficialChannel(title: String): Boolean {
+        if (hasOriginalMark(title)) return false
+        val t = SearchRank.norm(title)
+        if (hasDubMark(t)) return true
+        val ptMarks = listOf(
+            "oficial", "temporada", "episodio", "estreia", "portugues", "brasil", "nacional",
+            "dublado", "dublada", "dublando", "dublagem", "dulado", "dulada", "parte",
+            "capitulo", "filme", "nos cinemas", "em breve", "assista", "confira", "veja",
+            "data", "anuncio", "aviso", "primeiro", "ultimo", "novo", "nova",
+        )
+        return ptMarks.any { mark ->
+            Regex("(?<![a-z0-9])" + Regex.escape(mark) + "(?![a-z0-9])").containsMatchIn(t)
+        }
     }
 
     /** Texto com marcas de espanhol (título, descrição ou idioma declarado). */
@@ -64,23 +170,23 @@ object TrailerPolicy {
     // Palavras que indicam o começo do "miolo" do vídeo (o nome do filme/série vem antes).
     val clipMarkers = setOf(
         "trailer", "teaser", "avance", "previa", "previas", "dublado", "dublada", "dublagem",
-        "legendado", "legendada", "oficial", "official", "novo", "nova", "final", "hd", "4k",
-        "cine", "cinema", "estreia", "assistir", "online", "movie", "filme",
+        "dulado", "dulada", "legendado", "legendada", "oficial", "official", "novo", "nova",
+        "final", "hd", "4k", "cine", "cinema", "estreia", "assistir", "online", "movie", "filme",
     )
     /** Marcadores que realmente iniciam o rótulo do clipe (o nome do título vem antes). */
     val clipHardMarkers = setOf(
         "trailer", "teaser", "avance", "previa", "previas", "dublado", "dublada", "dublagem",
-        "legendado", "legendada", "assistir", "online", "estreia",
+        "dulado", "dulada", "legendado", "legendada", "assistir", "online", "estreia",
     )
     /** Palavras fracas que podem anteceder o marcador ("Novo Trailer", "Trailer Oficial"). */
     val clipWeakTail = setOf(
         "novo", "nova", "final", "oficial", "official", "hd", "4k",
-        "dublado", "dublada", "dublagem", "legendado", "legendada",
+        "dublado", "dublada", "dublagem", "dulado", "dulada", "legendado", "legendada",
     )
     val clipExtra = setOf(
         "temporada", "season", "parte", "part", "capitulo", "chapter", "episodio", "episode",
         "volume", "vol", "nova", "novo", "new", "oficial", "official", "final", "hd", "4k",
-        "dublado", "legendado", "l", "e",
+        "dublado", "dulado", "dulada", "legendado", "l", "e",
         // Palavras que aparecem entre o nome do título e "Trailer" em canais
         // como "Duna Filme Trailer Dublado"; sem elas o dublado era descartado.
         "filme", "filmes", "movie", "movies", "video", "clipe", "clip", "dub",
@@ -257,8 +363,12 @@ object TrailerPolicy {
         if (base.size > alias.size && base.subList(0, alias.size) == alias) {
             val extra = base.subList(alias.size, base.size)
             // Em filme, número solto depois do título é sequência/parte errada; extras
-            // só valem se forem palavras de ligação. Em série, temporada e episódio valem.
-            if (isSeries || extra.all { it in clipExtra }) return 80
+            // só valem se forem palavras de ligação. Em série, temporada e episódio valem
+            // (inclusive o número: "Wandinha: Temporada 2" -> extra [temporada, 2]).
+            if (isSeries || extra.all {
+                    it in clipExtra || it.toIntOrNull() != null || Regex("^[ts]\\d{1,2}$").matches(it)
+                }
+            ) return 80
         }
         return 0
     }
@@ -394,7 +504,10 @@ object TrailerPolicy {
     fun isConfidentPortuguese(c: TrailerClip): Boolean {
         if (isDubbed(c)) return true
         val t = SearchRank.norm(clipRaw(c))
-        val marks = listOf("portugues", "brasil", "nacional", "pt br", "ptbr", "dublado", "dublada", "dublagem")
+        val marks = listOf(
+            "portugues", "brasil", "nacional", "pt br", "ptbr", "dublado", "dublada",
+            "dublagem", "dulado", "dulada",
+        )
         return marks.any { t.contains(it) }
     }
 

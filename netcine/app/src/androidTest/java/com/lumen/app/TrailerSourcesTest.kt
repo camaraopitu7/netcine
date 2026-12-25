@@ -1,16 +1,20 @@
 package com.lumen.app
 
-import android.util.Base64
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
@@ -191,5 +195,199 @@ class TrailerSourcesTest {
             force = true,
         )
         assertEquals(null, stream)
+    }
+
+    @Test
+    fun officialDailymotionSearchesVerifiedOwnersAndCachesPerOwner() = runBlocking {
+        val paths = CopyOnWriteArrayList<String>()
+        fake.server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val path = request.requestUrl?.encodedPath.orEmpty()
+                paths += path
+                if (path == "/user/xo8br/videos") {
+                    val v = FakeVideo(
+                        id = "x8ch8qm", title = "Dragon Ball Super: Super Herói Trailer Dulado",
+                        duration = 57, language = "en", owner = "adorocinema", verified = true,
+                    )
+                    return MockResponse().setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(org.json.JSONObject().put("list", org.json.JSONArray().put(v.toJson())).toString())
+                }
+                if (path.startsWith("/user/")) {
+                    return MockResponse().setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"list":[]}""")
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+        val first = TrailerSources.searchDailymotionOfficial("Dragon Ball Super: Super-Herói trailer dublado")
+        assertNotNull(first)
+        val clip = first!!.single()
+        assertEquals("dm:x8ch8qm", clip.id)
+        assertEquals("adorocinema", clip.owner)
+        assertTrue(clip.verified)
+        assertTrue(TrailerPolicy.isDubbed(clip))
+        assertEquals(3, paths.count { it.startsWith("/user/") && it.endsWith("/videos") })
+        // Segunda busca igual sai do cache por owner+consulta, sem novas requisições.
+        TrailerSources.searchDailymotionOfficial("Dragon Ball Super: Super-Herói trailer dublado")
+        assertEquals(3, paths.count { it.startsWith("/user/") && it.endsWith("/videos") })
+    }
+
+    @Test
+    fun searchYouTubeKeepsOnlyWhitelistedBrazilianChannelsAndFlagsDubbed() = runBlocking {
+        fake.onYouTubeSearch = { q ->
+            if (!q.contains("Wandinha", ignoreCase = true)) null else youTubeSearchJson(
+                listOf(
+                    FakeYouTubeVideo(
+                        id = "855QySYhW1s",
+                        title = "Wandinha: Temporada 2 | Trailer oficial | Netflix",
+                        owner = "Netflix Brasil",
+                        channelId = "UCc1l5mTmAv2GC_PXrBpqyKQ",
+                        length = "2:13",
+                    ),
+                    FakeYouTubeVideo(
+                        id = "4vi6ZWe_3Yc",
+                        title = "Wandinha | Trailer da temporada 01 | Dublado (Brasil) [4K]",
+                        owner = "Trailers em Português",
+                        channelId = "UClONba3MjCLpwVBG0sqt1cQ",
+                        length = "2:18",
+                    ),
+                    FakeYouTubeVideo(
+                        id = "leg1",
+                        title = "A Lenda de Zelda | Trailer Oficial | Legendado",
+                        owner = "Sony Pictures Brasil",
+                        channelId = "UC9NXpIA01HVRhYgcEbs80Nw",
+                        length = "2:05",
+                    ),
+                ),
+            )
+        }
+        val list = TrailerSources.searchYouTube("Wandinha trailer oficial dublado")
+        assertNotNull(list)
+        assertEquals(listOf("yt:855QySYhW1s", "yt:leg1"), list!!.map { it.id })
+        val dubbed = list[0]
+        assertEquals("YouTube", dubbed.source)
+        assertEquals("Netflix Brasil", dubbed.owner)
+        assertTrue(dubbed.verified)
+        assertTrue(dubbed.audioPtBr)
+        assertTrue(TrailerPolicy.isDubbed(dubbed))
+        assertEquals(133, dubbed.durationSeconds)
+        assertTrue(dubbed.poster.orEmpty().contains("855QySYhW1s"))
+        val subbed = list[1]
+        assertFalse(subbed.audioPtBr)
+        assertFalse(TrailerPolicy.isDubbed(subbed))
+        assertEquals(1, fake.youTubeSearchCount.get())
+        TrailerSources.searchYouTube("Wandinha trailer oficial dublado")
+        assertEquals(1, fake.youTubeSearchCount.get())
+    }
+
+    @Test
+    fun resolveYouTubeMergesBest1080pVideoWithAacAudio() = runBlocking {
+        fake.onYouTubePlayer = { id, _ ->
+            youTubePlayerJson(
+                id,
+                listOf(
+                    FakeYouTubeFormat(
+                        313, fake.server.url("/media/v4k").toString(), "video/mp4; codecs=\"avc1.640033\"",
+                        bitrate = 20_000_000, height = 2160, quality = "2160p",
+                    ),
+                    FakeYouTubeFormat(
+                        137, fake.server.url("/media/v1080").toString(), "video/mp4; codecs=\"avc1.640028\"",
+                        bitrate = 4_500_000, height = 1080, quality = "1080p",
+                    ),
+                    FakeYouTubeFormat(
+                        248, fake.server.url("/media/vvp9").toString(), "video/webm; codecs=\"vp9\"",
+                        bitrate = 3_000_000, height = 1080, quality = "1080p",
+                    ),
+                    FakeYouTubeFormat(
+                        136, fake.server.url("/media/v720").toString(), "video/mp4; codecs=\"avc1.64001F\"",
+                        bitrate = 2_200_000, height = 720, quality = "720p",
+                    ),
+                    FakeYouTubeFormat(
+                        140, fake.server.url("/media/a140").toString(), "audio/mp4; codecs=\"mp4a.40.2\"",
+                        bitrate = 128_000, quality = "medium",
+                    ),
+                    FakeYouTubeFormat(
+                        251, fake.server.url("/media/a251").toString(), "audio/webm; codecs=\"opus\"",
+                        bitrate = 160_000, quality = "medium",
+                    ),
+                ),
+            )
+        }
+        val stream = TrailerSources.resolve(
+            TrailerClip(
+                id = "yt:abc123", title = "Trailer", sourceTitle = "Trailer",
+                source = "YouTube", owner = "Netflix Brasil", verified = true,
+            ),
+            force = true,
+        )
+        assertNotNull(stream)
+        assertEquals(fake.server.url("/media/v1080").toString(), stream!!.url)
+        assertEquals(fake.server.url("/media/a140").toString(), stream.audioUrl)
+        assertFalse(stream.hls)
+        assertTrue(stream.rangeRequired)
+        assertTrue(stream.expiresAt > System.currentTimeMillis() + 60_000L)
+        assertTrue(stream.headers["User-Agent"].orEmpty().isNotBlank())
+        assertTrue(fake.lastYouTubePlayerBody.contains("\"clientName\":\"IOS\""))
+        assertTrue(fake.lastYouTubePlayerBody.contains("\"hl\":\"pt-BR\""))
+    }
+
+    @Test
+    fun resolveYouTubeOpensCircuitAfterTwoPlayabilityFailures() = runBlocking {
+        fake.onYouTubePlayer = { id, _ -> youTubePlayerJson(id, emptyList(), playability = "ERROR") }
+        for (vid in listOf("bad1", "bad2", "bad3")) {
+            val stream = TrailerSources.resolve(
+                TrailerClip(
+                    id = "yt:$vid", title = "Trailer", sourceTitle = "Trailer",
+                    source = "YouTube", verified = true,
+                ),
+                force = true,
+            )
+            assertNull(stream)
+        }
+        assertEquals(2, fake.youTubePlayerCount.get())
+    }
+
+    @Test
+    fun prefetchYouTubeCachesFirstVideoAndAudioBytesWithRange() = runBlocking {
+        val mediaPaths = CopyOnWriteArrayList<String>()
+        fake.onYouTubePlayer = { id, _ ->
+            youTubePlayerJson(
+                id,
+                listOf(
+                    FakeYouTubeFormat(
+                        137, fake.server.url("/media/prefetch-video").toString(),
+                        "video/mp4; codecs=\"avc1.640028\"", bitrate = 4_500_000, height = 1080,
+                    ),
+                    FakeYouTubeFormat(
+                        140, fake.server.url("/media/prefetch-audio").toString(),
+                        "audio/mp4; codecs=\"mp4a.40.2\"", bitrate = 128_000, quality = "medium",
+                    ),
+                ),
+            )
+        }
+        fake.onMedia = { request ->
+            val path = request.requestUrl?.encodedPath.orEmpty()
+            mediaPaths += path
+            MockResponse().setResponseCode(206)
+                .setHeader("Content-Type", if (path.contains("audio")) "audio/mp4" else "video/mp4")
+                .setBody(okio.Buffer().write(ByteArray(64 * 1024)))
+        }
+        val stream = TrailerSources.resolve(
+            TrailerClip(
+                id = "yt:prefetch", title = "Trailer", sourceTitle = "Trailer",
+                source = "YouTube", owner = "Netflix Brasil", verified = true,
+            ),
+            force = true,
+        )
+        assertNotNull(stream)
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        TrailerMediaCache.init(ctx)
+        TrailerMediaCache.prefetch(stream!!)
+        assertTrue(mediaPaths.contains("/media/prefetch-video"))
+        assertTrue(mediaPaths.contains("/media/prefetch-audio"))
+        assertTrue(fake.mediaRanges.isNotEmpty())
+        assertTrue(fake.mediaRanges.all { it.startsWith("bytes=") })
     }
 }

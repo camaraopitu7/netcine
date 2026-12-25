@@ -355,4 +355,74 @@ class TrailerFlowTest {
         assertFalse(TrailerPolicy.isSpanishClip(clip!!))
         assertTrue(TrailerPolicy.languageTier(clip) > 0)
     }
+
+    @Test
+    fun fastRoundFindsOfficialYouTubeTrailerUsingLocalizedTitle() = runBlocking {
+        val name = "Wednesday"
+        fake.onSearch = { q ->
+            if (q.contains("trailer", ignoreCase = true)) {
+                listOf(
+                    FakeVideo(
+                        id = "orig-wed", title = "Wednesday Official Trailer",
+                        language = "en", owner = "Canal Comum", verified = false, views = 50L,
+                    ),
+                )
+            } else emptyList()
+        }
+        fake.onYouTubeSearch = { q ->
+            if (!q.contains("Wandinha", ignoreCase = true)) null else youTubeSearchJson(
+                listOf(
+                    FakeYouTubeVideo(
+                        id = "855QySYhW1s",
+                        title = "Wandinha: Temporada 2 | Trailer oficial | Netflix",
+                        owner = "Netflix Brasil",
+                        channelId = "UCc1l5mTmAv2GC_PXrBpqyKQ",
+                        length = "2:13",
+                    ),
+                ),
+            )
+        }
+        val m = metaFor(name, 30, type = "series")
+        vm.loadTrailer(m, fast = true)
+        val c = clipOf(m)
+        assertNotNull(c)
+        assertEquals("yt:855QySYhW1s", c!!.id)
+        assertTrue(c.audioPtBr)
+        assertTrue(TrailerPolicy.isDubbed(c))
+        assertEquals(3, TrailerPolicy.languageTier(c))
+        // A rodada rápida continua com as mesmas 4 buscas globais do Dailymotion.
+        assertEquals(4, fake.searchCount.get())
+        assertTrue(fake.lastYouTubeSearchQuery.contains("Wandinha", ignoreCase = true))
+    }
+
+    @Test
+    fun fastRoundFindsOfficialDailymotionDubbedWithTypo() = runBlocking {
+        val name = "Dragon Ball Super: Super Hero"
+        fake.onSearch = {
+            listOf(
+                FakeVideo(
+                    id = "orig-db", title = "$name Official Trailer", language = "en",
+                    owner = "Estudio Oficial", verified = true, views = 90_000L,
+                ),
+            )
+        }
+        fake.onOwnerSearch = { owner, _ ->
+            if (owner == "xo8br") {
+                listOf(
+                    FakeVideo(
+                        id = "x8ch8qm", title = "Dragon Ball Super: Super Herói Trailer Dulado",
+                        duration = 57, language = "en", owner = "adorocinema", verified = true,
+                    ),
+                )
+            } else emptyList()
+        }
+        val m = metaFor(name, 31)
+        vm.loadTrailer(m, fast = true)
+        val c = clipOf(m)
+        assertNotNull(c)
+        assertEquals("dm:x8ch8qm", c!!.id)
+        assertTrue(TrailerPolicy.isDubbed(c))
+        assertEquals(4, fake.searchCount.get())
+        assertEquals(3, fake.ownerSearchCount.get())
+    }
 }

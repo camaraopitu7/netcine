@@ -126,6 +126,11 @@ data class TrailerClip(
     val views: Long = 0,
     /** A fonte indica vídeo de canal/criador (pede inscrição/like), não trailer puro. */
     val spam: Boolean = false,
+    /**
+     * Áudio em pt-BR confirmado pela origem (ex.: trailer de canal oficial brasileiro
+     * no YouTube, que costuma não escrever "Dublado" no título). Vale como dublado.
+     */
+    val audioPtBr: Boolean = false,
 )
 
 data class StreamItem(

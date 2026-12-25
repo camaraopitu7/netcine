@@ -126,6 +126,8 @@ object Titles {
         "dragon ball" to "Dragon Ball",
         "dragon ball z" to "Dragon Ball Z",
         "dragon ball super" to "Dragon Ball Super",
+        "dragon ball super super hero" to "Dragon Ball Super: Super-Herói",
+        "dragon ball super super heroi" to "Dragon Ball Super: Super-Herói",
         "solo leveling" to "Solo Leveling",
         "naruto" to "Naruto",
         "bleach" to "Bleach",

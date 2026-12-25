@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
@@ -41,48 +42,71 @@ class TrailerPreview(
     val rows: Int = 10
 }
 
-/** Endereço direto de um trailer, com os cabeçalhos que o servidor exige. */
+/**
+ * Endereço direto de um trailer, com os cabeçalhos que o servidor exige.
+ * Quando [audioUrl] existe, [url] é só o vídeo (DASH) e o player junta os dois;
+ * [rangeRequired] pede ao cliente da mídia para enviar Range já na posição 0.
+ */
 class TrailerStream(
     val url: String,
     val hls: Boolean,
     val headers: Map<String, String>,
     val expiresAt: Long,
     val preview: TrailerPreview? = null,
+    val audioUrl: String? = null,
+    val audioHeaders: Map<String, String> = emptyMap(),
+    val rangeRequired: Boolean = false,
 )
 
 /**
  * Trailers e clipes de vídeo de fontes públicas de terceiros, sem depender de vídeo
  * hospedado em plataforma de terceiros que bloqueia a reprodução:
- * Dailymotion (busca pública + HLS) como fonte principal e Internet Archive como reserva
- * para trailers clássicos e de domínio público servidos em MP4 direto.
+ * Dailymotion (busca pública + canais oficiais + HLS) e canais oficiais brasileiros
+ * no YouTube (InnerTube, vídeo+áudio DASH) como fontes principais, e Internet
+ * Archive como reserva para trailers clássicos e de domínio público em MP4 direto.
  */
 object TrailerSources {
     private class Reply(val body: String, val setCookies: List<String>, val code: Int = 200)
 
     private const val DEFAULT_DM_API = "https://api.dailymotion.com"
     private const val DEFAULT_DM_WEB = "https://www.dailymotion.com"
+    private const val DEFAULT_YT_BASE = "https://www.youtube.com"
+    // Chave pública do app WEB do YouTube usada pelo InnerTube (não é segredo).
+    private const val YT_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+    private const val YT_WEB_VERSION = "2.20241201.00.00"
+    private const val YT_IOS_VERSION = "20.10.4"
+    private const val YT_IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)"
+    // Donos verificados de portais de cinema no Dailymotion (IDs estáveis; o
+    // screenname "ingresso.com" com ponto não funciona no endpoint /user).
+    private val DM_OFFICIAL_OWNERS = listOf("xo8br", "Filmow", "x1h2ya9")
     @Volatile private var dmApiBase: String = DEFAULT_DM_API
     @Volatile private var dmWebBase: String = DEFAULT_DM_WEB
+    @Volatile private var ytBase: String = DEFAULT_YT_BASE
 
     /**
-     * Só para testes instrumentados: aponta as chamadas do Dailymotion ao
-     * MockWebServer local. Em produção os valores ficam nos padrões acima.
+     * Só para testes instrumentados: aponta as chamadas do Dailymotion e do
+     * YouTube ao MockWebServer local. Em produção os valores ficam nos padrões acima.
      */
     fun setEndpointsForTest(apiBase: String?, webBase: String?) {
         dmApiBase = (apiBase ?: DEFAULT_DM_API).trimEnd('/')
         dmWebBase = (webBase ?: DEFAULT_DM_WEB).trimEnd('/')
+        ytBase = (webBase ?: DEFAULT_YT_BASE).trimEnd('/')
     }
 
     /** Limpa caches de memória e preferências de trailers entre testes. */
     fun resetForTest(clearPrefs: Boolean = false) {
         setEndpointsForTest(null, null)
         queryCache.clear()
+        ownerQueryCache.clear()
+        ytQueryCache.clear()
         cache.clear()
         failedAt.clear()
         inflight.clear()
         titleCache.clear()
         filmstripCache.evictAll()
         filmstripFailed.clear()
+        ytFailStreak = 0
+        ytBlockedUntil = 0L
         if (clearPrefs) prefs?.edit()?.clear()?.commit()
     }
 
@@ -94,8 +118,8 @@ object TrailerSources {
     // consumindo o tempo limite antes mesmo de a requisição sair.
     private val http: OkHttpClient = Http.client.newBuilder()
         .dispatcher(Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 8
+            maxRequests = 48
+            maxRequestsPerHost = 12
         })
         .cookieJar(CookieJar.NO_COOKIES)
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -111,6 +135,25 @@ object TrailerSources {
         })
         .cookieJar(CookieJar.NO_COOKIES)
         .build()
+
+    /**
+     * Cliente de mídia do YouTube/DASH: o CDN recusa requisição sem cabeçalho
+     * Range (403), então ele entra já na posição 0 quando o player não manda
+     * nenhum. Em seeks (> 0) o próprio OkHttpDataSource manda o Range certo.
+     */
+    val ytMediaClient: OkHttpClient = mediaClient.newBuilder()
+        .addNetworkInterceptor { chain ->
+            val req = chain.request()
+            if (req.header("Range") == null) {
+                chain.proceed(req.newBuilder().header("Range", "bytes=0-").build())
+            } else {
+                chain.proceed(req)
+            }
+        }
+        .build()
+
+    fun mediaClientFor(stream: TrailerStream): OkHttpClient =
+        if (stream.rangeRequired) ytMediaClient else mediaClient
 
     private val cache = ConcurrentHashMap<String, TrailerStream>()
     private val failedAt = ConcurrentHashMap<String, Long>()
@@ -134,21 +177,32 @@ object TrailerSources {
         if (failedAt.size > 120) failedAt.forEach { (k, t) -> if (now - t > 10 * 60_000L) failedAt.remove(k, t) }
         if (filmstripFailed.size > 80) filmstripFailed.forEach { (k, t) -> if (now - t > 10 * 60_000L) filmstripFailed.remove(k, t) }
         if (titleCache.size > 300) titleCache.clear()
-        if (queryCache.size > 800) {
-            val cutoff = now - 30 * 60_000L
-            queryCache.keys.toList().forEach { k ->
-                queryCache[k]?.let { if (it.at < cutoff) queryCache.remove(k, it) }
-            }
-            if (queryCache.size > 800) queryCache.clear()
+        pruneQueryCache(queryCache)
+        pruneQueryCache(ownerQueryCache)
+        pruneQueryCache(ytQueryCache)
+    }
+
+    private fun pruneQueryCache(map: ConcurrentHashMap<String, CachedQuery>) {
+        if (map.size <= 800) return
+        val cutoff = System.currentTimeMillis() - 30 * 60_000L
+        map.keys.toList().forEach { k ->
+            map[k]?.let { if (it.at < cutoff) map.remove(k, it) }
         }
+        if (map.size > 800) map.clear()
     }
 
     private val queryCache = ConcurrentHashMap<String, CachedQuery>()
+    private val ownerQueryCache = ConcurrentHashMap<String, CachedQuery>()
+    private val ytQueryCache = ConcurrentHashMap<String, CachedQuery>()
     private val searchGate = Semaphore(8)
+    private val ownerGate = Semaphore(6)
+    private val ytGate = Semaphore(4)
     private val archiveGate = Semaphore(2)
     private val titleGate = Semaphore(3)
     private val jwGate = Semaphore(2)
     private val titleCache = ConcurrentHashMap<String, List<String>>()
+    @Volatile private var ytFailStreak = 0
+    @Volatile private var ytBlockedUntil = 0L
     private var prefs: android.content.SharedPreferences? = null
 
     fun init(context: Context) {
@@ -386,9 +440,9 @@ object TrailerSources {
     // Lista de trailers já escolhida para um título, guardada por dias para abrir
     // os detalhes sem esperar a busca (política em SpeedTuning.trailerListCache).
 
-    // v4: escolhas antigas (trailers sem dublagem ou clipes de fã) são descartadas
-    // sozinhas depois da atualização, sem precisar limpar dados do aparelho.
-    private const val LIST_PREFIX = "l4:"
+    // v5: inclui trailers oficiais pt-BR (YouTube/Dailymotion) e o campo explícito
+    // de áudio pt-BR; escolhas antigas são descartadas sozinhas depois da atualização.
+    private const val LIST_PREFIX = "l5:"
     private fun listKey(key: String) = "list:$LIST_PREFIX$key"
     private fun listAtKey(key: String) = "listAt:$LIST_PREFIX$key"
 
@@ -431,6 +485,7 @@ object TrailerSources {
                 verified = o.optBoolean("verified", false),
                 views = o.optLong("views", 0L),
                 spam = o.optBoolean("spam", false),
+                audioPtBr = o.optBoolean("audioPtBr", false),
             )
         }
         return out.takeIf { it.isNotEmpty() }
@@ -457,6 +512,7 @@ object TrailerSources {
                 put("verified", c.verified)
                 put("views", c.views)
                 put("spam", c.spam)
+                put("audioPtBr", c.audioPtBr)
             })
         }
         p.edit().putString(listKey(key), arr.toString()).putLong(listAtKey(key), System.currentTimeMillis()).apply()
@@ -473,6 +529,9 @@ object TrailerSources {
         put("hls", s.hls)
         put("expiresAt", s.expiresAt)
         put("headers", JSONObject(s.headers))
+        put("audioUrl", s.audioUrl ?: JSONObject.NULL)
+        if (s.audioHeaders.isNotEmpty()) put("audioHeaders", JSONObject(s.audioHeaders))
+        put("rangeRequired", s.rangeRequired)
         s.preview?.let { p ->
             put("preview", JSONObject().apply {
                 put("url", p.url)
@@ -505,6 +564,9 @@ object TrailerSources {
             headers = headersOf(o.optJSONObject("headers")),
             expiresAt = o.optLong("expiresAt", 0L),
             preview = preview,
+            audioUrl = o.optString("audioUrl").takeIf { it.isNotBlank() && it != "null" },
+            audioHeaders = headersOf(o.optJSONObject("audioHeaders")),
+            rangeRequired = o.optBoolean("rangeRequired", false),
         )
     }.getOrNull()
 
@@ -735,10 +797,14 @@ object TrailerSources {
         return out
     }
 
-    private suspend fun fetchDailymotion(query: String, count: Int): List<TrailerClip>? =
+    private suspend fun fetchDailymotion(query: String, count: Int): List<TrailerClip>? {
+        val url = "$dmApiBase/videos?search=${Uri.encode(query)}" +
+            "&fields=id,title,description,duration,thumbnail_720_url,language,owner.screenname,owner.verified,views_total&limit=$count&sort=relevance"
+        return fetchDailymotionList(url, markVerified = false)
+    }
+
+    private suspend fun fetchDailymotionList(url: String, markVerified: Boolean): List<TrailerClip>? =
         withContext(Dispatchers.IO) {
-            val url = "$dmApiBase/videos?search=${Uri.encode(query)}" +
-                "&fields=id,title,description,duration,thumbnail_720_url,language,owner.screenname,owner.verified,views_total&limit=$count&sort=relevance"
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", Http.PLAYER_UA)
@@ -756,7 +822,7 @@ object TrailerSources {
                 val poster = jstr(o, "thumbnail_720_url")
                 val lang = jstr(o, "language")
                 val owner = jstr(o, "owner.screenname")
-                val verified = o.optBoolean("owner.verified", false)
+                val verified = o.optBoolean("owner.verified", false) || markVerified
                 val views = o.optLong("views_total", 0L)
                 val descRaw = jstr(o, "description")
                 val creator = TrailerPolicy.isCreatorSpam(descRaw, verified)
@@ -778,6 +844,190 @@ object TrailerSources {
             }
             list
         }
+
+    /**
+     * Busca dentro dos canais oficiais brasileiros do Dailymotion (AdoroCinema,
+     * Filmow e Ingresso.com), em paralelo e com cache por dono+consulta. Devolve
+     * null quando todas as fontes falharam; lista (mesmo vazia) quando ao menos
+     * uma respondeu.
+     */
+    suspend fun searchDailymotionOfficial(
+        query: String,
+        limit: Int = 5,
+        timeoutMs: Long = 3_000L,
+    ): List<TrailerClip>? = coroutineScope {
+        val count = limit.coerceIn(1, 10)
+        val parts = DM_OFFICIAL_OWNERS.map { owner ->
+            async { searchDailymotionOwner(owner, query, count, timeoutMs) }
+        }.awaitAll()
+        if (parts.all { it == null }) return@coroutineScope null
+        parts.filterNotNull().flatten().distinctBy { it.id }
+    }
+
+    private suspend fun searchDailymotionOwner(
+        owner: String,
+        query: String,
+        count: Int,
+        timeoutMs: Long,
+    ): List<TrailerClip>? {
+        val key = "$owner|${query.trim().lowercase()}|$count"
+        val now = System.currentTimeMillis()
+        ownerQueryCache[key]?.let { c ->
+            val ttl = if (c.list.isEmpty()) 3 * 60_000L else 20 * 60_000L
+            if (now - c.at < ttl) return c.list
+        }
+        val fetched: List<TrailerClip>? = ownerGate.withPermit {
+            val url = "$dmApiBase/user/${Uri.encode(owner)}/videos?search=${Uri.encode(query)}" +
+                "&fields=id,title,description,duration,thumbnail_720_url,language,owner.screenname,owner.verified,views_total&limit=$count&sort=relevance"
+            val run = suspend { fetchDailymotionList(url, markVerified = true) }
+            if (timeoutMs > 0L) withTimeoutOrNull(timeoutMs) { run() } else run()
+        }
+        if (fetched == null) return null
+        ownerQueryCache[key] = CachedQuery(System.currentTimeMillis(), fetched)
+        pruneQueryCache(ownerQueryCache)
+        return fetched
+    }
+
+    /**
+     * Busca trailers no YouTube via InnerTube (app WEB, pt-BR/BR) e mantém só
+     * resultados de canais oficiais brasileiros. Canal oficial brasileiro sem
+     * "Legendado/Original" no título é tratado como dublado em pt-BR.
+     */
+    suspend fun searchYouTube(
+        query: String,
+        limit: Int = 8,
+        timeoutMs: Long = 3_000L,
+    ): List<TrailerClip>? {
+        val count = limit.coerceIn(1, 20)
+        val key = query.trim().lowercase() + "|" + count
+        val now = System.currentTimeMillis()
+        ytQueryCache[key]?.let { c ->
+            val ttl = if (c.list.isEmpty()) 3 * 60_000L else 20 * 60_000L
+            if (now - c.at < ttl) return c.list
+        }
+        // Circuito aberto pelo player: não gasta busca com uma fonte que está falhando.
+        if (ytBlockedUntil > now) return emptyList()
+        val out: List<TrailerClip> = ytGate.withPermit {
+            val fetched = withTimeoutOrNull(timeoutMs) { fetchYouTubeSearch(query, count) }
+            fetched ?: return@withPermit null
+        } ?: return null
+        ytQueryCache[key] = CachedQuery(System.currentTimeMillis(), out)
+        pruneQueryCache(ytQueryCache)
+        return out
+    }
+
+    private suspend fun fetchYouTubeSearch(query: String, count: Int): List<TrailerClip>? {
+        val body = JSONObject().put(
+            "context",
+            JSONObject().put(
+                "client",
+                JSONObject()
+                    .put("clientName", "WEB")
+                    .put("clientVersion", YT_WEB_VERSION)
+                    .put("hl", "pt-BR")
+                    .put("gl", "BR"),
+            ),
+        ).put("query", query).toString()
+        val req = Request.Builder()
+            .url("$ytBase/youtubei/v1/search?key=$YT_KEY&prettyPrint=false")
+            .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header("User-Agent", Http.PLAYER_UA)
+            .header("Accept", "application/json")
+            .header("Accept-Language", "pt-BR,pt;q=0.9")
+            .build()
+        val reply = get(req) ?: return null
+        val root = runCatching { JSONObject(reply.body) }.getOrNull() ?: return emptyList()
+        val renderers = ArrayList<JSONObject>()
+        collectYouTubeRenderers(root, renderers)
+        val out = ArrayList<TrailerClip>()
+        for (r in renderers) {
+            if (out.size >= count) break
+            val videoId = jstr(r, "videoId") ?: continue
+            val title = ytText(r.opt("title")) ?: continue
+            val byline = r.optJSONObject("ownerText") ?: r.optJSONObject("longBylineText")
+            val ownerRun = byline?.optJSONArray("runs")?.optJSONObject(0)
+            val owner = ytText(ownerRun) ?: continue
+            val channelId = runCatching {
+                ownerRun?.optJSONObject("navigationEndpoint")
+                    ?.optJSONObject("browseEndpoint")?.optString("browseId")
+            }.getOrNull().orEmpty()
+            if (!TrailerPolicy.isBrazilianOfficialChannel(owner, channelId)) continue
+            val duration = ytDurationSeconds(ytText(r.opt("lengthText")) ?: continue) ?: continue
+            if (duration <= 0) continue
+            val snippet = r.optJSONArray("detailedMetadataSnippets")?.optJSONObject(0)
+                ?.optJSONObject("snippetText")?.let { ytText(it) }
+            val dubbed = TrailerPolicy.looksDubbedByOfficialChannel(title)
+            out += TrailerClip(
+                id = "yt:$videoId",
+                title = title,
+                sourceTitle = title,
+                description = snippet,
+                duration = fmtDuration(duration),
+                durationSeconds = duration,
+                poster = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                source = "YouTube",
+                language = "pt",
+                owner = owner,
+                verified = true,
+                views = ytViewCount(ytText(r.opt("viewCountText"))),
+                spam = false,
+                audioPtBr = dubbed,
+            )
+        }
+        return out
+    }
+
+    /** Percorre a árvore JSON da busca do YouTube e coleta todo videoRenderer. */
+    private fun collectYouTubeRenderers(o: Any?, out: MutableList<JSONObject>, depth: Int = 0) {
+        if (o == null || depth > 24) return
+        when (o) {
+            is JSONObject -> {
+                o.optJSONObject("videoRenderer")?.let { out += it }
+                val keys = o.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (k == "videoRenderer") continue
+                    collectYouTubeRenderers(o.opt(k), out, depth + 1)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until o.length()) collectYouTubeRenderers(o.opt(i), out, depth + 1)
+            }
+        }
+    }
+
+    /** Texto de {runs:[{text}]}, {simpleText}, {content} ou {text}. */
+    private fun ytText(o: Any?): String? {
+        if (o !is JSONObject) return null
+        o.optString("text").takeIf { it.isNotBlank() }?.let { return it.trim() }
+        o.optString("simpleText").takeIf { it.isNotBlank() }?.let { return it.trim() }
+        o.optString("content").takeIf { it.isNotBlank() }?.let { return it.trim() }
+        val runs = o.optJSONArray("runs") ?: return null
+        val sb = StringBuilder()
+        for (i in 0 until runs.length()) {
+            sb.append(runs.optJSONObject(i)?.optString("text").orEmpty())
+        }
+        return sb.toString().trim().takeIf { it.isNotBlank() }
+    }
+
+    /** "1:23", "1:02:03" ou "83" -> segundos; null se não parecer duração. */
+    private fun ytDurationSeconds(text: String): Int? {
+        val parts = text.trim().split(':')
+        if (parts.isEmpty() || parts.size > 3) return null
+        var total = 0
+        for (p in parts) {
+            val n = p.trim().toIntOrNull() ?: return null
+            if (n < 0) return null
+            total = total * 60 + n
+        }
+        return total
+    }
+
+    private fun ytViewCount(text: String?): Long {
+        val raw = text.orEmpty()
+        val digits = raw.filter { it.isDigit() }
+        return digits.toLongOrNull() ?: 0L
+    }
 
     /**
      * Busca trailers no Internet Archive e resolve um arquivo MP4 tocável direto.
@@ -897,6 +1147,7 @@ object TrailerSources {
                     withContext(Dispatchers.IO) {
                         when {
                             clip.id.startsWith("dm:") -> resolveDailymotion(clip.id.removePrefix("dm:"))
+                            clip.id.startsWith("yt:") -> resolveYouTube(clip.id.removePrefix("yt:"))
                             clip.id.startsWith("ia:") -> clip.directUrl?.takeIf { it.isNotBlank() }?.let { url ->
                                 TrailerStream(
                                     url = url,
@@ -931,6 +1182,133 @@ object TrailerSources {
             }
         }
     }
+
+    // UA de navegador Android: o CDN do YouTube recusa o User-Agent do ExoPlayer
+    // e responde bem quando o cliente de mídia se apresenta como Chrome.
+    private const val YT_MEDIA_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/131.0.0.0 Mobile Safari/537.36"
+    private const val YT_FAIL_STREAK_LIMIT = 2
+    private const val YT_BLOCK_MS = 10 * 60_000L
+
+    private fun recordYouTubeFailure() {
+        ytFailStreak += 1
+        if (ytFailStreak >= YT_FAIL_STREAK_LIMIT) {
+            ytBlockedUntil = System.currentTimeMillis() + YT_BLOCK_MS
+        }
+    }
+
+    /**
+     * Resolve o clipe do YouTube pelo player InnerTube do app IOS, que devolve
+     * formatos adaptativos (DASH) com URL direta. Escolhe o melhor H.264 até
+     * 1080p e o melhor áudio AAC; o player toca vídeo e áudio juntos.
+     */
+    private suspend fun resolveYouTube(videoId: String): TrailerStream? {
+        if (videoId.isBlank()) return null
+        val now = System.currentTimeMillis()
+        if (ytBlockedUntil > now) return null
+        val context = JSONObject().put(
+            "client",
+            JSONObject()
+                .put("clientName", "IOS")
+                .put("clientVersion", YT_IOS_VERSION)
+                .put("deviceMake", "Apple")
+                .put("deviceModel", "iPhone16,2")
+                .put("osName", "iPhone")
+                .put("osVersion", "17.5.1")
+                .put("hl", "pt-BR")
+                .put("gl", "BR"),
+        )
+        val body = JSONObject().put("context", context).put("videoId", videoId).toString()
+        val req = Request.Builder()
+            .url("$ytBase/youtubei/v1/player?key=$YT_KEY&prettyPrint=false")
+            .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header("User-Agent", YT_IOS_UA)
+            .header("Accept", "application/json")
+            .header("Accept-Language", "pt-BR,pt;q=0.9")
+            .build()
+        val reply = get(req)
+        val json = reply?.let { runCatching { JSONObject(it.body) }.getOrNull() }
+        if (json == null) {
+            recordYouTubeFailure()
+            return null
+        }
+        val status = json.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
+        if (status != "OK") {
+            recordYouTubeFailure()
+            return null
+        }
+        val streaming = json.optJSONObject("streamingData")
+        val formats = streaming?.optJSONArray("adaptiveFormats")
+        var bestVideo: JSONObject? = null
+        var bestVideoRank = -1
+        var bestAudio: JSONObject? = null
+        var bestAudioRank = -1
+        if (formats != null) {
+            for (i in 0 until formats.length()) {
+                val f = formats.optJSONObject(i) ?: continue
+                val url = f.optString("url").trim()
+                if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) continue
+                val mime = f.optString("mimeType").lowercase()
+                if (mime.startsWith("video/")) {
+                    val height = f.optInt("height", 0)
+                    // 1080p é o teto: acima disso o aparelho gasta banda/decoder sem ganho.
+                    val rank = when {
+                        height > 1080 -> -1
+                        mime.startsWith("video/mp4") && mime.contains("avc") -> 2000 + height
+                        mime.startsWith("video/mp4") -> 1000 + height
+                        else -> height
+                    }
+                    if (rank < 0) continue
+                    if (rank > bestVideoRank ||
+                        (rank == bestVideoRank && f.optLong("bitrate", 0L) > bestVideo?.optLong("bitrate", 0L).orZero())
+                    ) {
+                        bestVideoRank = rank
+                        bestVideo = f
+                    }
+                } else if (mime.startsWith("audio/")) {
+                    val rank = if (mime.startsWith("audio/mp4") && mime.contains("mp4a")) 1000 else 0
+                    if (rank > bestAudioRank ||
+                        (rank == bestAudioRank && f.optLong("bitrate", 0L) > bestAudio?.optLong("bitrate", 0L).orZero())
+                    ) {
+                        bestAudioRank = rank
+                        bestAudio = f
+                    }
+                }
+            }
+        }
+        val videoUrl = bestVideo?.optString("url")?.trim().orEmpty()
+        val audioUrl = bestAudio?.optString("url")?.trim().orEmpty()
+        if (videoUrl.isEmpty() || audioUrl.isEmpty()) {
+            recordYouTubeFailure()
+            return null
+        }
+        ytFailStreak = 0
+        ytBlockedUntil = 0L
+        val expiresIn = streaming?.optLong("expiresInSeconds", 0L) ?: 0L
+        // A URL DASH expira (~6 h) e fica presa ao IP; renova alguns minutos antes.
+        val expiresAt = if (expiresIn > 0L) {
+            now + (expiresIn - 300L).coerceAtLeast(60L) * 1000L
+        } else {
+            now + 60 * 60_000L
+        }
+        val headers = linkedMapOf(
+            "User-Agent" to YT_MEDIA_UA,
+            "Referer" to "https://www.youtube.com/",
+            "Origin" to "https://www.youtube.com",
+        )
+        return TrailerStream(
+            url = videoUrl,
+            hls = false,
+            headers = headers,
+            expiresAt = expiresAt,
+            audioUrl = audioUrl,
+            audioHeaders = headers,
+            rangeRequired = true,
+        )
+    }
+
+    private fun Long?.orZero(): Long = this ?: 0L
 
     private suspend fun resolveDailymotion(videoId: String): TrailerStream? {
         if (videoId.isBlank()) return null
