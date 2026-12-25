@@ -69,7 +69,6 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.lumen.app.ui.SplashScreen
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import com.lumen.app.ui.bounceClick
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -469,44 +468,25 @@ private fun MainContent(vm: AppViewModel) {
         // Numa abertura nova (preto com spinner) o pedido antigo não pode voltar
         // para a tela durante a saída anterior nem antes de a fonte chegar.
         LaunchedEffect(vm.playerOpening) { if (vm.playerOpening) hadPlaying = false }
-        val activePlaying = playing ?: if (hadPlaying) shownPlaying else null
-
-        // Abertura: spinner curto na tela preta (300 ms) enquanto o player já
-        // prepara a fonte escondido; depois a reprodução entra em fade no lugar
-        // do spinner, sem animação brusca nem atrasar o início do vídeo.
-        var spinnerDone by remember { mutableStateOf(true) }
-        var openedAtNs by remember { mutableStateOf(0L) }
-        LaunchedEffect(vm.playerOpening) {
-            if (vm.playerOpening) {
-                spinnerDone = false
-                openedAtNs = System.nanoTime()
-            }
-        }
-        LaunchedEffect(playing, spinnerDone) {
-            if (playing != null && !spinnerDone) {
-                val elapsedMs = ((System.nanoTime() - openedAtNs) / 1_000_000L).coerceAtLeast(0L)
-                val waitMs = PlaybackOpening.remainingSpinnerMs(elapsedMs)
-                if (waitMs > 0L) delay(waitMs)
-                spinnerDone = true
-            }
-        }
-        val playerAlpha by animateFloatAsState(
-            targetValue = if (activePlaying != null && spinnerDone) 1f else 0f,
-            animationSpec = tween(PlaybackOpening.FADE_MS.toInt(), easing = Motion.Decel),
-            label = "playerAlpha",
+        val activePlaying = playing ?: if (hadPlaying && !vm.playerOpening) shownPlaying else null
+        // Troca suave entre o "preparando" (preto + spinner) e a reprodução:
+        // o player entra em fade assim que a fonte fica pronta, sem espera extra.
+        val contentAlpha by animateFloatAsState(
+            targetValue = if (activePlaying != null) 1f else 0f,
+            animationSpec = tween(Motion.FadeInMs, easing = Motion.Decel),
+            label = "playerContentAlpha",
         )
-        val openingSpinnerAlpha by animateFloatAsState(
-            targetValue = if (!spinnerDone) 1f else 0f,
-            animationSpec = tween(PlaybackOpening.FADE_MS.toInt(), easing = Motion.Decel),
-            label = "openingSpinnerAlpha",
+        val spinnerAlpha by animateFloatAsState(
+            targetValue = if (activePlaying != null) 0f else 1f,
+            animationSpec = tween(Motion.FadeOutMs + 30, easing = Motion.Decel),
+            label = "playerSpinnerAlpha",
         )
         AnimatedVisibility(
             visible = playerVisible,
             modifier = if (BuildConfig.TV) Modifier.tvFocusGate(!playerVisible) else Modifier,
-            // Abertura imediata: o preto com spinner já cobre a tela sem animar
-            // por cima da capa/detalhes. A saída mantém o fade suave.
-            enter = if (vm.playerOpening) EnterTransition.None
-            else fadeIn(tween(Motion.EnterMs, easing = Motion.Decel)) +
+            // Abertura suave da tela de reprodução (inclusive pelo "Assistir"):
+            // fade com leve escala, sem corte seco por cima da capa/detalhes.
+            enter = fadeIn(tween(Motion.EnterMs, easing = Motion.Decel)) +
                 scaleIn(tween(Motion.EnterMs, easing = Motion.Push), initialScale = 0.96f),
             exit = fadeOut(tween(Motion.ExitMs)) +
                 scaleOut(tween(Motion.ExitMs, easing = Motion.Pop), targetScale = 0.985f),
@@ -516,7 +496,7 @@ private fun MainContent(vm: AppViewModel) {
                     val req = activePlaying
                     // Sem key(req): trocar de fonte recria o ExoPlayer por dentro (remember(req)),
                     // mas mantém o overlay montado e evita a tela ficar virando ao tentar outra fonte.
-                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = playerAlpha }) {
+                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = contentAlpha }) {
                         PlayerOverlay(
                             req = req,
                             onClose = { vm.stopPlaying() },
@@ -546,11 +526,12 @@ private fun MainContent(vm: AppViewModel) {
                         )
                     }
                 }
-                // Spinner inicial: some em fade quando o player assume a tela.
-                if (openingSpinnerAlpha > 0.001f) {
+                // Enquanto a fonte ainda é resolvida, tela preta com spinner; ele
+                // some em fade quando a reprodução assume a tela.
+                if (spinnerAlpha > 0.001f) {
                     Box(
                         Modifier.fillMaxSize().background(Color.Black)
-                            .graphicsLayer { alpha = openingSpinnerAlpha },
+                            .graphicsLayer { alpha = spinnerAlpha },
                         contentAlignment = Alignment.Center,
                     ) {
                         CircularProgressIndicator(color = Gold, modifier = Modifier.size(44.dp))
