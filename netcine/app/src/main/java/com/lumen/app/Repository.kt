@@ -42,16 +42,17 @@ private const val LEGACY_BRAZUCA =
 private const val LEGACY_MAGNETAR = "https://7e2a912be9c9-magnetar.baby-beamup.club/manifest.json"
 private const val LEGACY_TORRENTCLAW = "https://torrentclaw.com/api/stremio/manifest.json"
 
-// FenixFlix: só dublado (com fallback automático se não houver), 1080p/720p/480p,
-// sem 4K/CAM para abrir mais rápido. Todos os catálogos, inclusive os novos episódios.
+// FenixFlix: só dublado (com fallback automático se não houver), 4K/1080p/720p/480p.
+// O 4K vem na mesma resposta rápida do 1080p; a política só abre nele se ele
+// chegar junto das outras fontes, sem atrasar a reprodução.
 const val FENIXFLIX = "https://fenixflix.fenixhub.online/" +
-    "qualities=1080p,720p,sd%7Caudio=dublado%7C" +
+    "qualities=4k,1080p,720p,sd%7Caudio=dublado%7C" +
     "catalogs=populares_movie,populares_series,recentes_movie,recentes_series,sazonal_movie,episodios_novos%7C" +
     "fallback=1/manifest.json"
-// URL com 4K usada por uma versão de teste da fase 6: volta para a de cima
-// porque o manifest já guardado no aparelho continua valendo (abertura rápida).
-private const val FENIXFLIX_4K = "https://fenixflix.fenixhub.online/" +
-    "qualities=4k,1080p,720p,sd%7Caudio=dublado%7C" +
+// URL sem 4K usada até a versão anterior; a migração stream_defaults_123 troca
+// uma única vez pela de cima (incluindo o manifest guardado no aparelho).
+private const val FENIXFLIX_1080 = "https://fenixflix.fenixhub.online/" +
+    "qualities=1080p,720p,sd%7Caudio=dublado%7C" +
     "catalogs=populares_movie,populares_series,recentes_movie,recentes_series,sazonal_movie,episodios_novos%7C" +
     "fallback=1/manifest.json"
 
@@ -132,7 +133,6 @@ private val DEFAULT_ADDONS = listOf(
 // troca cada uma pela versão configurada uma única vez, sem duplicar add-ons.
 private val CONFIGURED_DEFAULT_URLS = mapOf(
     LEGACY_FENIXFLIX to FENIXFLIX,
-    FENIXFLIX_4K to FENIXFLIX,
     LEGACY_TORRENTIO to TORRENTIO,
     LEGACY_STREAMING_CATALOGS to STREAMING_CATALOGS,
     LEGACY_BRAZUCA to BRAZUCA,
@@ -221,15 +221,17 @@ class Repository(private val context: Context) {
             replaced.forEach { prefs.edit().remove(cacheKey(it)).apply() }
             prefs.edit().putBoolean("stream_defaults_120", true).apply()
         }
-        // Fase 6: a versão de teste pediu 4K ao FenixFlix, mas o catálogo já
-        // responde igual e o manifest antigo (1080p/720p/480p) já está guardado
-        // no aparelho. Voltar para ele evita nova busca e mantém o FenixFlix
-        // disponível mesmo se a rede falhar na abertura do app.
-        if (!prefs.getBoolean("stream_defaults_122", false)) {
+        // Fase 6: o FenixFlix passa a pedir 4K (responde na mesma velocidade do
+        // 1080p). Quem estava na URL sem 4K troca uma vez; o manifest antigo sai
+        // do cache para o novo ser buscado com a configuração certa.
+        if (!prefs.getBoolean("stream_defaults_123", false)) {
             val urls = installedUrls()
-            val converted = urls.map { if (it == FENIXFLIX_4K) FENIXFLIX else it }.distinct()
-            if (converted != urls) save(converted)
-            prefs.edit().putBoolean("stream_defaults_122", true).apply()
+            val converted = urls.map { if (it == FENIXFLIX_1080) FENIXFLIX else it }.distinct()
+            if (converted != urls) {
+                save(converted)
+                prefs.edit().remove(cacheKey(FENIXFLIX_1080)).apply()
+            }
+            prefs.edit().putBoolean("stream_defaults_123", true).apply()
         }
         // O pacote de audiodescrição segue a opção do aparelho/app: só entra
         // quando ligada e nunca é instalado em quem está com ela desligada.

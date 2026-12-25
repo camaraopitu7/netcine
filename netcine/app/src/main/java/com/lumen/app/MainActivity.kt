@@ -69,6 +69,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.lumen.app.ui.SplashScreen
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import com.lumen.app.ui.bounceClick
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -469,6 +470,36 @@ private fun MainContent(vm: AppViewModel) {
         // para a tela durante a saída anterior nem antes de a fonte chegar.
         LaunchedEffect(vm.playerOpening) { if (vm.playerOpening) hadPlaying = false }
         val activePlaying = playing ?: if (hadPlaying) shownPlaying else null
+
+        // Abertura: spinner curto na tela preta (300 ms) enquanto o player já
+        // prepara a fonte escondido; depois a reprodução entra em fade no lugar
+        // do spinner, sem animação brusca nem atrasar o início do vídeo.
+        var spinnerDone by remember { mutableStateOf(true) }
+        var openedAtNs by remember { mutableStateOf(0L) }
+        LaunchedEffect(vm.playerOpening) {
+            if (vm.playerOpening) {
+                spinnerDone = false
+                openedAtNs = System.nanoTime()
+            }
+        }
+        LaunchedEffect(playing, spinnerDone) {
+            if (playing != null && !spinnerDone) {
+                val elapsedMs = ((System.nanoTime() - openedAtNs) / 1_000_000L).coerceAtLeast(0L)
+                val waitMs = PlaybackOpening.remainingSpinnerMs(elapsedMs)
+                if (waitMs > 0L) delay(waitMs)
+                spinnerDone = true
+            }
+        }
+        val playerAlpha by animateFloatAsState(
+            targetValue = if (activePlaying != null && spinnerDone) 1f else 0f,
+            animationSpec = tween(PlaybackOpening.FADE_MS.toInt(), easing = Motion.Decel),
+            label = "playerAlpha",
+        )
+        val openingSpinnerAlpha by animateFloatAsState(
+            targetValue = if (!spinnerDone) 1f else 0f,
+            animationSpec = tween(PlaybackOpening.FADE_MS.toInt(), easing = Motion.Decel),
+            label = "openingSpinnerAlpha",
+        )
         AnimatedVisibility(
             visible = playerVisible,
             modifier = if (BuildConfig.TV) Modifier.tvFocusGate(!playerVisible) else Modifier,
@@ -485,36 +516,45 @@ private fun MainContent(vm: AppViewModel) {
                     val req = activePlaying
                     // Sem key(req): trocar de fonte recria o ExoPlayer por dentro (remember(req)),
                     // mas mantém o overlay montado e evita a tela ficar virando ao tentar outra fonte.
-                    PlayerOverlay(
-                        req = req,
-                        onClose = { vm.stopPlaying() },
-                        onProgress = { key, pos, dur, force -> vm.saveProgress(key, pos, dur, force) },
-                        onNext = if (req.hasNext) ({ vm.playNext() }) else null,
-                        onPrefetchNext = { vm.prefetchNext() },
-                        onWarmEpisode = { id -> vm.warmEpisode(id) },
-                        onAdChoice = { on -> vm.setAdForCurrentTitle(on) },
-                        onEpisode = { id -> vm.playEpisode(id) },
-                        onFail = { resumeAt -> vm.onPlayerFailed(resumeAt) },
-                        profile = vm.user?.name,
-                        onDownload = { id -> vm.downloadEpisode(id) },
-                        episodeProgress = { id ->
-                            val e = vm.episodeEntry(id)
-                            when {
-                                e == null -> 0f
-                                e.done -> 1f
-                                e.dur > 0L -> (e.pos.toFloat() / e.dur).coerceIn(0f, 1f)
-                                else -> 0f
-                            }
-                        },
-                        episodeSeasonName = { s, eps -> vm.seasonNameOf(eps, s) },
-                        episodeOverview = { v -> vm.episodeOverview(v) },
-                        episodeTitle = { v -> vm.curEpisodeTitle(v) },
-                        translate = { vm.title(it) },
-                        closing = playing == null,
-                    )
-                } else {
-                    // Fonte ainda sendo resolvida: tela preta com spinner, sem capa/fundo.
-                    CircularProgressIndicator(color = Gold, modifier = Modifier.size(44.dp))
+                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = playerAlpha }) {
+                        PlayerOverlay(
+                            req = req,
+                            onClose = { vm.stopPlaying() },
+                            onProgress = { key, pos, dur, force -> vm.saveProgress(key, pos, dur, force) },
+                            onNext = if (req.hasNext) ({ vm.playNext() }) else null,
+                            onPrefetchNext = { vm.prefetchNext() },
+                            onWarmEpisode = { id -> vm.warmEpisode(id) },
+                            onAdChoice = { on -> vm.setAdForCurrentTitle(on) },
+                            onEpisode = { id -> vm.playEpisode(id) },
+                            onFail = { resumeAt -> vm.onPlayerFailed(resumeAt) },
+                            profile = vm.user?.name,
+                            onDownload = { id -> vm.downloadEpisode(id) },
+                            episodeProgress = { id ->
+                                val e = vm.episodeEntry(id)
+                                when {
+                                    e == null -> 0f
+                                    e.done -> 1f
+                                    e.dur > 0L -> (e.pos.toFloat() / e.dur).coerceIn(0f, 1f)
+                                    else -> 0f
+                                }
+                            },
+                            episodeSeasonName = { s, eps -> vm.seasonNameOf(eps, s) },
+                            episodeOverview = { v -> vm.episodeOverview(v) },
+                            episodeTitle = { v -> vm.curEpisodeTitle(v) },
+                            translate = { vm.title(it) },
+                            closing = playing == null,
+                        )
+                    }
+                }
+                // Spinner inicial: some em fade quando o player assume a tela.
+                if (openingSpinnerAlpha > 0.001f) {
+                    Box(
+                        Modifier.fillMaxSize().background(Color.Black)
+                            .graphicsLayer { alpha = openingSpinnerAlpha },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(color = Gold, modifier = Modifier.size(44.dp))
+                    }
                 }
             }
         }

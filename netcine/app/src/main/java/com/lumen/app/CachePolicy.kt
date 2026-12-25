@@ -56,7 +56,7 @@ object SpeedTuning {
     // apareça depois entra na lista para troca automática se a atual falhar.
     const val DUB_WAIT_MS = 900L
     const val DIRECT_WAIT_MS = 1_200L
-    // Fonte só em 480p/360p (ou 4K): espera um instante por 720p/1080p antes de abrir.
+    // Fonte só em 480p/360p: espera um instante por 720p/1080p/4K antes de abrir.
     const val QUALITY_WAIT_MS = 900L
 
     // Cache de links de vídeo: renovado cedo e servido vencido por até 25 min.

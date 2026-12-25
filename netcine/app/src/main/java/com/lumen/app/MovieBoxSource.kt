@@ -119,7 +119,7 @@ object MovieBoxSource {
         baseUrl = "https://moviebox01.com",
         id = ID,
         name = "MovieBox",
-        description = "Fonte embutida MovieBox: MP4 em 720p/1080p, com dublagem pt-BR quando disponível.",
+        description = "Fonte embutida MovieBox: MP4 até 4K/1080p/720p, com dublagem pt-BR quando disponível.",
         version = "1.0",
         logo = null,
         types = listOf("movie", "series"),
@@ -221,14 +221,15 @@ object MovieBoxSource {
 
     private suspend fun resolveMatch(type: String, baseId: String): Match? = coroutineScope {
         val hint = TitleHints.get(type, baseId)
+        val wantCine = baseId.startsWith("tt", ignoreCase = true)
+        if (hint == null && !wantCine) return@coroutineScope null
         // O Cinemeta também dá o título original: o add-on pode estar em pt-BR
         // ("Ainda Estou Aqui") enquanto o MovieBox indexa "I'm Still Here".
         // A busca pelo título local e o pedido ao Cinemeta largam juntos para
         // não somar as duas latências no caminho mais comum.
-        val wantCine = baseId.startsWith("tt", ignoreCase = true)
         val cineDeferred = if (wantCine) async(Dispatchers.IO) { cinemetaHint(type, baseId) } else null
         val hintSearch = if (hint != null && normTitle(hint.name).isNotEmpty()) {
-            async(Dispatchers.IO) { searchSubjects(hint.name) }
+            async(Dispatchers.IO) { hint to searchSubjects(hint.name) }
         } else null
         val cine = cineDeferred?.await()
         val aliases = ArrayList<TitleHints.Hint>()
@@ -250,11 +251,16 @@ object MovieBoxSource {
                 if (prev == null || sc > prev.second) byId[sid] = s to sc
             }
         }
-        if (hint != null && hintSearch != null) ingest(hint, hintSearch.await())
-        for (alias in aliases) {
-            // O primeiro alias (título local) já foi buscado em paralelo.
-            if (hint != null && normTitle(alias.name) == normTitle(hint.name)) continue
-            ingest(alias, searchSubjects(alias.name))
+        // Os apelidos restantes (título original do Cinemeta) também correm
+        // juntos, em vez de somar uma busca atrás da outra.
+        val others = aliases.filter { a -> hint == null || normTitle(a.name) != normTitle(hint.name) }
+        val extraDeferred = others.map { alias ->
+            async(Dispatchers.IO) { alias to searchSubjects(alias.name) }
+        }
+        hintSearch?.let { val (a, list) = it.await(); ingest(a, list) }
+        for (d in extraDeferred) {
+            val (a, list) = d.await()
+            ingest(a, list)
         }
         val scored = byId.values.sortedByDescending { it.second }
         val deadline = System.currentTimeMillis() + 6_500
@@ -453,21 +459,78 @@ object MovieBoxSource {
 
     // ------------------------------------------------------------ placa H5 (socket TLS bruto)
 
+    private val h5Pool = java.util.concurrent.Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "moviebox-h5").apply { isDaemon = true }
+    }
+
+    private data class H5Attempt(val host: String, val data: JSONObject?)
+
     private fun h5Play(subjectId: String, se: Int, ep: Int): JSONObject? {
-        val hosts = LinkedHashSet<String>()
-        preferredH5Host?.let { hosts += it }
-        hosts += H5_HOSTS
-        val started = System.currentTimeMillis()
-        for (host in hosts) {
-            if (System.currentTimeMillis() - started > 5_500) break
-            val data = h5Once(host, subjectId, se, ep) ?: continue
-            preferredH5Host = host
-            return data
+        val hosts = LinkedHashSet<String>().apply {
+            preferredH5Host?.let { add(it) }
+            addAll(H5_HOSTS)
+        }.toList()
+        if (hosts.isEmpty()) return null
+        // Dois hosts largam juntos (o preferido e o primeiro da lista); o que
+        // responder primeiro vence e o socket do perdedor é fechado na hora.
+        // Antes, um host lento segurava a reprodução por até ~8 s.
+        val live = ConcurrentHashMap<String, SSLSocket>()
+        val ecs = java.util.concurrent.ExecutorCompletionService<H5Attempt>(h5Pool)
+        var next = 0
+        fun launchNext(): Boolean {
+            val host = hosts.getOrNull(next++) ?: return false
+            ecs.submit {
+                val data = try {
+                    h5Once(host, subjectId, se, ep) { s -> live[host] = s }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                H5Attempt(host, data)
+            }
+            return true
         }
+        repeat(minOf(2, hosts.size)) { launchNext() }
+        val deadline = System.currentTimeMillis() + 5_500
+        var finished = 0
+        while (finished < hosts.size) {
+            val left = deadline - System.currentTimeMillis()
+            if (left <= 0) break
+            val future = try {
+                ecs.poll(left, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                null
+            } ?: break
+            val att = try {
+                future.get()
+            } catch (_: java.util.concurrent.ExecutionException) {
+                finished++
+                if (next < hosts.size) launchNext()
+                continue
+            } catch (_: InterruptedException) {
+                break
+            }
+            finished++
+            if (att.data != null) {
+                preferredH5Host = att.host
+                for ((h, sock) in live) if (h != att.host) runCatching { sock.close() }
+                live.clear()
+                return att.data
+            }
+            if (next < hosts.size) launchNext()
+        }
+        for ((_, sock) in live) runCatching { sock.close() }
         return null
     }
 
-    private fun h5Once(host: String, subjectId: String, se: Int, ep: Int): JSONObject? {
+    private fun h5Once(
+        host: String,
+        subjectId: String,
+        se: Int,
+        ep: Int,
+        onSocket: (SSLSocket) -> Unit = {},
+    ): JSONObject? {
         val path = "/wefeed-h5api-bff/subject/play?subjectId=$subjectId&se=$se&ep=$ep"
         val referer = base62Detail(subjectId)
         if (referer.isEmpty()) return null
@@ -482,8 +545,9 @@ object MovieBoxSource {
         return try {
             val s = SSLContext.getDefault().socketFactory.createSocket() as SSLSocket
             socket = s
-            s.connect(InetSocketAddress(host, 443), 3_500)
-            s.soTimeout = 4_500
+            onSocket(s)
+            s.connect(InetSocketAddress(host, 443), 2_800)
+            s.soTimeout = 3_200
             s.sslParameters = s.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
             s.startHandshake()
             s.outputStream.apply {

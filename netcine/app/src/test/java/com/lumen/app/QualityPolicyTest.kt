@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Fase 6: piso 720p preferencial (480p como fallback), 1080p > 720p > 480p (4K por último) e MovieBox. */
+/** Fase 6: piso 720p preferencial (480p como fallback), 4K > 1080p > 720p > 480p e MovieBox. */
 class QualityPolicyTest {
     private fun stream(
         url: String,
@@ -41,8 +41,8 @@ class QualityPolicyTest {
     fun preferredFloorKeeps480AsFallbackButWaitsFor720() {
         assertTrue(QualityPolicy.meetsPreferredFloor(stream("a", "720p")))
         assertTrue(QualityPolicy.meetsPreferredFloor(stream("b", "1080p")))
-        // 4K não segura a abertura: arquivo enorme demora muito para começar.
-        assertFalse(QualityPolicy.meetsPreferredFloor(stream("c", "4K")))
+        // 4K é qualidade alta: também libera a abertura e é preferido quando disponível.
+        assertTrue(QualityPolicy.meetsPreferredFloor(stream("c", "4K")))
         assertFalse(QualityPolicy.meetsPreferredFloor(stream("d", "480p")))
         assertFalse(QualityPolicy.meetsPreferredFloor(stream("e", "360p")))
         // Qualidade desconhecida não bloqueia a abertura rápida.
@@ -53,7 +53,7 @@ class QualityPolicyTest {
     }
 
     @Test
-    fun ranks1080pOver720pOver480pAndLeaves4kLast() {
+    fun ranks4kOver1080pOver720pOver480p() {
         val out = QualityPolicy.order(
             listOf(
                 stream("4k", "4K", dubbed = true),
@@ -63,7 +63,24 @@ class QualityPolicyTest {
             ),
             wantsAd = false,
         )
-        assertEquals(listOf("1080", "720", "480", "4k"), out.map { it.url })
+        assertEquals(listOf("4k", "1080", "720", "480"), out.map { it.url })
+    }
+
+    @Test
+    fun 4kDirectSourceIsPreferredWhenOnlyOption() {
+        val out = QualityPolicy.order(
+            listOf(
+                stream("480", "480p", dubbed = true),
+                stream("4k", "4K", dubbed = true),
+            ),
+            wantsAd = false,
+        )
+        assertEquals(listOf("4k", "480"), out.map { it.url })
+    }
+
+    @Test
+    fun defaultFenixFlixAsksFor4k() {
+        assertTrue(Repository.FENIXFLIX.contains("qualities=4k,"))
     }
 
     @Test
@@ -77,7 +94,8 @@ class QualityPolicyTest {
             ),
             wantsAd = false,
         )
-        assertEquals(listOf("pt720", "pt480", "orig1080", "orig4k"), out.map { it.url })
+        // Dentro de cada idioma vale a qualidade: 4K > 1080p > 720p > 480p.
+        assertEquals(listOf("pt720", "pt480", "orig4k", "orig1080"), out.map { it.url })
     }
 
     @Test

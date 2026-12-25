@@ -95,7 +95,7 @@ internal object KotlinFallback {
             val ad = o.optBoolean("audioDescription") || o.optBoolean("ad") || adMarks.any { it in text }
             val hdr = "hdr" in text
             val bad = badMarks.any { it in text }
-            var s = when (res) { 1080 -> 420; 720 -> 380; 480 -> 300; 360 -> 100; 2160 -> 60; else -> 250 }
+            var s = when (res) { 2160 -> 460; 1080 -> 420; 720 -> 380; 480 -> 300; 360 -> 100; else -> 250 }
             if (dubbed) s += 1000
             if (hdr) s += 10
             if (bad) s -= 600
