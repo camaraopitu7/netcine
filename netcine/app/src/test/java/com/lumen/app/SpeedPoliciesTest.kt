@@ -69,9 +69,12 @@ class AddonHealthPolicyTest {
     fun tuningIsTunedForFastSources() {
         assertTrue(SpeedTuning.STREAM_ADDON_TIMEOUT_MS <= 5_000L)
         assertTrue(SpeedTuning.STREAM_GATE >= 12)
-        assertTrue(SpeedTuning.DUB_WAIT_MS <= 1_500L)
-        assertTrue(SpeedTuning.DIRECT_WAIT_MS <= 2_500L)
-        assertEquals(1_400L, SpeedTuning.DUB_WAIT_MS)
+        assertTrue(SpeedTuning.DUB_WAIT_MS <= 1_000L)
+        assertTrue(SpeedTuning.DIRECT_WAIT_MS <= 1_500L)
+        assertTrue(SpeedTuning.QUALITY_WAIT_MS <= 1_000L)
+        assertEquals(900L, SpeedTuning.DUB_WAIT_MS)
+        assertEquals(1_200L, SpeedTuning.DIRECT_WAIT_MS)
+        assertEquals(900L, SpeedTuning.QUALITY_WAIT_MS)
     }
 }
 
