@@ -1096,12 +1096,93 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val localized = known.drop(1).firstOrNull {
             SearchRank.norm(it) != SearchRank.norm(primary)
         } ?: primary
+        if (fast) {
+            aliasJob?.cancel()
+            val results = kotlinx.coroutines.channels.Channel<Pair<String, List<TrailerClip>?>>(
+                kotlinx.coroutines.channels.Channel.UNLIMITED,
+            )
+            val jobs = ArrayList<Job>()
+            // As 4 buscas globais do Dailymotion continuam iguais, mas na mesma
+            // corrida do YouTube e dos canais oficiais: o primeiro dublado
+            // relevante já libera o feed, sem esperar a rodada inteira do
+            // Dailymotion (que costuma ser o mais lento).
+            fastQueries.forEach { q ->
+                jobs += launch(start = CoroutineStart.UNDISPATCHED) {
+                    results.send("dm" to search(q, 8))
+                }
+            }
+            jobs += launch(start = CoroutineStart.UNDISPATCHED) {
+                val owners = try {
+                    TrailerSources.searchDailymotionOfficial("$localized trailer dublado", limit = 5, timeoutMs = 2_500L)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                results.send("owners" to owners)
+            }
+            // Duas consultas ao YouTube em paralelo (dublado e oficial dublado).
+            listOf("$localized trailer dublado", "$localized trailer oficial dublado")
+                .distinct()
+                .forEach { q ->
+                    jobs += launch(start = CoroutineStart.UNDISPATCHED) {
+                        val yt = try {
+                            TrailerSources.searchYouTube(q, limit = 6, timeoutMs = 2_500L)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        results.send("yt" to yt)
+                    }
+                }
+            var completed = 0
+            var dubbed = false
+            var graceUntil = 0L
+            while (completed < jobs.size) {
+                val item: Pair<String, List<TrailerClip>?>? = if (dubbed) {
+                    val left = graceUntil - System.currentTimeMillis()
+                    if (left <= 0L) break
+                    withTimeoutOrNull(left) { results.receive() }
+                } else {
+                    results.receive()
+                }
+                if (item == null) break
+                completed++
+                val list = item.second
+                if (list != null) {
+                    anyOk = true
+                    collected += list
+                }
+                if (!dubbed && list != null && list.isNotEmpty()) {
+                    val hits = withContext(Dispatchers.Default) {
+                        labelClips(bestLanguageClips(rankedRelevant(collected, firstKnown, year, isSeries, ::ok)).take(3))
+                    }
+                    if (hits.any { isDubbed(it) }) {
+                        dubbed = true
+                        // Janela curta para um dublado oficial/melhor que já estava
+                        // chegando entrar na escolha, sem esperar rede lenta.
+                        graceUntil = System.currentTimeMillis() + 150L
+                    }
+                }
+            }
+            val final = withContext(Dispatchers.Default) {
+                val hits = labelClips(bestLanguageClips(rankedRelevant(collected, firstKnown, year, isSeries, ::ok)).take(3))
+                when {
+                    dubbed && hits.any { isDubbed(it) } -> hits
+                    !anyOk -> null
+                    else -> fallback(firstKnown)
+                }
+            }
+            jobs.forEach { it.cancel() }
+            results.close()
+            return@coroutineScope final
+        }
         // Fontes oficiais correm em paralelo com a rodada global do Dailymotion.
         // O timeout curto interno garante que um canal lento nunca prenda o feed:
         // se não responder a tempo, cai no fallback original sem travar a tela.
         val officialJob = async {
             val ownerQuery = "$localized trailer dublado"
-            val ytQuery = "$localized trailer oficial dublado"
             val owners = async {
                 try {
                     TrailerSources.searchDailymotionOfficial(ownerQuery, limit = 5, timeoutMs = 2_500L)
@@ -1112,13 +1193,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             val yt = async {
-                try {
-                    TrailerSources.searchYouTube(ytQuery, limit = 6, timeoutMs = 2_500L)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    null
-                }
+                val parts = listOf(
+                    "$localized trailer dublado",
+                    "$localized trailer oficial dublado",
+                ).distinct().map { q ->
+                    async {
+                        try {
+                            TrailerSources.searchYouTube(q, limit = 6, timeoutMs = 2_500L)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    }
+                }.awaitAll()
+                if (parts.all { it == null }) null else parts.filterNotNull().flatten().distinctBy { it.id }
             }
             owners.await() to yt.await()
         }
@@ -1320,7 +1409,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             val yt = async {
                 try {
-                    TrailerSources.searchYouTube("$localizedName trailer oficial dublado", 6, 3_000L).orEmpty()
+                    listOf(
+                        "$localizedName trailer dublado",
+                        "$localizedName trailer oficial dublado",
+                    ).distinct().map { q ->
+                        async {
+                            try {
+                                TrailerSources.searchYouTube(q, 6, 3_000L).orEmpty()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                emptyList()
+                            }
+                        }
+                    }.awaitAll().flatten().distinctBy { it.id }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {

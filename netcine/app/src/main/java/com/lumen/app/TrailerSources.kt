@@ -73,7 +73,6 @@ object TrailerSources {
     private const val DEFAULT_YT_BASE = "https://www.youtube.com"
     // Chave pública do app WEB do YouTube usada pelo InnerTube (não é segredo).
     private const val YT_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
-    private const val YT_WEB_VERSION = "2.20241201.00.00"
     private const val YT_IOS_VERSION = "20.10.4"
     private const val YT_IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)"
     // Donos verificados de portais de cinema no Dailymotion (IDs estáveis; o
@@ -107,6 +106,8 @@ object TrailerSources {
         filmstripFailed.clear()
         ytFailStreak = 0
         ytBlockedUntil = 0L
+        ytSearchFailStreak = 0
+        ytSearchBlockedUntil = 0L
         if (clearPrefs) prefs?.edit()?.clear()?.commit()
     }
 
@@ -203,6 +204,8 @@ object TrailerSources {
     private val titleCache = ConcurrentHashMap<String, List<String>>()
     @Volatile private var ytFailStreak = 0
     @Volatile private var ytBlockedUntil = 0L
+    @Volatile private var ytSearchFailStreak = 0
+    @Volatile private var ytSearchBlockedUntil = 0L
     private var prefs: android.content.SharedPreferences? = null
 
     fun init(context: Context) {
@@ -889,9 +892,12 @@ object TrailerSources {
     }
 
     /**
-     * Busca trailers no YouTube via InnerTube (app WEB, pt-BR/BR) e mantém só
-     * resultados de canais oficiais brasileiros. Canal oficial brasileiro sem
-     * "Legendado/Original" no título é tratado como dublado em pt-BR.
+     * Busca trailers no YouTube pela página HTML de resultados (pt-BR/BR, só
+     * vídeos). O InnerTube WEB responde 403 neste tipo de rede; a página HTML
+     * pública funciona e traz o ytInitialData com videoRenderer (legado) e
+     * videoWithContextRenderer. Mantém canais oficiais brasileiros e também
+     * títulos com marca explícita de dublado/pt-BR de canal não spam (ex.:
+     * "Trailers em Português"), descartando Shorts, fan edits e vinhetas.
      */
     suspend fun searchYouTube(
         query: String,
@@ -905,8 +911,10 @@ object TrailerSources {
             val ttl = if (c.list.isEmpty()) 3 * 60_000L else 20 * 60_000L
             if (now - c.at < ttl) return c.list
         }
-        // Circuito aberto pelo player: não gasta busca com uma fonte que está falhando.
-        if (ytBlockedUntil > now) return emptyList()
+        // Circuito próprio da busca: falha aqui não pode bloquear o player e
+        // vice-versa. Duas páginas sem ytInitialData (bloqueio/consentimento)
+        // abrem o circuito curto para não gastar rede repetindo a mesma falha.
+        if (ytSearchBlockedUntil > now) return null
         val out: List<TrailerClip> = ytGate.withPermit {
             val fetched = withTimeoutOrNull(timeoutMs) { fetchYouTubeSearch(query, count) }
             fetched ?: return@withPermit null
@@ -916,48 +924,63 @@ object TrailerSources {
         return out
     }
 
+    private fun recordYouTubeSearchFailure() {
+        ytSearchFailStreak += 1
+        if (ytSearchFailStreak >= YT_FAIL_STREAK_LIMIT) {
+            ytSearchBlockedUntil = System.currentTimeMillis() + YT_BLOCK_MS
+        }
+    }
+
     private suspend fun fetchYouTubeSearch(query: String, count: Int): List<TrailerClip>? {
-        val body = JSONObject().put(
-            "context",
-            JSONObject().put(
-                "client",
-                JSONObject()
-                    .put("clientName", "WEB")
-                    .put("clientVersion", YT_WEB_VERSION)
-                    .put("hl", "pt-BR")
-                    .put("gl", "BR"),
-            ),
-        ).put("query", query).toString()
+        val url = "$ytBase/results?search_query=${Uri.encode(query)}&hl=pt-BR&gl=BR&sp=EgIQAQ%3D%3D"
         val req = Request.Builder()
-            .url("$ytBase/youtubei/v1/search?key=$YT_KEY&prettyPrint=false")
-            .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .header("User-Agent", Http.PLAYER_UA)
-            .header("Accept", "application/json")
+            .url(url)
+            .header("User-Agent", YT_SEARCH_UA)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "pt-BR,pt;q=0.9")
+            .header("Cookie", "CONSENT=YES+cb.20240101-00-p0.pt+FX+410; SOCS=CAI")
             .build()
-        val reply = get(req) ?: return null
-        val root = runCatching { JSONObject(reply.body) }.getOrNull() ?: return emptyList()
+        val reply = get(req)
+        val root = reply?.let { extractYouTubeInitialData(it.body) }
+        if (root == null) {
+            recordYouTubeSearchFailure()
+            return null
+        }
+        ytSearchFailStreak = 0
+        ytSearchBlockedUntil = 0L
         val renderers = ArrayList<JSONObject>()
         collectYouTubeRenderers(root, renderers)
         val out = ArrayList<TrailerClip>()
         for (r in renderers) {
             if (out.size >= count) break
             val videoId = jstr(r, "videoId") ?: continue
-            val title = ytText(r.opt("title")) ?: continue
-            val byline = r.optJSONObject("ownerText") ?: r.optJSONObject("longBylineText")
+            val title = ytText(r.opt("title")) ?: ytText(r.opt("headline")) ?: continue
+            val byline = r.optJSONObject("ownerText")
+                ?: r.optJSONObject("longBylineText")
+                ?: r.optJSONObject("shortBylineText")
             val ownerRun = byline?.optJSONArray("runs")?.optJSONObject(0)
             val owner = ytText(ownerRun) ?: continue
             val channelId = runCatching {
                 ownerRun?.optJSONObject("navigationEndpoint")
                     ?.optJSONObject("browseEndpoint")?.optString("browseId")
             }.getOrNull().orEmpty()
-            if (!TrailerPolicy.isBrazilianOfficialChannel(owner, channelId)) continue
             val duration = ytDurationSeconds(ytText(r.opt("lengthText")) ?: continue) ?: continue
             if (duration <= 0) continue
             val snippet = r.optJSONArray("detailedMetadataSnippets")?.optJSONObject(0)
                 ?.optJSONObject("snippetText")?.let { ytText(it) }
-            val dubbed = TrailerPolicy.looksDubbedByOfficialChannel(title)
-            out += TrailerClip(
+            val official = TrailerPolicy.isBrazilianOfficialChannel(owner, channelId)
+            val dubbed = if (official) {
+                TrailerPolicy.looksDubbedByOfficialChannel(title)
+            } else {
+                // Canal de trailer/dublagem em pt-BR: só entra quando o próprio
+                // título avisa que é dublado (vinheta/fan edit cai no filtro abaixo).
+                TrailerPolicy.hasDubMark(SearchRank.norm(title))
+            }
+            // Canal comum só com "Legendado"/original fica de fora: o fallback
+            // original vem dos canais oficiais e do Dailymotion.
+            if (!official && !dubbed) continue
+            val viewsText = ytText(r.opt("viewCountText")) ?: ytText(r.opt("shortViewCountText"))
+            val candidate = TrailerClip(
                 id = "yt:$videoId",
                 title = title,
                 sourceTitle = title,
@@ -968,25 +991,129 @@ object TrailerSources {
                 source = "YouTube",
                 language = "pt",
                 owner = owner,
-                verified = true,
-                views = ytViewCount(ytText(r.opt("viewCountText"))),
+                verified = official,
+                views = ytViewCount(viewsText),
                 spam = false,
                 audioPtBr = dubbed,
             )
+            if (TrailerPolicy.isPromoOrAnnouncement(candidate)) continue
+            out += candidate
         }
         return out
     }
 
-    /** Percorre a árvore JSON da busca do YouTube e coleta todo videoRenderer. */
+    /**
+     * Extrai o JSON de ytInitialData da página HTML de resultados. O YouTube
+     * entrega uma string JavaScript entre aspas simples com \xNN para a
+     * estrutura ASCII e UTF-8 literal nos acentos; também aceita JSON direto.
+     */
+    private fun extractYouTubeInitialData(html: String): JSONObject? {
+        var from = 0
+        while (true) {
+            val at = html.indexOf("ytInitialData", from)
+            if (at < 0) return null
+            from = at + "ytInitialData".length
+            val eq = html.indexOf('=', from)
+            if (eq < 0) return null
+            val between = html.substring(from, minOf(eq, from + 80))
+            if (between.length >= 80 || between.any { it == '\n' || it == ';' || it == '<' }) continue
+            var i = eq + 1
+            while (i < html.length && html[i].isWhitespace()) i++
+            if (i >= html.length) continue
+            val quote = html[i]
+            val raw = when (quote) {
+                '\'', '"' -> decodeJsString(html, i, quote) ?: continue
+                '{' -> sliceBalancedJson(html, i) ?: continue
+                else -> continue
+            }
+            val obj = runCatching { JSONObject(raw) }.getOrNull()
+            if (obj != null) return obj
+        }
+    }
+
+    /** Descodifica uma string literal JS começando na aspa [open], com escapes \xNN e \uNNNN. */
+    private fun decodeJsString(s: String, open: Int, quote: Char): String? {
+        val sb = StringBuilder()
+        var i = open + 1
+        while (i < s.length) {
+            val c = s[i]
+            if (c == quote) return sb.toString()
+            if (c != '\\') {
+                sb.append(c)
+                i++
+                continue
+            }
+            if (i + 1 >= s.length) return null
+            when (val e = s[i + 1]) {
+                'x' -> {
+                    if (i + 3 >= s.length) return null
+                    val code = s.substring(i + 2, i + 4).toIntOrNull(16) ?: return null
+                    sb.append(code.toChar())
+                    i += 4
+                }
+                'u' -> {
+                    if (i + 5 >= s.length) return null
+                    val code = s.substring(i + 2, i + 6).toIntOrNull(16) ?: return null
+                    sb.append(code.toChar())
+                    i += 6
+                }
+                'n' -> { sb.append('\n'); i += 2 }
+                'r' -> { sb.append('\r'); i += 2 }
+                't' -> { sb.append('\t'); i += 2 }
+                'b' -> { sb.append('\b'); i += 2 }
+                'f' -> { sb.append('\u000C'); i += 2 }
+                'v' -> { sb.append('\u000B'); i += 2 }
+                '0' -> { sb.append('\u0000'); i += 2 }
+                '\\' -> { sb.append('\\'); i += 2 }
+                '\'' -> { sb.append('\''); i += 2 }
+                '"' -> { sb.append('"'); i += 2 }
+                '/' -> { sb.append('/'); i += 2 }
+                '\n' -> i += 2
+                '\r' -> i += if (i + 2 < s.length && s[i + 2] == '\n') 3 else 2
+                else -> { sb.append(e); i += 2 }
+            }
+        }
+        return null
+    }
+
+    /** Recorta um objeto JSON balanceado a partir de [start], respeitando strings/escapes. */
+    private fun sliceBalancedJson(html: String, start: Int): String? {
+        var depth = 0
+        var inStr = false
+        var esc = false
+        var i = start
+        while (i < html.length) {
+            val c = html[i]
+            if (inStr) {
+                if (esc) esc = false
+                else if (c == '\\') esc = true
+                else if (c == '"') inStr = false
+            } else {
+                when (c) {
+                    '"' -> inStr = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) return html.substring(start, i + 1)
+                    }
+                }
+            }
+            i++
+        }
+        return null
+    }
+
+    /** Percorre a árvore JSON da busca do YouTube e coleta os renderizadores de vídeo. */
     private fun collectYouTubeRenderers(o: Any?, out: MutableList<JSONObject>, depth: Int = 0) {
         if (o == null || depth > 24) return
         when (o) {
             is JSONObject -> {
                 o.optJSONObject("videoRenderer")?.let { out += it }
+                o.optJSONObject("videoWithContextRenderer")?.let { out += it }
                 val keys = o.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
-                    if (k == "videoRenderer") continue
+                    if (k == "videoRenderer" || k == "videoWithContextRenderer") continue
                     collectYouTubeRenderers(o.opt(k), out, depth + 1)
                 }
             }
@@ -1183,6 +1310,11 @@ object TrailerSources {
         }
     }
 
+    // UA de celular Android para a página HTML de busca do YouTube (mesma
+    // estrutura de resultados que o navegador mobile recebe, com pt-BR/BR).
+    private const val YT_SEARCH_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/131.0.0.0 Mobile Safari/537.36"
     // UA de navegador Android: o CDN do YouTube recusa o User-Agent do ExoPlayer
     // e responde bem quando o cliente de mídia se apresenta como Chrome.
     private const val YT_MEDIA_UA =
@@ -1252,12 +1384,18 @@ object TrailerSources {
                 val mime = f.optString("mimeType").lowercase()
                 if (mime.startsWith("video/")) {
                     val height = f.optInt("height", 0)
-                    // 1080p é o teto: acima disso o aparelho gasta banda/decoder sem ganho.
+                    // 720p é o alvo: 1280x720 não tem linhas de padding vertical
+                    // (1080p codifica 1088 linhas e precisa de crop, que em alguns
+                    // decodificadores/TextureView aparece como faixa colorida no
+                    // topo) e abre bem mais rápido. Acima de 720p só usa 1080p
+                    // quando não há 720p; o resto fica de reserva.
                     val rank = when {
-                        height > 1080 -> -1
-                        mime.startsWith("video/mp4") && mime.contains("avc") -> 2000 + height
-                        mime.startsWith("video/mp4") -> 1000 + height
-                        else -> height
+                        height <= 0 || height > 1080 -> -1
+                        mime.startsWith("video/mp4") && mime.contains("avc") ->
+                            2000 + height + if (height == 720) 1000 else 0
+                        mime.startsWith("video/mp4") ->
+                            1000 + height + if (height == 720) 1000 else 0
+                        else -> height + if (height == 720) 1000 else 0
                     }
                     if (rank < 0) continue
                     if (rank > bestVideoRank ||
