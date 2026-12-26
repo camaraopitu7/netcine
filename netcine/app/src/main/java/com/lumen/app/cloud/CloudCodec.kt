@@ -106,7 +106,7 @@ object CloudCodec {
     )
 
     @Suppress("UNCHECKED_CAST")
-    private fun anyMap(v: Any?): Map<String, Any?>? = v as? Map<*, *>?.let { m ->
+    private fun anyMap(v: Any?): Map<String, Any?>? = (v as? Map<*, *>)?.let { m ->
         val out = LinkedHashMap<String, Any?>(m.size)
         m.forEach { (k, x) -> if (k is String) out[k] = x }
         out

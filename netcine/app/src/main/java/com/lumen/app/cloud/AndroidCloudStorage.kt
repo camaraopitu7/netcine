@@ -32,12 +32,12 @@ class AndroidCloudStorage(context: Context) :
     private fun metaKey(uid: String, profileId: String) = "meta|$uid|$profileId"
     private fun linksKey(uid: String) = "links|$uid"
     private fun pendingKey(uid: String) = "pending|$uid"
-    private const val KEY_ACCOUNTS = "accounts"
-    private const val KEY_EVER_LINKED = "ever_linked"
-    private const val KEY_CONFLICTS = "conflicts"
-    private const val KEY_DEVICE_ID = "device_id"
-    private const val KEY_DEVICE_LABEL = "device_label"
-    private const val MAX_CONFLICTS = 50
+    private val KEY_ACCOUNTS = "accounts"
+    private val KEY_EVER_LINKED = "ever_linked"
+    private val KEY_CONFLICTS = "conflicts"
+    private val KEY_DEVICE_ID = "device_id"
+    private val KEY_DEVICE_LABEL = "device_label"
+    private val MAX_CONFLICTS = 50
 
     private fun backupKey(profileId: String) = "migration_backup_$profileId"
 

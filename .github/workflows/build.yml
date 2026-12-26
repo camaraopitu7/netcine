@@ -197,7 +197,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "25"
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -257,9 +257,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
+        id: java17
         with:
           distribution: temurin
           java-version: "17"
+      # firebase-tools atual (Emulator Suite) exige JDK 25; o Gradle/AGP continua no JDK 17.
+      - name: Configurar JDK 25 para os emuladores Firebase
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -312,7 +319,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none -camera-front none
-          script: npx -y firebase-tools@latest emulators:exec --only auth,firestore --project demo-netcine "cd netcine && ./gradlew -Pnetcine.testAbi=x86_64 :app:connectedPhoneDebugAndroidTest --no-daemon --stacktrace"
+          script: npx -y firebase-tools@latest emulators:exec --only auth,firestore --project demo-netcine "cd netcine && JAVA_HOME='${{ steps.java17.outputs.path }}' PATH='${{ steps.java17.outputs.path }}/bin:$PATH' ./gradlew -Pnetcine.testAbi=x86_64 :app:connectedPhoneDebugAndroidTest --no-daemon --stacktrace"
       - name: Enviar relatórios dos testes
         if: always()
         uses: actions/upload-artifact@v4
