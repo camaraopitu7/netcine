@@ -111,16 +111,29 @@ object Http {
         throw IOException("Redirecionamento inválido")
     }
 
-    val client: OkHttpClient = OkHttpClient.Builder()
+    private val baseClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .callTimeout(65, TimeUnit.SECONDS)
-        // O guard faz o acompanhamento manual dos 30x com validação de cada destino.
-        .followRedirects(false)
-        .followSslRedirects(false)
         .retryOnConnectionFailure(true)
         .cookieJar(cookieJar)
+        .build()
+
+    /** Cliente de add-ons: o guard faz o acompanhamento manual dos 30x validando cada destino. */
+    val client: OkHttpClient = baseClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
         .addInterceptor(destinationGuard)
+        .build()
+
+    /**
+     * Cliente para fontes públicas fixas (busca de trailers e metadados): segue
+     * redirecionamentos normalmente e não passa pela barreira de add-ons, que
+     * existe para URLs fornecidas por add-ons, pelo usuário ou por importação.
+     */
+    val openClient: OkHttpClient = baseClient.newBuilder()
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     /**
@@ -131,13 +144,12 @@ object Http {
      * servidor local escolhido pelo add-on; por isso os redirects automáticos
      * continuam ligados aqui.
      */
-    val mediaClient: OkHttpClient = client.newBuilder()
+    val mediaClient: OkHttpClient = baseClient.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(0, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
-        .apply { interceptors().remove(destinationGuard) }
         .build()
 
     private class HttpStatusException(val code: Int) : IOException("HTTP $code")

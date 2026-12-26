@@ -117,7 +117,7 @@ object TrailerSources {
     // O Dispatcher próprio acompanha o searchGate (6 buscas ao mesmo tempo): o
     // limite padrão de 5 por host fazia uma sexta busca esperar na fila do OkHttp,
     // consumindo o tempo limite antes mesmo de a requisição sair.
-    private val http: OkHttpClient = Http.client.newBuilder()
+    private val http: OkHttpClient = Http.openClient.newBuilder()
         .dispatcher(Dispatcher().apply {
             maxRequests = 48
             maxRequestsPerHost = 12
