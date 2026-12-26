@@ -13,28 +13,28 @@ class UserDataTest {
             name = "Ana",
             ts = 1234L,
             list = listOf(
-                SavedTitle("tt100", "movie", "Filme", "p", "b", listOf("Ação"), "2020", "14"),
+                SavedTitle("tt1234567", "movie", "Filme", "p", "b", listOf("Ação"), "2020", "14"),
             ),
             history = mapOf(
-                "imdb:tt100" to WatchEntry(
-                    key = "imdb:tt100", id = "tt100", type = "movie", name = "Filme",
+                "imdb:tt1234567" to WatchEntry(
+                    key = "imdb:tt1234567", id = "tt1234567", type = "movie", name = "Filme",
                     poster = "p", background = "b", genres = listOf("Ação"),
                     season = 0, episode = 0, epTitle = "", pos = 50_000L, dur = 100_000L,
                     t = 111L, done = false, releaseInfo = "2020", ageRating = "14",
                 ),
-                "imdb:tt200|s1|e2" to WatchEntry(
-                    key = "imdb:tt200|s1|e2", id = "tt200", type = "series", name = "Série",
+                "imdb:tt7654321|s1|e2" to WatchEntry(
+                    key = "imdb:tt7654321|s1|e2", id = "tt7654321", type = "series", name = "Série",
                     poster = null, background = null, genres = emptyList(),
                     season = 1, episode = 2, epTitle = "Ep 2", pos = 20_000L, dur = 60_000L,
                     t = 222L, done = false,
                 ),
             ),
             searches = listOf("filme"),
-            adTitles = setOf("imdb:tt100"),
-            adOffTitles = setOf("imdb:tt300"),
-            ratings = mapOf("imdb:tt100" to 2),
-            trailers = listOf(SavedTitle("tt300", "movie", "Trailer", null, null, emptyList())),
-            ratedTitles = listOf(SavedTitle("tt100", "movie", "Filme", null, null, listOf("Ação"))),
+            adTitles = setOf("imdb:tt1234567"),
+            adOffTitles = setOf("imdb:tt1111111"),
+            ratings = mapOf("imdb:tt1234567" to 2),
+            trailers = listOf(SavedTitle("tt1111111", "movie", "Trailer", null, null, emptyList())),
+            ratedTitles = listOf(SavedTitle("tt1234567", "movie", "Filme", null, null, listOf("Ação"))),
         ).canonicalized()
 
         val obj = JSONObject(u.toJson().toString())
@@ -43,35 +43,35 @@ class UserDataTest {
         assertEquals(1234L, back.ts)
         assertEquals(1, back.list.size)
         assertEquals(2, back.history.size)
-        val movie = back.history.values.first { it.id == "tt100" }
+        val movie = back.history.values.first { it.id == "tt1234567" }
         assertEquals(50_000L, movie.pos)
         assertEquals(100_000L, movie.dur)
         assertEquals(111L, movie.t)
         assertEquals("14", movie.ageRating)
-        val ep = back.history.values.first { it.id == "tt200" }
+        val ep = back.history.values.first { it.id == "tt7654321" }
         assertEquals(1, ep.season)
         assertEquals(2, ep.episode)
         assertEquals(20_000L, ep.pos)
-        assertEquals(setOf("imdb:tt100"), back.adTitles)
-        assertEquals(setOf("imdb:tt300"), back.adOffTitles)
-        assertEquals(2, back.ratings["imdb:tt100"])
+        assertEquals(setOf("imdb:tt1234567"), back.adTitles)
+        assertEquals(setOf("imdb:tt1111111"), back.adOffTitles)
+        assertEquals(2, back.ratings["imdb:tt1234567"])
         assertEquals(listOf("filme"), back.searches)
-        assertTrue(back.trailers.any { it.id == "tt300" })
-        assertTrue(back.ratedTitles.any { it.id == "tt100" })
+        assertTrue(back.trailers.any { it.id == "tt1111111" })
+        assertTrue(back.ratedTitles.any { it.id == "tt1234567" })
     }
 
     @Test
     fun canonicalizedKeepsMostRecentEntryWhenDuplicated() {
         val older = WatchEntry(
-            key = "imdb:tt100", id = "tt100", type = "movie", name = "Filme",
+            key = "imdb:tt1234567", id = "tt1234567", type = "movie", name = "Filme",
             poster = null, background = null, genres = emptyList(), season = 0, episode = 0,
             epTitle = "", pos = 10_000L, dur = 100_000L, t = 100L, done = false,
         )
-        val newer = older.copy(key = "tt100", pos = 70_000L, t = 500L)
+        val newer = older.copy(key = "tt1234567", pos = 70_000L, t = 500L)
         val u = UserData(name = "Ana", history = mapOf("old" to older, "new" to newer)).canonicalized()
         assertEquals(1, u.history.size)
         val entry = u.history.values.single()
-        assertEquals("imdb:tt100", entry.key)
+        assertEquals("imdb:tt1234567", entry.key)
         assertEquals(70_000L, entry.pos)
         assertEquals(500L, entry.t)
     }

@@ -43,6 +43,6 @@ class ProfileIdentityTest {
     fun keysAreNamespacedByProfileId() {
         val id = "123e4567-e89b-12d3-a456-426614174000"
         assertEquals("$id|pin", ProfileIdentity.fieldKey(id, "pin"))
-        assertEquals("lastsrc::$id|tt123", ProfileIdentity.namespacedKey("lastsrc", id, "tt123"))
+        assertEquals("lastsrc::$id::tt123", ProfileIdentity.namespacedKey("lastsrc", id, "tt123"))
     }
 }
