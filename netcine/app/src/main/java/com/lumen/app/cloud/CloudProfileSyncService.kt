@@ -64,8 +64,12 @@ class CloudProfileSyncService(
         override fun load(uid: String, profileId: String): ProfileSyncMeta? =
             delegate.load(uid, profileId)
 
-        override fun save(uid: String, profileId: String, meta: ProfileSyncMeta) {
+        override fun hasMeta(uid: String, profileId: String): Boolean =
+            delegate.hasMeta(uid, profileId)
+
+        override fun save(uid: String, profileId: String, meta: ProfileSyncMeta): Boolean {
             pending["$uid|$profileId"] = Pending(uid, profileId, meta)
+            return true
         }
 
         override fun remove(uid: String, profileId: String) {
@@ -73,9 +77,15 @@ class CloudProfileSyncService(
             delegate.remove(uid, profileId)
         }
 
-        fun commit() {
-            for (p in pending.values) delegate.save(p.uid, p.profileId, p.meta)
+        /** Grava todos os metadados pendentes; retorna false se algum commit local falhar. */
+        fun commit(): Boolean {
+            var ok = true
+            for (p in pending.values) {
+                val saved = runCatching { delegate.save(p.uid, p.profileId, p.meta) }.getOrDefault(false)
+                if (!saved) ok = false
+            }
             pending.clear()
+            return ok
         }
     }
 
@@ -189,7 +199,8 @@ class CloudProfileSyncService(
             val oldValue = initialEff[key] ?: CloudSchema.defaultPreference(key)
             val newValue = finalEff[key] ?: CloudSchema.defaultPreference(key)
             if (oldValue != newValue && currentPrefs[key] == oldValue) {
-                prefApply[key] = newValue.take(CloudSchema.preferenceMax(key))
+                val safe = newValue.take(CloudSchema.preferenceMax(key))
+                if (CloudSchema.isValidPreferenceValue(key, safe)) prefApply[key] = safe
             }
         }
         val prefsApplied = prefApply.isEmpty() ||
@@ -205,14 +216,19 @@ class CloudProfileSyncService(
         }
 
         // Tudo aplicado no aparelho: agora sim marca os metadados como sincronizados.
-        runCatching { metaStore.commit() }
+        val metaCommitted = runCatching { metaStore.commit() }.getOrDefault(false)
+        val finalWarning = warning ?: if (!metaCommitted) {
+            "Os dados foram atualizados, mas não foi possível registrar o estado de sincronização neste aparelho. O próximo sync tentará novamente."
+        } else {
+            null
+        }
 
         AppliedSyncResult(
             profileId = profileId,
             outcome = outcome,
             applied = dataChanged || nameChanged || prefApply.isNotEmpty(),
             nameChanged = nameChanged,
-            warning = warning,
+            warning = finalWarning,
         )
     }
 

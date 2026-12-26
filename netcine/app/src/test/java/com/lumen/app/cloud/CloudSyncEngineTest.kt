@@ -306,9 +306,10 @@ class CloudSyncEngineTest {
         var removes = 0
         private fun key(uid: String, profileId: String) = "$uid|$profileId"
         override fun load(uid: String, profileId: String): ProfileSyncMeta? = data[key(uid, profileId)]
-        override fun save(uid: String, profileId: String, meta: ProfileSyncMeta) {
+        override fun save(uid: String, profileId: String, meta: ProfileSyncMeta): Boolean {
             saves++
             data[key(uid, profileId)] = meta
+            return true
         }
         override fun remove(uid: String, profileId: String) {
             removes++

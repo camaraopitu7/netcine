@@ -70,7 +70,7 @@ internal fun CloudAccountSection(vm: AppViewModel) {
         } else {
             key(profileId) {
                 val session = cloud.session
-                if (session == null) SignedOutCard(cloud) else SignedInCard(cloud, session, profileId)
+                if (session == null) SignedOutCard(cloud) else SignedInCard(vm, cloud, session, profileId)
             }
         }
     }
@@ -78,7 +78,7 @@ internal fun CloudAccountSection(vm: AppViewModel) {
 
 private enum class AuthMode { SignIn, Register, Reset }
 
-private val CloudErrorRed = Color(0xFFFF6B6B)
+internal val CloudErrorRed = Color(0xFFFF6B6B)
 
 @Composable
 private fun CloudUnavailableCard() {
@@ -264,14 +264,18 @@ private fun SignedOutCard(cloud: CloudManager) {
 }
 
 @Composable
-private fun SignedInCard(cloud: CloudManager, session: CloudSession, profileId: String) {
+private fun SignedInCard(vm: AppViewModel, cloud: CloudManager, session: CloudSession, profileId: String) {
     val busy = cloud.busy
     val syncing = cloud.syncing
+    val migrating = cloud.migrating || cloud.migrationLoading
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var exporting by remember { mutableStateOf(false) }
     var exportError by remember { mutableStateOf<String?>(null) }
     var showDelete by remember { mutableStateOf(false) }
+
+    // Ao abrir a seção de conta (ou trocar de perfil), atualiza a oferta de migração.
+    LaunchedEffect(session.uid, profileId) { cloud.refreshMigrationOffer() }
 
     AccountCard("Conta na nuvem") {
         Text(session.email ?: "Conta conectada", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
@@ -280,6 +284,18 @@ private fun SignedInCard(cloud: CloudManager, session: CloudSession, profileId: 
             color = if (session.emailVerified) Muted else CloudErrorRed,
             fontSize = 12.5.sp,
         )
+    }
+
+    // Migração consentida (Fase 5): resultado/andamento quando há estado persistido;
+    // senão oferta de perfis locais não vinculados (compacta; nada para usuário novo).
+    if (cloud.migrationState != null) {
+        MigrationResultCard(vm, cloud)
+    } else if (!cloud.migrationOfferDismissed) {
+        if (cloud.migrationCandidates.isNotEmpty() || cloud.migrationError != null) {
+            MigrationOfferCard(vm, cloud, session)
+        }
+    } else if (cloud.migrationCandidates.isNotEmpty()) {
+        MigrationReopenCard(cloud, cloud.migrationCandidates.size)
     }
 
     if (profileId.isNotBlank() && !cloud.isRemoteProfileLinked(profileId)) {
@@ -295,7 +311,7 @@ private fun SignedInCard(cloud: CloudManager, session: CloudSession, profileId: 
             AccountButton(
                 text = "Vincular este perfil à conta",
                 onClick = { cloud.linkCurrentProfile(profileId) },
-                enabled = !busy,
+                enabled = !busy && !migrating,
                 primary = false,
             )
         }
@@ -373,8 +389,9 @@ private fun SignedInCard(cloud: CloudManager, session: CloudSession, profileId: 
                 exporting = true
                 scope.launch {
                     val result = runCatching {
+                        val json = cloud.exportJsonFresh(profileId)
                         val file = withContext(Dispatchers.IO) {
-                            writeExportFile(context, cloud.exportJson(profileId))
+                            writeExportFile(context, json)
                         }
                         ClipExport.uriFor(context, file)
                     }
@@ -433,7 +450,7 @@ private fun SignedInCard(cloud: CloudManager, session: CloudSession, profileId: 
                         AccountButton(
                             text = "Importar",
                             onClick = { cloud.importProfile(rec.ref.key, profileId) },
-                            enabled = !busy && !syncing,
+                            enabled = !busy && !syncing && !migrating,
                             primary = false,
                         )
                     }
@@ -521,7 +538,7 @@ private fun SignedInCard(cloud: CloudManager, session: CloudSession, profileId: 
         )
         Button(
             onClick = { showDelete = true },
-            enabled = !busy,
+            enabled = !busy && !migrating,
             colors = ButtonDefaults.buttonColors(
                 containerColor = Color(0xFF3A1416),
                 contentColor = Color(0xFFFF8A8A),
@@ -609,7 +626,7 @@ private fun DeleteAccountDialog(
 // ---------------------------------------------------------------- componentes comuns
 
 @Composable
-private fun AccountCard(title: String, content: @Composable () -> Unit) {
+internal fun AccountCard(title: String, content: @Composable () -> Unit) {
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -620,7 +637,7 @@ private fun AccountCard(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun AccountMessages(cloud: CloudManager) {
+internal fun AccountMessages(cloud: CloudManager) {
     cloud.errorMessage?.takeIf { it.isNotBlank() }?.let { ErrorLine(it) }
     cloud.statusMessage?.takeIf { it.isNotBlank() }?.let {
         Text(it, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
@@ -628,7 +645,7 @@ private fun AccountMessages(cloud: CloudManager) {
 }
 
 @Composable
-private fun ErrorLine(text: String) {
+internal fun ErrorLine(text: String) {
     Text(text, color = CloudErrorRed, fontSize = 13.sp, lineHeight = 18.sp)
 }
 
@@ -665,7 +682,7 @@ private fun AccountTextField(
 }
 
 @Composable
-private fun AccountButton(
+internal fun AccountButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,

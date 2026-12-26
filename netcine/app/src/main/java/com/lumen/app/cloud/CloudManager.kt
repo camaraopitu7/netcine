@@ -8,12 +8,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.lumen.app.PinResult
 import com.lumen.app.ProfileIdentity
 import com.lumen.app.ProfilePrefs
 import com.lumen.app.UserData
 import com.lumen.app.UserStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -54,12 +56,20 @@ class CloudManager(
     private val appContext: Context = context.applicationContext ?: context
     private val storage = AndroidCloudStorage(appContext)
     private val service = CloudProfileSyncService(users, storage)
+    private val migrationLocal = AndroidCloudMigrationPort(users, storage, service)
     private val cloud: FirebaseCloud? = runCatching { cloudProvider(appContext) }.getOrNull()
     private val mutex = Mutex()
     /** ID aleatório desta instalação (doc devices/{deviceId}); preenchido fora da thread principal. */
     var localDeviceId by mutableStateOf(""); private set
     /** Cache em memória dos perfis vinculados à conta atual (evita disco na thread principal). */
+    @Volatile
     private var linkedCache: Set<String> = emptySet()
+    /** Exclusão de conta em andamento: bloqueia sync/migração concorrentes. */
+    @Volatile
+    private var deleting: Boolean = false
+    /** Perfis com item PENDING de migração (o worker de migração é o dono até concluir). */
+    @Volatile
+    private var pendingMigrationIds: Set<String> = emptySet()
 
     // ---------------------------------------------------------------- estado observável (Compose)
 
@@ -75,6 +85,21 @@ class CloudManager(
     var pendingCount by mutableIntStateOf(0); private set
     var conflictCount by mutableIntStateOf(0); private set
 
+    // ---------------------------------------------------------------- migração (estado observável)
+
+    /** Execução (resume) da migração em andamento. */
+    var migrating by mutableStateOf(false); private set
+    /** Consulta/plano/confirmação de migração em andamento. */
+    var migrationLoading by mutableStateOf(false); private set
+    var migrationCandidates by mutableStateOf<List<CloudMigrationCandidate>>(emptyList()); private set
+    var migrationState by mutableStateOf<CloudMigrationState?>(null); private set
+    /** Perfis protegidos por PIN autorizados individualmente nesta sessão/UID (nunca persistido). */
+    var migrationUnlockedIds by mutableStateOf<Set<String>>(emptySet()); private set
+    var migrationError by mutableStateOf<String?>(null); private set
+    var migrationNotice by mutableStateOf<String?>(null); private set
+    /** "Agora não" na oferta: apenas em memória, reaberto por [openMigrationOffer]. */
+    var migrationOfferDismissed by mutableStateOf(false); private set
+
     // ---------------------------------------------------------------- trabalho em segundo plano
 
     private val debounceLock = Any()
@@ -82,6 +107,11 @@ class CloudManager(
     private var foregroundJob: Job? = null
     private var retryJob: Job? = null
     private var retryAttempt = 0
+    private var migrationJob: Job? = null
+    private var migrationLoadJob: Job? = null
+    private var migrationRetryJob: Job? = null
+    private var migrationRetryAttempt = 0
+    private var migrationConfirming = false
     private var removeSessionListener: (() -> Unit)? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -132,8 +162,10 @@ class CloudManager(
         if (newSession == null) {
             session = null
             linkedCache = emptySet()
+            cancelAllSyncJobs()
+            cancelMigrationJobs()
+            clearMigrationMemory()
             if (old != null) {
-                cancelAllSyncJobs()
                 remoteProfiles = emptyList()
                 devices = emptyList()
                 refreshCounts(null)
@@ -155,15 +187,17 @@ class CloudManager(
         devices = emptyList()
         linkedCache = emptySet()
         retryAttempt = 0
+        migrationRetryAttempt = 0
         cancelAllSyncJobs()
+        cancelMigrationJobs()
+        clearMigrationMemory()
         onAccountActive(newSession)
     }
 
     private suspend fun onAccountActive(s: CloudSession) {
         val c = cloud ?: return
-        val activeId = runCatching { currentProfileId() }.getOrNull()?.takeIf { ProfileIdentity.isValidId(it) }
         try {
-            withContext(Dispatchers.IO) { ensureInitialLinks(s.uid, activeId) }
+            withContext(Dispatchers.IO) { storage.markAccountSeen(s.uid) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -172,33 +206,28 @@ class CloudManager(
         linkedCache = withContext(Dispatchers.IO) {
             runCatching { storage.linkedProfiles(s.uid) }.getOrDefault(emptySet())
         }
+        pendingMigrationIds = withContext(Dispatchers.IO) {
+            runCatching {
+                storage.loadMigrationState(s.uid)?.pending?.map { it.profileId }?.toSet()
+            }.getOrNull() ?: emptySet()
+        }
         refreshCounts(s.uid)
         scope.launch { tryRefreshRemote(c, s.uid) }
         scope.launch { tryRefreshDevices(c, s.uid) }
         requestSyncAll(0L)
+        // Nunca vincula perfis automaticamente: a oferta de migração é consentida.
+        refreshMigrationOffer()
     }
 
     /**
-     * Primeiro login sem nenhuma conta jamais vinculada neste aparelho: vincula somente o
-     * perfil ATIVO (já desbloqueado). Os demais perfis locais — em especial os protegidos
-     * por PIN — nunca são enviados automaticamente: cada um precisa ser desbloqueado e
-     * vinculado explicitamente pela ação "Vincular este perfil à conta".
-     */
-    private fun ensureInitialLinks(uid: String, activeProfileId: String?) {
-        val firstEver = !storage.everLinked() && storage.knownAccounts().none { it != uid }
-        storage.markAccountSeen(uid)
-        if (!firstEver) return
-        val target = activeProfileId ?: return
-        if (target !in users.knownIds()) return
-        if (storage.linkedAccountsForProfile(target).isEmpty()) storage.linkProfile(uid, target)
-    }
-
-    /**
-     * Vincula o perfil ativo (já desbloqueado) à conta conectada. Recusa perfis de outra
-     * conta (isolamento). O sync incremental sobe os dados locais no próximo ciclo.
+     * Vincula o perfil ativo (já desbloqueado) à conta conectada pelo mesmo caminho
+     * consentido/classificado da migração (backup + gate NEW/SAME; recusa conflito e
+     * remoto excluído sem escrever na nuvem). Exige que o perfil esteja ativo e respeita
+     * o isolamento entre contas.
      */
     fun linkCurrentProfile(profileId: String) {
-        if (cloud == null || session == null) { errorMessage = "Entre na sua conta primeiro."; return }
+        val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
+        val s = session ?: run { errorMessage = "Entre na sua conta primeiro."; return }
         if (!ProfileIdentity.isValidId(profileId)) { errorMessage = "Perfil inválido."; return }
         val active = runCatching { currentProfileId() }.getOrNull()
         if (active == null || active != profileId) {
@@ -206,27 +235,132 @@ class CloudManager(
             return
         }
         if (busy) return
+        if (migrating || migrationLoading || deleting) {
+            errorMessage = "Aguarde a operação em andamento antes de vincular este perfil."
+            return
+        }
         errorMessage = null
+        val uid = s.uid
         scope.launch {
             busy = true
             try {
-                val uid = session?.uid ?: return@launch
-                val exists = withContext(Dispatchers.IO) { users.nameFor(profileId) != null }
-                if (!exists) {
-                    errorMessage = "Perfil não encontrado neste aparelho."
-                    return@launch
+                mutex.withLock {
+                    if (session?.uid != uid || deleting) return@withLock
+                    if (!syncDevicesAndCheckRevoked(c, uid)) return@withLock
+                    if (session?.uid != uid) return@withLock
+                    val activeNow = runCatching { currentProfileId() }.getOrNull()
+                    if (activeNow != profileId) {
+                        errorMessage = "Abra e desbloqueie este perfil para vinculá-lo à conta."
+                        return@withLock
+                    }
+                    val exists = withContext(Dispatchers.IO) {
+                        runCatching { users.nameFor(profileId) }.getOrNull() != null
+                    }
+                    if (!exists) {
+                        errorMessage = "Perfil não encontrado neste aparelho."
+                        return@withLock
+                    }
+                    val unlocked = setOf(profileId)
+                    val engine = migrationEngine(c)
+                    val existing = withContext(Dispatchers.IO) {
+                        runCatching { storage.loadMigrationState(uid) }.getOrNull()
+                    }
+                    if (session?.uid != uid) return@withLock
+                    if (existing != null) {
+                        val pendingIds = existing.pending.map { it.profileId }.toSet()
+                        if (pendingIds.isNotEmpty()) {
+                            if (profileId !in pendingIds) {
+                                errorMessage = "Conclua a migração de perfis em andamento antes de vincular este perfil."
+                                return@withLock
+                            }
+                            // Ativo/desbloqueado autoriza apenas este perfil; o lote é retomado.
+                            if (profileId !in migrationUnlockedIds) {
+                                migrationUnlockedIds = migrationUnlockedIds + profileId
+                            }
+                            applyMigrationState(uid, existing)
+                        } else {
+                            errorMessage = "Conclua o resultado da migração de perfis antes de vincular este perfil."
+                            return@withLock
+                        }
+                    } else {
+                        val confirmed = try {
+                            withContext(Dispatchers.IO) { engine.confirm(uid, setOf(profileId), unlocked) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            errorMessage = friendly(e, "Não foi possível vincular este perfil agora. Tente novamente.")
+                            return@withLock
+                        }
+                        when (confirmed) {
+                            is CloudMigrationConfirmResult.Accepted -> {
+                                if (session?.uid != uid) return@withLock
+                                applyMigrationState(uid, confirmed.state)
+                            }
+                            is CloudMigrationConfirmResult.Rejected -> {
+                                errorMessage = migrationRejectionMessage(confirmed.rejections, linking = true)
+                                return@withLock
+                            }
+                            CloudMigrationConfirmResult.PersistenceFailed -> {
+                                errorMessage = "Não foi possível salvar o início da migração neste aparelho. Tente novamente."
+                                return@withLock
+                            }
+                        }
+                    }
+                    val collector = MigrationSyncCollector()
+                    val unlockedNow = migrationUnlockedIds.toSet()
+                    val res = try {
+                        withContext(Dispatchers.IO) {
+                            migrationEngine(c, collector).resume(uid, unlockedNow)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        errorMessage = friendly(e, "Não foi possível vincular este perfil agora. Tente novamente.")
+                        null
+                    }
+                    if (session?.uid != uid) return@withLock
+                    linkedCache = withContext(Dispatchers.IO) {
+                        runCatching { storage.linkedProfiles(uid) }.getOrDefault(linkedCache)
+                    }
+                    if (res != null) {
+                        pendingMigrationIds = res.state?.pending?.map { it.profileId }?.toSet() ?: emptySet()
+                        applyMigrationRun(uid, res, collector, fromLink = true)
+                        val item = res.state?.items?.firstOrNull { it.profileId == profileId }
+                        when {
+                            item == null -> {
+                                // Estado não contém o perfil (situação inesperada): não afirmar vínculo.
+                                if (profileId in linkedCache) {
+                                    statusMessage = "Perfil vinculado à conta."
+                                }
+                            }
+                            item.status == CloudMigrationItemStatus.DONE && !res.pausedOffline -> {
+                                errorMessage = null
+                                statusMessage = if (collector.pushed == 0 && collector.pulled == 0) {
+                                    "Perfil vinculado à conta. Tudo sincronizado."
+                                } else {
+                                    "Perfil vinculado à conta. Sincronizado: ${collector.pushed} enviado(s), ${collector.pulled} recebido(s)."
+                                }
+                            }
+                            item.status == CloudMigrationItemStatus.DONE && res.pausedOffline -> {
+                                errorMessage = null
+                                statusMessage = "Perfil vinculado à conta. Os demais perfis continuam quando a conexão voltar."
+                            }
+                            res.pausedOffline || (item.status == CloudMigrationItemStatus.PENDING && item.lastError == "pin_required") -> {
+                                statusMessage = OFFLINE_MESSAGE
+                            }
+                            item.status == CloudMigrationItemStatus.CONFLICT -> {
+                                errorMessage = migrationItemMessage(item)
+                            }
+                            item.status == CloudMigrationItemStatus.FAILED -> {
+                                errorMessage = migrationItemMessage(item)
+                            }
+                            else -> Unit
+                        }
+                        if (item?.status == CloudMigrationItemStatus.DONE && !res.pausedOffline) {
+                            retryAttempt = 0
+                        }
+                    }
                 }
-                val linked = withContext(Dispatchers.IO) { storage.linkProfile(uid, profileId) }
-                if (!linked) {
-                    errorMessage = "Este perfil já está vinculado a outra conta neste aparelho."
-                    return@launch
-                }
-                if (session?.uid != uid) return@launch
-                linkedCache = linkedCache + profileId
-                statusMessage = "Perfil vinculado à conta. Sincronizando..."
-                refreshCounts(uid)
-                onProfilesChanged()
-                requestSyncAll(0L)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -240,6 +374,523 @@ class CloudManager(
     fun isRemoteProfileLinked(profileId: String): Boolean {
         val uid = session?.uid ?: return false
         return profileId in linkedCache
+    }
+
+    // ---------------------------------------------------------------- migração consentida (Fase 5)
+
+    private class MigrationSyncCollector {
+        val applied = LinkedHashSet<String>()
+        val warnings = ArrayList<String>()
+        var pushed = 0
+        var pulled = 0
+    }
+
+    private fun migrationEngine(
+        c: FirebaseCloud,
+        collector: MigrationSyncCollector = MigrationSyncCollector(),
+    ): CloudMigrationEngine = CloudMigrationEngine(
+        local = migrationLocal,
+        gateway = c.gateway,
+        sync = { uid, profileId ->
+            val res = service.syncProfile(c.gateway, uid, profileId, "migration")
+            when {
+                res == null -> CloudMigrationSyncResult.LocalMissing
+                res.outcome.detached -> CloudMigrationSyncResult.Detached
+                else -> {
+                    if (res.applied) collector.applied += profileId
+                    res.warning?.let { collector.warnings += it }
+                    collector.pushed += res.outcome.pushed
+                    collector.pulled += res.outcome.pulled
+                    CloudMigrationSyncResult.Done(res.outcome.pushed, res.outcome.pulled)
+                }
+            }
+        },
+    )
+
+    private fun applyMigrationState(uid: String, state: CloudMigrationState?) {
+        if (session?.uid != uid) return
+        migrationState = state
+        pendingMigrationIds = state?.pending?.map { it.profileId }?.toSet() ?: emptySet()
+    }
+
+    private fun clearMigrationMemory() {
+        migrationCandidates = emptyList()
+        migrationState = null
+        migrationUnlockedIds = emptySet()
+        migrationError = null
+        migrationNotice = null
+        migrationOfferDismissed = false
+        pendingMigrationIds = emptySet()
+        migrationRetryAttempt = 0
+    }
+
+    private fun cancelMigrationJobs(except: Job? = null) {
+        if (migrationLoadJob !== except) {
+            migrationLoadJob?.cancel()
+            migrationLoadJob = null
+            migrationLoading = false
+            migrationConfirming = false
+        }
+        if (migrationRetryJob !== except) {
+            migrationRetryJob?.cancel()
+            migrationRetryJob = null
+        }
+        if (migrationJob !== except) {
+            migrationJob?.cancel()
+            migrationJob = null
+            migrating = false
+        }
+    }
+
+    private fun cancelMigrationRetry() {
+        migrationRetryJob?.cancel()
+        migrationRetryJob = null
+    }
+
+    private fun scheduleMigrationRetry() {
+        migrationRetryJob?.cancel()
+        val idx = migrationRetryAttempt.coerceIn(0, RETRY_DELAYS.size - 1)
+        val wait = RETRY_DELAYS[idx]
+        if (migrationRetryAttempt < RETRY_DELAYS.size - 1) migrationRetryAttempt++
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val self = coroutineContext[Job]
+            delay(wait)
+            if (migrationRetryJob === self) migrationRetryJob = null
+            val c = cloud ?: return@launch
+            val s = session ?: return@launch
+            if (!deleting && !migrating && !migrationLoading && migrationState?.hasPending == true) {
+                beginMigrationRun(s.uid, c, clearError = false)
+            }
+        }
+        migrationRetryJob = job
+        job.start()
+    }
+
+    /**
+     * Consulta a nuvem e monta a oferta de migração (perfis locais não vinculados).
+     * Sem perfis não vinculados e sem estado, nada de UI extra é exibido. Se houver
+     * estado com PENDING, retoma automaticamente (itens com PIN aguardam desbloqueio).
+     */
+    fun refreshMigrationOffer(clearError: Boolean = true) {
+        val c = cloud ?: return
+        val s = session ?: return
+        if (deleting || migrating || migrationConfirming) return
+        val uid = s.uid
+        if (clearError) migrationError = null
+        migrationLoadJob?.cancel()
+        migrationLoading = true
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val self = coroutineContext[Job]
+            var shouldResume = false
+            try {
+                val stored = withContext(Dispatchers.IO) {
+                    runCatching { storage.loadMigrationState(uid) }.getOrNull()
+                }
+                if (session?.uid != uid || deleting) return@launch
+                applyMigrationState(uid, stored)
+                // Mesmo que a consulta remota falhe (offline), pendências persistidas
+                // continuam válidas e serão retomadas (o retry cuida da rede).
+                shouldResume = stored?.hasPending == true
+                val offer = withContext(Dispatchers.IO) {
+                    migrationEngine(c).plan(uid, migrationUnlockedIds.toSet())
+                }
+                if (session?.uid != uid || deleting) return@launch
+                migrationCandidates = offer.candidates
+                applyMigrationState(uid, offer.state ?: stored)
+                shouldResume = migrationState?.hasPending == true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (session?.uid == uid && !deleting) {
+                    migrationError = friendly(
+                        e,
+                        "Não foi possível verificar os perfis na nuvem agora. Tente novamente.",
+                    )
+                }
+            } finally {
+                if (migrationLoadJob === self) {
+                    migrationLoadJob = null
+                    migrationLoading = false
+                }
+            }
+            if (shouldResume && session?.uid == uid && !deleting && !migrating) {
+                resumeMigration()
+            }
+        }
+        migrationLoadJob = job
+        job.start()
+    }
+
+    /** Confirma a seleção explícita (revalidando o remoto) e inicia a migração. */
+    fun startMigration(selectedIds: Set<String>) {
+        val c = cloud ?: run { migrationError = UNAVAILABLE_MESSAGE; return }
+        val s = session ?: run { migrationError = "Entre na sua conta primeiro."; return }
+        if (deleting || migrating || migrationLoading || busy) return
+        if (selectedIds.isEmpty()) {
+            migrationError = "Selecione pelo menos um perfil para migrar."
+            return
+        }
+        val uid = s.uid
+        migrationError = null
+        migrationNotice = null
+        migrationLoadJob?.cancel()
+        migrationLoading = true
+        migrationConfirming = true
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val self = coroutineContext[Job]
+            var accepted: CloudMigrationState? = null
+            var rejected = false
+            try {
+                val unlocked = migrationUnlockedIds.toSet()
+                val result: CloudMigrationConfirmResult? = mutex.withLock {
+                    if (session?.uid != uid || deleting) return@withLock null
+                    withContext(Dispatchers.IO) {
+                        migrationEngine(c).confirm(uid, selectedIds, unlocked)
+                    }
+                }
+                if (session?.uid != uid || deleting) return@launch
+                when (result) {
+                    is CloudMigrationConfirmResult.Accepted -> {
+                        accepted = result.state
+                        applyMigrationState(uid, result.state)
+                    }
+                    is CloudMigrationConfirmResult.Rejected -> {
+                        rejected = true
+                        migrationError = migrationRejectionMessage(result.rejections)
+                    }
+                    CloudMigrationConfirmResult.PersistenceFailed -> {
+                        migrationError = "Não foi possível salvar o início da migração neste aparelho. Tente novamente."
+                    }
+                    null -> return@launch
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (session?.uid == uid && !deleting) {
+                    migrationError = friendly(
+                        e,
+                        "Não foi possível verificar os perfis na nuvem agora. Tente novamente.",
+                    )
+                }
+            } finally {
+                if (migrationLoadJob === self) {
+                    migrationLoadJob = null
+                    migrationLoading = false
+                    migrationConfirming = false
+                }
+            }
+            if (session?.uid != uid || deleting) return@launch
+            if (accepted != null) {
+                resumeMigration()
+            } else if (rejected) {
+                refreshMigrationOffer(clearError = false)
+            }
+        }
+        migrationLoadJob = job
+        job.start()
+    }
+
+    /** Retoma/continua a execução dos itens PENDING do estado persistido. */
+    fun resumeMigration() {
+        val c = cloud ?: return
+        val s = session ?: return
+        if (deleting || migrating || migrationLoading || migrationConfirming) return
+        migrationRetryAttempt = 0
+        cancelMigrationRetry()
+        beginMigrationRun(s.uid, c, clearError = true)
+    }
+
+    private fun beginMigrationRun(uid: String, c: FirebaseCloud, clearError: Boolean): Boolean {
+        if (migrating || deleting) return false
+        migrating = true
+        if (clearError) migrationError = null
+        val collector = MigrationSyncCollector()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val self = coroutineContext[Job]
+            var run: CloudMigrationRunResult? = null
+            var failure: String? = null
+            var failedTransient = false
+            try {
+                mutex.withLock {
+                    if (session?.uid != uid || deleting) return@withLock
+                    if (!syncDevicesAndCheckRevoked(c, uid)) return@withLock
+                    if (session?.uid != uid || deleting) return@withLock
+                    val unlocked = migrationUnlockedIds.toSet()
+                    val res = withContext(Dispatchers.IO) {
+                        migrationEngine(c, collector).resume(uid, unlocked)
+                    }
+                    run = res
+                    if (res != null) {
+                        linkedCache = withContext(Dispatchers.IO) {
+                            runCatching { storage.linkedProfiles(uid) }.getOrDefault(linkedCache)
+                        }
+                        pendingMigrationIds = res.state?.pending?.map { it.profileId }?.toSet() ?: emptySet()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (session?.uid == uid && !deleting) {
+                    failure = friendly(e, "Não foi possível continuar a migração agora. Tente novamente.")
+                    failedTransient = isTransientSyncError(e)
+                }
+            } finally {
+                if (migrationJob === self) {
+                    migrationJob = null
+                    migrating = false
+                }
+            }
+            val res = run
+            if (session?.uid != uid || deleting) return@launch
+            if (res != null) {
+                applyMigrationRun(uid, res, collector, fromLink = false)
+                if (res.pausedOffline) {
+                    scheduleMigrationRetry()
+                } else {
+                    cancelMigrationRetry()
+                    migrationRetryAttempt = 0
+                }
+            } else if (failure != null) {
+                migrationError = failure
+                if (failedTransient) {
+                    scheduleMigrationRetry()
+                } else {
+                    cancelMigrationRetry()
+                    migrationRetryAttempt = 0
+                }
+            } else {
+                cancelMigrationRetry()
+                migrationRetryAttempt = 0
+            }
+        }
+        migrationJob = job
+        job.start()
+        return true
+    }
+
+    private fun applyMigrationRun(
+        uid: String,
+        res: CloudMigrationRunResult,
+        collector: MigrationSyncCollector,
+        fromLink: Boolean,
+    ) {
+        if (session?.uid != uid) return
+        migrationError = null
+        val previous = migrationState
+        val next = res.state
+        if (next != null) applyMigrationState(uid, next) else {
+            migrationState = null
+            pendingMigrationIds = emptySet()
+        }
+        for (pid in collector.applied) onProfileApplied(pid)
+        for (w in collector.warnings) onNotice(w)
+        val doneAny = next?.items?.any { it.status == CloudMigrationItemStatus.DONE } == true
+        if (doneAny) lastSyncAt = maxOf(lastSyncAt, System.currentTimeMillis())
+        if (next == null) {
+            cancelMigrationRetry()
+            migrationRetryAttempt = 0
+            return
+        }
+        val progressed = previous?.pending?.map { it.profileId }?.toSet() !=
+            next.pending.map { it.profileId }.toSet()
+        val finishedNow = previous?.hasPending == true && !next.hasPending
+        if (!next.hasPending) {
+            cancelMigrationRetry()
+            migrationRetryAttempt = 0
+        }
+        if (collector.applied.isNotEmpty() || progressed) onProfilesChanged()
+        if (finishedNow) {
+            val done = next.items.count { it.status == CloudMigrationItemStatus.DONE }
+            if (done > 0) {
+                migrationNotice = if (done == 1) {
+                    "1 perfil migrado para a conta. Os dados locais continuam neste aparelho."
+                } else {
+                    "$done perfis migrados para a conta. Os dados locais continuam neste aparelho."
+                }
+                if (!fromLink) onNotice("Migração de perfis concluída.")
+            }
+        }
+        val needRefresh = collector.applied.isNotEmpty() || doneAny
+        if (needRefresh) {
+            scope.launch {
+                if (session?.uid != uid) return@launch
+                runCatching { refreshCounts(uid) }
+                val c = cloud ?: return@launch
+                runCatching { tryRefreshRemote(c, uid) }
+                runCatching { tryRefreshDevices(c, uid) }
+            }
+        }
+    }
+
+    /**
+     * Autoriza individualmente um perfil protegido por PIN para a migração nesta sessão.
+     * Roda a verificação (PBKDF2 + bloqueio progressivo) fora da thread principal, resolve
+     * o nome pelo UUID na hora e nunca usa [ProfilePrefs.checkGuardianPin]. O callback
+     * [onResult] é chamado na thread principal.
+     */
+    fun authorizeMigrationProfile(profileId: String, pin: String?, onResult: (PinResult) -> Unit) {
+        val s = session
+        if (cloud == null || s == null || !ProfileIdentity.isValidId(profileId)) {
+            onResult(PinResult.Wrong)
+            return
+        }
+        val uid = s.uid
+        scope.launch {
+            val name = withContext(Dispatchers.IO) {
+                runCatching { users.nameFor(profileId) }.getOrNull()
+            }
+            if (session?.uid != uid) {
+                onResult(PinResult.Wrong)
+                return@launch
+            }
+            if (name.isNullOrBlank()) {
+                onResult(PinResult.Wrong)
+                return@launch
+            }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (ProfilePrefs.hasPin(name)) {
+                        if (pin.isNullOrEmpty()) PinResult.Wrong
+                        else ProfilePrefs.checkPinResult(name, pin)
+                    } else {
+                        // Perfil sem PIN não precisa de autorização, mas não aceita PIN aleatório.
+                        if (pin.isNullOrEmpty()) PinResult.Ok else PinResult.Wrong
+                    }
+                }.getOrDefault(PinResult.Wrong)
+            }
+            if (session?.uid != uid) {
+                onResult(PinResult.Wrong)
+                return@launch
+            }
+            if (result == PinResult.Ok) {
+                migrationUnlockedIds = migrationUnlockedIds + profileId
+                migrationCandidates = migrationCandidates.map { cand ->
+                    if (cand.profileId == profileId) {
+                        val eligible = cand.classification == CloudMigrationClass.NEW ||
+                            cand.classification == CloudMigrationClass.SAME
+                        cand.copy(unlocked = true, selectable = eligible)
+                    } else {
+                        cand
+                    }
+                }
+                migrationError = null
+                val pendingForProfile = migrationState?.pending?.any { it.profileId == profileId } == true
+                if (pendingForProfile && !migrating && !migrationLoading && !deleting) {
+                    resumeMigration()
+                }
+            }
+            onResult(result)
+        }
+    }
+
+    /** Cancela apenas itens PENDING (não desfaz vínculos concluídos nem toca dados locais). */
+    fun cancelPendingMigration() {
+        val s = session ?: return
+        if (deleting || migrating || migrationLoading) return
+        val uid = s.uid
+        cancelMigrationRetry()
+        migrationRetryAttempt = 0
+        migrationError = null
+        scope.launch {
+            val updated = try {
+                withContext(Dispatchers.IO) {
+                    migrationEngine(cloud ?: return@withContext null).cancelPending(uid)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (session?.uid != uid) return@launch
+            if (updated == null) {
+                migrationError = "Não foi possível cancelar a migração agora. Tente novamente."
+                return@launch
+            }
+            linkedCache = withContext(Dispatchers.IO) {
+                runCatching { storage.linkedProfiles(uid) }.getOrDefault(linkedCache)
+            }
+            applyMigrationState(uid, updated)
+            runCatching { refreshCounts(uid) }
+            onProfilesChanged()
+        }
+    }
+
+    /** Limpa o resultado da migração (somente sem PENDING); não desfaz vínculos nem apaga locais. */
+    fun dismissMigrationResult() {
+        val s = session ?: return
+        if (deleting || migrating || migrationLoading) return
+        val uid = s.uid
+        cancelMigrationRetry()
+        migrationRetryAttempt = 0
+        scope.launch {
+            val ok = try {
+                withContext(Dispatchers.IO) {
+                    migrationEngine(cloud ?: return@withContext false).dismiss(uid)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                false
+            }
+            if (session?.uid != uid) return@launch
+            if (!ok) {
+                migrationError = "Ainda há perfis aguardando migração. Retome ou cancele antes de concluir."
+                return@launch
+            }
+            applyMigrationState(uid, null)
+            migrationNotice = null
+            migrationError = null
+            runCatching { refreshCounts(uid) }
+            refreshMigrationOffer()
+        }
+    }
+
+    /** "Agora não" na oferta de migração (apenas nesta sessão). */
+    fun dismissMigrationOffer() {
+        migrationOfferDismissed = true
+        migrationError = null
+    }
+
+    /** Reabre a oferta (botão "Migrar perfis locais") e atualiza a classificação. */
+    fun openMigrationOffer() {
+        migrationOfferDismissed = false
+        refreshMigrationOffer()
+    }
+
+    private fun migrationRejectionMessage(
+        rejections: List<CloudMigrationRejection>,
+        linking: Boolean = false,
+    ): String {
+        val r = rejections.firstOrNull() ?: return "Não foi possível confirmar a migração."
+        val who = r.name?.let { "“$it”" } ?: "Um perfil"
+        return when (r.code) {
+            "conflict" -> "$who já existe na nuvem com dados diferentes. Nada foi alterado para não sobrescrever a nuvem."
+            "remote_deleted" -> "$who foi excluído na nuvem e não será restaurado."
+            "other_account" -> "$who já está vinculado a outra conta neste aparelho."
+            "local_missing" -> "$who não está mais neste aparelho."
+            "already_linked" -> "$who já está vinculado a esta conta."
+            "pin_required" -> "$who está protegido por PIN. Desbloqueie o perfil para migrá-lo."
+            "already_active" -> "Já existe uma migração em andamento. Conclua ou cancele antes de iniciar outra."
+            "invalid_profile", "invalid_selection" -> "Selecione pelo menos um perfil válido para migrar."
+            else -> if (linking) "Não foi possível vincular este perfil agora. Tente novamente."
+            else "Não foi possível iniciar a migração agora. Tente novamente."
+        }
+    }
+
+    private fun migrationItemMessage(item: CloudMigrationItem): String = when {
+        item.status == CloudMigrationItemStatus.CONFLICT || item.lastError == "conflict" ->
+            "“${item.name}” já existe na nuvem com dados diferentes. Nada foi alterado para não sobrescrever a nuvem."
+        item.lastError == "remote_deleted" ->
+            "“${item.name}” foi excluído na nuvem e não será restaurado."
+        item.lastError == "local_missing" ->
+            "“${item.name}” não está mais neste aparelho."
+        item.lastError == "other_account" ->
+            "“${item.name}” já está vinculado a outra conta neste aparelho."
+        item.lastError == "pin_required" ->
+            "“${item.name}” está protegido por PIN. Desbloqueie o perfil para continuar."
+        item.lastError == "offline" ->
+            "Sem conexão. A migração continua quando a internet voltar."
+        else -> "Não foi possível concluir a migração de “${item.name}” agora. Tente novamente."
     }
 
     // ---------------------------------------------------------------- conta (auth)
@@ -404,18 +1055,34 @@ class CloudManager(
             return
         }
         if (busy) return
+        if (deleting || migrating || migrationLoading || migrationConfirming) {
+            errorMessage = "Aguarde a migração de perfis terminar (ou cancele as pendências) antes de excluir a conta."
+            return
+        }
+        deleting = true
         errorMessage = null
+        // Serializa com sync/migração: cancela jobs em andamento e impede novos enquanto exclui.
+        cancelMigrationJobs()
+        cancelAllSyncJobs()
         scope.launch {
             busy = true
             var authDeleteStarted = false
+            var resync = false
             try {
-                withContext(Dispatchers.IO) {
-                    c.auth.reauthenticate(mail, password)
-                    c.gateway.deleteAccountData(s.uid)
-                    authDeleteStarted = true
-                    c.auth.deleteAuthUser()
+                mutex.withLock {
+                    if (session?.uid != s.uid) {
+                        errorMessage = "Sua sessão mudou. Entre novamente para excluir a conta."
+                        resync = session != null
+                        return@withLock
+                    }
+                    withContext(Dispatchers.IO) {
+                        c.auth.reauthenticate(mail, password)
+                        c.gateway.deleteAccountData(s.uid)
+                        authDeleteStarted = true
+                        c.auth.deleteAuthUser()
+                    }
+                    finishAccountDeleted(s.uid)
                 }
-                finishAccountDeleted(s.uid)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -425,7 +1092,7 @@ class CloudManager(
                     s
                 }
                 if (authDeleteStarted && still == null) {
-                    finishAccountDeleted(s.uid)
+                    mutex.withLock { finishAccountDeleted(s.uid) }
                 } else {
                     // Falha parcial (ou senha errada): mantém a sessão para repetir.
                     if (still != null) session = still
@@ -433,9 +1100,12 @@ class CloudManager(
                         e,
                         "Não foi possível excluir a conta agora. Sua sessão foi mantida para você tentar de novo.",
                     )
+                    resync = still != null
                 }
             } finally {
+                deleting = false
                 busy = false
+                if (resync && session != null) requestSyncAll(0L)
             }
         }
     }
@@ -443,6 +1113,9 @@ class CloudManager(
     private suspend fun finishAccountDeleted(uid: String) {
         withContext(Dispatchers.IO) { storage.purgeAccount(uid) }
         cancelAllSyncJobs()
+        cancelMigrationJobs()
+        clearMigrationMemory()
+        linkedCache = emptySet()
         session = null
         remoteProfiles = emptyList()
         devices = emptyList()
@@ -578,6 +1251,10 @@ class CloudManager(
         val s = session ?: run { errorMessage = "Entre na sua conta para importar perfis."; return }
         if (!ProfileIdentity.isValidId(remoteId)) { errorMessage = "Perfil remoto inválido."; return }
         if (busy) return
+        if (deleting || migrating || migrationConfirming) {
+            errorMessage = "Aguarde a migração de perfis terminar antes de importar."
+            return
+        }
         scope.launch {
             busy = true
             errorMessage = null
@@ -590,16 +1267,67 @@ class CloudManager(
                     return@launch
                 }
                 mutex.withLock {
-                    if (session?.uid != uid) return@withLock
+                    if (session?.uid != uid || deleting) return@withLock
+                    // Dispositivo revogado não pode importar/gravar nada (checagem antes de qualquer escrita).
+                    if (!syncDevicesAndCheckRevoked(c, uid)) return@withLock
+                    if (session?.uid != uid || deleting) return@withLock
                     var localName = withContext(Dispatchers.IO) { users.nameFor(remoteId) }
                     var createdNow = false
-                    // Um perfil local existente protegido por PIN só pode receber dados da
-                    // nuvem quando ELE é o perfil ativo (desbloqueado) — nunca por outro perfil.
-                    if (localName != null && ProfilePrefs.hasPin(localName) &&
-                        (!ProfileIdentity.isValidId(activeProfileId) || activeProfileId != remoteId)
-                    ) {
-                        errorMessage = "Desbloqueie esse perfil para importar os dados da nuvem nele."
-                        return@withLock
+                    if (localName != null) {
+                        if (remoteId in pendingMigrationIds) {
+                            errorMessage = "Conclua ou cancele a migração deste perfil antes de importá-lo."
+                            return@withLock
+                        }
+                        // Um perfil local existente protegido por PIN só pode receber dados da
+                        // nuvem quando ELE é o perfil ativo (desbloqueado) — nunca por outro perfil.
+                        if (ProfilePrefs.hasPin(localName) &&
+                            (!ProfileIdentity.isValidId(activeProfileId) || activeProfileId != remoteId)
+                        ) {
+                            errorMessage = "Desbloqueie esse perfil para importar os dados da nuvem nele."
+                            return@withLock
+                        }
+                        // Perfil local existente só é importado quando é logicamente igual ao
+                        // remoto (SAME). Conflito/exclusão/ausência remota nunca sobrescreve
+                        // nem cria vínculo silencioso: isso é papel da migração consentida.
+                        val snap = withContext(Dispatchers.IO) { service.snapshot(remoteId) }
+                        if (snap == null) {
+                            errorMessage = "Perfil não encontrado neste aparelho."
+                            return@withLock
+                        }
+                        val localProfile = withContext(Dispatchers.IO) {
+                            CloudMigrationLocalProfile(
+                                profileId = remoteId,
+                                snapshot = snap,
+                                hasPin = runCatching { ProfilePrefs.hasPin(snap.name) }.getOrDefault(true),
+                                linkedAccounts = runCatching { storage.linkedAccountsForProfile(remoteId) }
+                                    .getOrDefault(emptySet()),
+                            )
+                        }
+                        if (localProfile.linkedAccounts.any { it != uid }) {
+                            errorMessage = "Este perfil já está vinculado a outra conta neste aparelho."
+                            return@withLock
+                        }
+                        val remoteSnap = withContext(Dispatchers.IO) { c.gateway.pullProfile(uid, remoteId) }
+                        when (CloudMigrationPlanner.classify(uid, localProfile, remoteSnap)) {
+                            CloudMigrationClass.SAME -> Unit
+                            CloudMigrationClass.CONFLICT -> {
+                                errorMessage = "Esse perfil já existe neste aparelho com dados diferentes. " +
+                                    "Nada foi alterado."
+                                return@withLock
+                            }
+                            CloudMigrationClass.REMOTE_DELETED -> {
+                                errorMessage = "Esse perfil foi excluído na nuvem e não será restaurado."
+                                return@withLock
+                            }
+                            CloudMigrationClass.LINKED_OTHER_ACCOUNT -> {
+                                errorMessage = "Este perfil já está vinculado a outra conta neste aparelho."
+                                return@withLock
+                            }
+                            CloudMigrationClass.NEW -> {
+                                errorMessage = "Não encontrei esse perfil na nuvem."
+                                return@withLock
+                            }
+                        }
                     }
                     if (localName == null) {
                         val rec = withContext(Dispatchers.IO) {
@@ -688,8 +1416,10 @@ class CloudManager(
                         "Sincronizado: ${tally.pushed} enviado(s), ${tally.pulled} recebido(s)."
                     }
                 }
-                tryRefreshRemote(c, uid)
-                tryRefreshDevices(c, uid)
+                if (session?.uid == uid && !deleting) {
+                    tryRefreshRemote(c, uid)
+                    tryRefreshDevices(c, uid)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -774,8 +1504,23 @@ class CloudManager(
             remoteArr.put(o)
         }
         root.put("remoteProfiles", remoteArr)
-        root.put("conflicts", storage.conflictsJson())
+        // Apenas conflitos arquivados do perfil ativo (nunca de outros perfis/contas).
+        root.put("conflicts", if (active != null) storage.conflictsJson(active) else JSONArray())
         return root.toString(2)
+    }
+
+    /**
+     * Atualiza os perfis remotos (quando online) e gera a exportação com leitura fresca.
+     * Deve ser chamado na thread principal; a gravação pesada roda em [Dispatchers.IO].
+     * Falha de rede não impede exportar o que já está local/cacheado.
+     */
+    suspend fun exportJsonFresh(profileId: String? = null): String {
+        val c = cloud
+        val uid = session?.uid
+        if (c != null && uid != null && !deleting) {
+            runCatching { tryRefreshRemote(c, uid) }
+        }
+        return withContext(Dispatchers.IO) { exportJson(profileId) }
     }
 
     // ---------------------------------------------------------------- sincronização
@@ -784,6 +1529,7 @@ class CloudManager(
     fun syncNow() {
         if (cloud == null) { errorMessage = UNAVAILABLE_MESSAGE; return }
         if (session == null) { errorMessage = "Entre na sua conta para sincronizar."; return }
+        if (deleting) return
         retryAttempt = 0
         retryJob?.cancel()
         retryJob = null
@@ -797,16 +1543,21 @@ class CloudManager(
         retryJob?.cancel()
         retryJob = null
         requestSyncAll(350L)
+        if (migrationState?.hasPending == true && !migrating && !migrationLoading && !migrationConfirming) {
+            resumeMigration()
+        }
     }
 
     /**
      * Alteração local (UserData ou prefs allowlist) de um perfil. Só agenda sync se o perfil
-     * estiver vinculado à conta atual; debounce de [DEBOUNCE_MS] por perfil.
+     * estiver vinculado à conta atual; debounce de [DEBOUNCE_MS] por perfil. Perfis com
+     * migração PENDING são do worker de migração (não dispara sync avulso).
      */
     fun onLocalDataChanged(profileId: String) {
         if (profileId.isBlank()) return
         if (cloud == null) return
         val uid = session?.uid ?: return
+        if (profileId in pendingMigrationIds) return
         if (profileId !in linkedCache) return
         synchronized(debounceLock) {
             debounceJobs.remove(profileId)?.cancel()
@@ -819,7 +1570,8 @@ class CloudManager(
 
     /**
      * Perfil local excluído: tira o vínculo e enfileira a exclusão remota (tombstone do
-     * perfil inteiro) na próxima sincronização de cada conta vinculada.
+     * perfil inteiro) na próxima sincronização de cada conta vinculada. Se o perfil tinha
+     * migração PENDING, o item é marcado FAILED/local_missing (nunca fica pendurado).
      */
     fun onLocalProfileDeleted(profileId: String) {
         if (profileId.isBlank()) return
@@ -827,22 +1579,35 @@ class CloudManager(
             debounceJobs.remove(profileId)?.cancel()
         }
         linkedCache = linkedCache - profileId
-        if (cloud == null) return
-        // Persistência da fila de tombstones em Dispatchers.IO (nunca commit de disco na
-        // thread principal) e antes de agendar o sync seguinte.
+        val c = cloud ?: return
+        val uid = session?.uid
         scope.launch {
+            if (uid != null && profileId in pendingMigrationIds) {
+                val updated = mutex.withLock {
+                    runCatching { migrationEngine(c).markLocalMissing(uid, profileId) }.getOrNull()
+                }
+                if (updated != null && session?.uid == uid) {
+                    applyMigrationState(uid, updated)
+                    onProfilesChanged()
+                    if (!deleting && !migrating && !migrationLoading) {
+                        refreshMigrationOffer(clearError = false)
+                    }
+                }
+            }
+            // Persistência da fila de tombstones em Dispatchers.IO (nunca commit de disco na
+            // thread principal) e antes de agendar o sync seguinte.
             withContext(Dispatchers.IO) { runCatching { storage.onLocalProfileDeleted(profileId) } }
             refreshCounts(session?.uid)
-            if (session != null) requestSyncAll(150L)
+            if (session != null && !deleting) requestSyncAll(150L)
         }
     }
 
     private fun requestSyncAll(delayMs: Long = 0L) {
-        if (cloud == null || session == null) return
+        if (cloud == null || session == null || deleting) return
         foregroundJob?.cancel()
         foregroundJob = scope.launch {
             if (delayMs > 0L) delay(delayMs)
-            if (session != null) performSync(manual = false, refreshRemote = false)
+            if (session != null && !deleting) performSync(manual = false, refreshRemote = false)
         }
     }
 
@@ -895,9 +1660,11 @@ class CloudManager(
 
     private suspend fun syncSingleProfile(uid: String, profileId: String) {
         val c = cloud ?: return
-        if (session?.uid != uid) return
+        if (session?.uid != uid || deleting) return
+        if (profileId in pendingMigrationIds) return
         mutex.withLock {
-            if (session?.uid != uid) return
+            if (session?.uid != uid || deleting) return
+            if (profileId in pendingMigrationIds) return
             val linked = withContext(Dispatchers.IO) { profileId in storage.linkedProfiles(uid) }
             if (!linked) return
             if (withContext(Dispatchers.IO) { users.nameFor(profileId) } == null) return
@@ -917,10 +1684,10 @@ class CloudManager(
                 val currentJob = currentCoroutineContext()[Job]
                 if (retryJob !== currentJob) retryJob?.cancel()
                 retryJob = null
-                statusMessage = if (tally.pushed == 0 && tally.pulled == 0) {
-                    "Tudo sincronizado."
-                } else {
-                    "Sincronizado: ${tally.pushed} enviado(s), ${tally.pulled} recebido(s)."
+                if (tally.pushed > 0 || tally.pulled > 0) {
+                    statusMessage = "Sincronizado: ${tally.pushed} enviado(s), ${tally.pulled} recebido(s)."
+                } else if (pendingMigrationIds.isEmpty()) {
+                    statusMessage = "Tudo sincronizado."
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -946,9 +1713,10 @@ class CloudManager(
     private suspend fun performSync(manual: Boolean, refreshRemote: Boolean) {
         val c = cloud ?: return
         val s = session ?: return
+        if (deleting) return
         val uid = s.uid
         mutex.withLock {
-            if (session?.uid != uid) return
+            if (session?.uid != uid || deleting) return
             syncing = true
             if (manual) errorMessage = null
             try {
@@ -957,13 +1725,15 @@ class CloudManager(
                 // 1) Exclusões pendentes primeiro (tombstone remoto do perfil inteiro).
                 val pending = withContext(Dispatchers.IO) { storage.pendingDeletions(uid) }
                 for (pid in pending) {
-                    if (session?.uid != uid) return
+                    if (session?.uid != uid || deleting) return
                     processPendingDeletion(c, uid, pid)
                 }
-                // 2) Perfis vinculados à conta.
+                // 2) Perfis vinculados à conta. Perfis com migração PENDING ficam com o
+                // worker de migração (evita sync duplicado/antecipado antes da confirmação).
                 val linked = withContext(Dispatchers.IO) { storage.linkedProfiles(uid) }
                 for (pid in linked) {
-                    if (session?.uid != uid) return
+                    if (session?.uid != uid || deleting) return
+                    if (pid in pendingMigrationIds) continue
                     if (withContext(Dispatchers.IO) { users.nameFor(pid) } == null) {
                         // Perfil local já não existe: enfileira o tombstone para o próximo ciclo.
                         withContext(Dispatchers.IO) {
@@ -985,7 +1755,7 @@ class CloudManager(
                 // Exclusões enfileiradas durante o ciclo (perfis locais ausentes).
                 val pendingAfter = withContext(Dispatchers.IO) { storage.pendingDeletions(uid) }
                 for (pid in pendingAfter - pending) {
-                    if (session?.uid != uid) return
+                    if (session?.uid != uid || deleting) return
                     processPendingDeletion(c, uid, pid)
                 }
                 if (tally.applied) onProfilesChanged()
@@ -997,10 +1767,10 @@ class CloudManager(
                 val currentJob = currentCoroutineContext()[Job]
                 if (retryJob !== currentJob) retryJob?.cancel()
                 retryJob = null
-                statusMessage = if (tally.pushed == 0 && tally.pulled == 0) {
-                    "Tudo sincronizado."
-                } else {
-                    "Sincronizado: ${tally.pushed} enviado(s), ${tally.pulled} recebido(s)."
+                if (tally.pushed > 0 || tally.pulled > 0) {
+                    statusMessage = "Sincronizado: ${tally.pushed} enviado(s), ${tally.pulled} recebido(s)."
+                } else if (pendingMigrationIds.isEmpty()) {
+                    statusMessage = "Tudo sincronizado."
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1076,11 +1846,13 @@ class CloudManager(
     }
 
     private suspend fun signedOutByRevocation() {
-        // Pode ser chamado de dentro do próprio job de debounce (sync incremental):
-        // não podemos cancelar o job corrente antes de publicar estado/aviso, sob pena
-        // de a CancellationException interromper refreshCounts e pular errorMessage.
+        // Pode ser chamado de dentro do próprio job de debounce (sync incremental) ou do
+        // job de migração: não podemos cancelar o job corrente antes de publicar
+        // estado/aviso, sob pena de interromper refreshCounts/signOut e pular errorMessage.
         val currentJob = currentCoroutineContext()[Job]
         cancelAllSyncJobs(except = currentJob)
+        cancelMigrationJobs(except = currentJob)
+        clearMigrationMemory()
         session = null
         linkedCache = emptySet()
         remoteProfiles = emptyList()
@@ -1126,7 +1898,11 @@ class CloudManager(
         } catch (_: Throwable) {
         }
         networkCallback = null
+        deleting = false
+        migrationConfirming = false
         cancelAllSyncJobs()
+        cancelMigrationJobs()
+        clearMigrationMemory()
     }
 
     private fun registerNetworkCallback() {
@@ -1136,7 +1912,12 @@ class CloudManager(
             override fun onAvailable(network: Network) {
                 retryAttempt = 0
                 scope.launch {
-                    if (session != null) requestSyncAll(300L)
+                    if (session != null && !deleting) {
+                        requestSyncAll(300L)
+                        if (migrationState?.hasPending == true && !migrating && !migrationLoading && !migrationConfirming) {
+                            resumeMigration()
+                        }
+                    }
                 }
             }
         }

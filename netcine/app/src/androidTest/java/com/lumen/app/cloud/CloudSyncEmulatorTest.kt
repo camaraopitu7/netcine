@@ -159,6 +159,26 @@ class CloudSyncEmulatorTest {
         }
     }
 
+    /** Vincula o perfil ativo por consentimento explícito (linkCurrentProfile) e aguarda concluir. */
+    private fun linkActiveProfile(m: CloudManager, profileId: String, timeoutMs: Long = 40_000) {
+        CloudEmu.onMain { m.linkCurrentProfile(profileId) }
+        CloudEmu.awaitUntil("perfil $profileId vinculado à conta", timeoutMs) {
+            CloudEmu.onMain {
+                !m.busy && !m.migrating && !m.migrationLoading &&
+                    m.isRemoteProfileLinked(profileId)
+            }
+        }
+    }
+
+    /** Aguarda a migração consentida concluir e o perfil aparecer como vinculado. */
+    private fun awaitLinked(m: CloudManager, profileId: String, timeoutMs: Long = 40_000) {
+        CloudEmu.awaitUntil("perfil $profileId migrado e vinculado", timeoutMs) {
+            CloudEmu.onMain {
+                !m.migrating && !m.migrationLoading && m.isRemoteProfileLinked(profileId)
+            }
+        }
+    }
+
     private fun registerAccountOnExtraApp(mail: String, pass: String): FirebaseCloud {
         val (app, cloud) = newCloud("extra")
         runBlocking { cloud.auth.register(mail, pass) }
@@ -201,6 +221,11 @@ class CloudSyncEmulatorTest {
         val m = startManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
+
+        // Fase 5: nenhum perfil é vinculado sem consentimento; o perfil ativo é migrado
+        // explicitamente pelo caminho consentido (PIN do perfil ativo já desbloqueado na sessão).
+        assertFalse("sem consentimento nada vai para a nuvem", CloudEmu.ownerDocExists(uid, "profiles/$pid"))
+        linkActiveProfile(m, pid)
 
         awaitRemoteProfile(uid, pid)
         CloudEmu.awaitUntil("itens e preferências iniciais no servidor", 30_000) {
@@ -311,6 +336,7 @@ class CloudSyncEmulatorTest {
         val m = startManager(cloudA.copy(gateway = flaky))
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
+        linkActiveProfile(m, pid)
         awaitRemoteProfile(uid, pid)
         awaitSyncIdle(m)
 
@@ -355,6 +381,7 @@ class CloudSyncEmulatorTest {
         val m = startManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
+        linkActiveProfile(m, pid)
         awaitRemoteProfile(uid, pid)
         CloudEmu.awaitUntil("histórico base sincronizado", 30_000) {
             CloudEmu.ownerDocumentCount(uid, "profiles/$pid/history") >= 1
@@ -421,7 +448,7 @@ class CloudSyncEmulatorTest {
     }
 
     @Test
-    fun pinProtectedProfileIsNotAutoLinkedAndImportRequiresActiveProfile() {
+    fun migrationRequiresConsentAndPinProfileStaysLocalAndImportRequiresActiveProfile() {
         val anaId = createProfile("Ana")
         val biaId = createProfile("Bia")
         ProfilePrefs.setPin("Bia", "9876")
@@ -431,12 +458,46 @@ class CloudSyncEmulatorTest {
         val m = startManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
-        awaitRemoteProfile(uid, anaId)
-        awaitSyncIdle(m)
 
-        // Só o perfil ativo (Ana) é vinculado automaticamente; Bia (PIN) fica local.
-        assertFalse("Bia não pode ir para a nuvem sem ser desbloqueada", CloudEmu.ownerDocExists(uid, "profiles/$biaId"))
+        // Nenhum vínculo automático: a oferta espera consentimento explícito.
+        CloudEmu.awaitUntil("oferta de migração pronta", 30_000) {
+            CloudEmu.onMain { !m.migrationLoading && !m.migrating && m.migrationCandidates.size == 2 }
+        }
+        assertFalse("Ana não pode ser vinculada sem consentimento", CloudEmu.ownerDocExists(uid, "profiles/$anaId"))
+        assertFalse("Bia não pode ir para a nuvem sem consentimento", CloudEmu.ownerDocExists(uid, "profiles/$biaId"))
+
+        // PIN bloqueado: não selecionável, sem classificação/resumo expostos.
+        val biaCandidate = CloudEmu.onMain { m.migrationCandidates.first { it.profileId == biaId } }
+        assertTrue("Bia aparece protegida por PIN", biaCandidate.hasPin)
+        assertFalse("Bia bloqueada não está desbloqueada", biaCandidate.unlocked)
+        assertFalse("Bia bloqueada não é selecionável", biaCandidate.selectable)
+
+        // Consentimento explícito de Ana (perfil ativo, já desbloqueado na sessão).
+        CloudEmu.onMain { m.startMigration(setOf(anaId)) }
+        awaitLinked(m, anaId)
+        assertTrue(CloudEmu.ownerDocExists(uid, "profiles/$anaId"))
+        awaitRemoteProfile(uid, anaId)
+        assertFalse("Bia continua só local", CloudEmu.ownerDocExists(uid, "profiles/$biaId"))
         assertFalse(CloudEmu.ownerProfileDump(uid, anaId).contains("Bia"))
+        assertEquals(
+            "UUID preservado",
+            anaId,
+            CloudEmu.onMain { m.migrationState?.items?.firstOrNull { it.profileId == anaId }?.profileId },
+        )
+
+        // Autorizar Bia (PIN correto) não autoriza nem vincula outro perfil.
+        CloudEmu.onMain { m.authorizeMigrationProfile(biaId, "0000") { _ -> } }
+        CloudEmu.awaitUntil("PIN errado não desbloqueia Bia", 15_000) {
+            CloudEmu.onMain { m.migrationCandidates.firstOrNull { it.profileId == biaId }?.unlocked == false }
+        }
+        CloudEmu.onMain { m.authorizeMigrationProfile(biaId, "9876") { _ -> } }
+        CloudEmu.awaitUntil("PIN correto desbloqueia só Bia", 15_000) {
+            CloudEmu.onMain {
+                m.migrationCandidates.firstOrNull { it.profileId == biaId }?.unlocked == true &&
+                    m.migrationUnlockedIds == setOf(biaId)
+            }
+        }
+        assertFalse("desbloquear Bia não vincula automaticamente", CloudEmu.ownerDocExists(uid, "profiles/$biaId"))
 
         // Vincular Bia exige que Bia seja o perfil ativo/desbloqueado.
         CloudEmu.onMain { m.linkCurrentProfile(biaId) }
@@ -495,6 +556,7 @@ class CloudSyncEmulatorTest {
         val m = startManager(cloudA)
         signIn(m)
         val uidA = CloudEmu.onMain { m.session!!.uid }
+        linkActiveProfile(m, anaId)
         awaitRemoteProfile(uidA, anaId)
         awaitSyncIdle(m)
 
@@ -534,6 +596,7 @@ class CloudSyncEmulatorTest {
         val m = startManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
+        linkActiveProfile(m, pid)
         awaitSyncIdle(m)
         assertTrue(saveData(pid) { it.copy(list = listOf(CloudEmu.savedTitle("tt-del-001", "Excluir"))) })
         requestSync(m)
@@ -579,6 +642,7 @@ class CloudSyncEmulatorTest {
         val m = startManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
+        linkActiveProfile(m, pid)
         awaitRemoteProfile(uid, pid)
         CloudEmu.awaitUntil("dispositivo A registrado", 30_000) {
             val id = CloudEmu.onMain { m.localDeviceId }
@@ -619,6 +683,7 @@ class CloudSyncEmulatorTest {
         val m = startManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
+        linkActiveProfile(m, pid)
         awaitRemoteProfile(uid, pid)
         awaitSyncIdle(m)
 

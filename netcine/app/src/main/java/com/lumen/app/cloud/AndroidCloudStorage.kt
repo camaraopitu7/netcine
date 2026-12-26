@@ -20,7 +20,8 @@ import java.util.UUID
 class AndroidCloudStorage(context: Context) :
     CloudSyncMetaStore,
     CloudConflictArchive,
-    CloudMigrationBackup {
+    CloudMigrationBackup,
+    CloudMigrationStateStore {
 
     private val prefs: SharedPreferences =
         AppPrefs.open(context.applicationContext ?: context, PREFS)
@@ -32,6 +33,7 @@ class AndroidCloudStorage(context: Context) :
     private fun metaKey(uid: String, profileId: String) = "meta|$uid|$profileId"
     private fun linksKey(uid: String) = "links|$uid"
     private fun pendingKey(uid: String) = "pending|$uid"
+    private fun migrationKey(uid: String) = "migration|$uid"
     private val KEY_ACCOUNTS = "accounts"
     private val KEY_EVER_LINKED = "ever_linked"
     private val KEY_CONFLICTS = "conflicts"
@@ -49,11 +51,15 @@ class AndroidCloudStorage(context: Context) :
         return runCatching { metaFromJson(JSONObject(raw), profileId) }.getOrNull()
     }
 
-    override fun save(uid: String, profileId: String, meta: ProfileSyncMeta) {
-        runCatching {
+    /** true se existe metadado bruto para o par (mesmo corrompido/esquema desconhecido). */
+    override fun hasMeta(uid: String, profileId: String): Boolean =
+        !prefs.getString(metaKey(uid, profileId), null).isNullOrBlank()
+
+    override fun save(uid: String, profileId: String, meta: ProfileSyncMeta): Boolean {
+        return runCatching {
             val clean = meta.copy(schemaVersion = CloudSchema.VERSION.toInt())
             prefs.edit().putString(metaKey(uid, profileId), metaToJson(clean).toString()).commit()
-        }
+        }.getOrDefault(false)
     }
 
     override fun remove(uid: String, profileId: String) {
@@ -112,7 +118,24 @@ class AndroidCloudStorage(context: Context) :
         synchronized(lock) {
             runCatching {
                 val arr = conflictsArray()
-                arr.put(conflictToJson(info, at))
+                val next = conflictToJson(info, at)
+                // Retomada/retry pode reencontrar o mesmo conflito: não duplica o registro.
+                var duplicate = false
+                for (i in 0 until arr.length()) {
+                    val old = arr.optJSONObject(i) ?: continue
+                    if (old.optString("profileId") == next.optString("profileId") &&
+                        old.optString("kind") == next.optString("kind") &&
+                        old.optString("key") == next.optString("key") &&
+                        old.optString("source") == next.optString("source") &&
+                        old.optJSONObject("winner")?.toString() == next.optJSONObject("winner")?.toString() &&
+                        old.opt("loser")?.toString() == next.opt("loser")?.toString()
+                    ) {
+                        duplicate = true
+                        break
+                    }
+                }
+                if (duplicate) return
+                arr.put(next)
                 while (arr.length() > MAX_CONFLICTS) arr.remove(0)
                 prefs.edit().putString(KEY_CONFLICTS, arr.toString()).commit()
             }
@@ -128,6 +151,21 @@ class AndroidCloudStorage(context: Context) :
 
     /** Cópia bruta (sem PIN/avatar) para a exportação de dados. */
     fun conflictsJson(): JSONArray = runCatching { JSONArray(conflictsArray().toString()) }.getOrDefault(JSONArray())
+
+    /**
+     * Conflitos arquivados de um único perfil (para a exportação do perfil ativo).
+     * Nunca inclui conflitos de outros perfis/contas no mesmo aparelho.
+     */
+    fun conflictsJson(profileId: String): JSONArray {
+        if (!ProfileIdentity.isValidId(profileId)) return JSONArray()
+        val source = conflictsArray()
+        val out = JSONArray()
+        for (i in 0 until source.length()) {
+            val item = source.optJSONObject(i) ?: continue
+            if (item.optString("profileId") == profileId) out.put(item)
+        }
+        return out
+    }
 
     private fun conflictToJson(info: CloudConflictInfo, at: Long): JSONObject {
         val o = JSONObject()
@@ -147,6 +185,98 @@ class AndroidCloudStorage(context: Context) :
         val p = v.payload
         o.put("payload", if (v.deleted || p == null) JSONObject.NULL else payloadJson(p))
         return o
+    }
+
+    // ---------------------------------------------------------------- estado de migração (por UID)
+
+    override fun loadMigrationState(uid: String): CloudMigrationState? {
+        if (uid.isBlank() || uid.length > MAX_UID_LEN) return null
+        val raw = prefs.getString(migrationKey(uid), null) ?: return null
+        if (raw.isBlank() || raw.length > MAX_MIGRATION_STATE_CHARS) return null
+        return runCatching { migrationStateFromJson(JSONObject(raw), uid) }.getOrNull()
+    }
+
+    override fun saveMigrationState(uid: String, state: CloudMigrationState): Boolean {
+        if (uid.isBlank() || uid.length > MAX_UID_LEN) return false
+        if (state.uid != uid) return false
+        if (state.schemaVersion != MIGRATION_STATE_VERSION) return false
+        if (state.items.size > MAX_MIGRATION_ITEMS) return false
+        if (state.items.any { !ProfileIdentity.isValidId(it.profileId) }) return false
+        if (state.items.map { it.profileId }.distinct().size != state.items.size) return false
+        return runCatching {
+            val json = migrationStateToJson(state).toString()
+            if (json.length > MAX_MIGRATION_STATE_CHARS) return false
+            prefs.edit().putString(migrationKey(uid), json).commit()
+        }.getOrDefault(false)
+    }
+
+    override fun clearMigrationState(uid: String): Boolean {
+        if (uid.isBlank()) return false
+        return runCatching { prefs.edit().remove(migrationKey(uid)).commit() }.getOrDefault(false)
+    }
+
+    private fun migrationStateToJson(state: CloudMigrationState): JSONObject {
+        val items = JSONArray()
+        for (item in state.items) {
+            val o = JSONObject()
+            o.put("profileId", item.profileId)
+            o.put("name", item.name.take(CloudSchema.MAX_NAME_LEN))
+            o.put("classification", item.classification.name)
+            o.put("status", item.status.name)
+            if (item.lastError != null) o.put("lastError", CloudMigrationPlanner.sanitizeError(item.lastError) ?: "sync_failed")
+            o.put("updatedAt", item.updatedAt)
+            items.put(o)
+        }
+        return JSONObject()
+            .put("schemaVersion", state.schemaVersion)
+            .put("uid", state.uid)
+            .put("createdAt", state.createdAt)
+            .put("updatedAt", state.updatedAt)
+            .put("items", items)
+    }
+
+    private fun migrationStateFromJson(o: JSONObject, expectedUid: String): CloudMigrationState? {
+        if (o.optInt("schemaVersion", 0) != MIGRATION_STATE_VERSION) return null
+        if (o.optString("uid", "") != expectedUid) return null
+        val arr = o.optJSONArray("items") ?: return null
+        if (arr.length() > MAX_MIGRATION_ITEMS) return null
+        val items = ArrayList<CloudMigrationItem>(arr.length())
+        val seen = HashSet<String>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: return null
+            val pid = item.optString("profileId", "")
+            if (!ProfileIdentity.isValidId(pid) || !seen.add(pid)) return null
+            val classification = runCatching {
+                CloudMigrationClass.valueOf(item.optString("classification", ""))
+            }.getOrNull() ?: return null
+            val status = runCatching {
+                CloudMigrationItemStatus.valueOf(item.optString("status", ""))
+            }.getOrNull() ?: return null
+            val rawName = item.optString("name", "").replace(Regex("[\\p{Cntrl}]"), " ").trim()
+            val name = rawName.take(60)
+            if (name.isEmpty()) return null
+            val lastError = if (item.has("lastError") && !item.isNull("lastError")) {
+                CloudMigrationPlanner.sanitizeError(item.optString("lastError", ""))
+                    ?: "sync_failed"
+            } else {
+                null
+            }
+            items += CloudMigrationItem(
+                profileId = pid,
+                name = name,
+                classification = classification,
+                status = status,
+                lastError = lastError,
+                updatedAt = item.optLong("updatedAt", 0L).coerceAtLeast(0L),
+            )
+        }
+        return CloudMigrationState(
+            uid = expectedUid,
+            items = items,
+            createdAt = o.optLong("createdAt", 0L).coerceAtLeast(0L),
+            updatedAt = o.optLong("updatedAt", 0L).coerceAtLeast(0L),
+            schemaVersion = MIGRATION_STATE_VERSION,
+        )
     }
 
     // ---------------------------------------------------------------- backup de migração
@@ -313,6 +443,7 @@ class AndroidCloudStorage(context: Context) :
             }
             e.remove(linksKey(uid))
             e.remove(pendingKey(uid))
+            e.remove(migrationKey(uid))
             val acc = stringSet(KEY_ACCOUNTS)
             acc.remove(uid)
             val arr = JSONArray()
@@ -341,6 +472,10 @@ class AndroidCloudStorage(context: Context) :
     companion object {
         const val PREFS = "netcine_cloud_sync"
         const val FALLBACK_DEVICE_LABEL = "Dispositivo"
+        const val MIGRATION_STATE_VERSION = 1
+        const val MAX_MIGRATION_ITEMS = 10
+        private const val MAX_UID_LEN = 128
+        private const val MAX_MIGRATION_STATE_CHARS = 32_000
 
         /** Limpa o rótulo do aparelho para 1..60 caracteres, sem controle/segredos. */
         fun sanitizeDeviceLabel(raw: String?): String {

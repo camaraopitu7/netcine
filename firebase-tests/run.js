@@ -47,6 +47,7 @@ const {
   Timestamp,
   collection,
   addDoc,
+  getDocs,
 } = require('firebase/firestore');
 
 const PROJECT_ID = 'demo-netcine';
@@ -427,6 +428,312 @@ async function runFirestoreTests() {
     await assertFails(setDoc(doc(dbA, 'publico/global'), { x: 1 }));
     await assertFails(getDoc(doc(dbA, 'publico/global')));
     await assertFails(addDoc(collection(dbA, `users/${UID_A}/profiles/${PROFILE_ID}/history`), historyFields()));
+  });
+
+  // ------------------------------------------------------------ Fase 5: migração consentida
+
+  await test('regras: Fase 5 — estado de migração, buscas, avatar, foto e backups locais não existem na nuvem', async () => {
+    const db = firestoreFor(UID_A);
+    const mig = '44444444-5555-4666-8777-888888888888';
+
+    // Caminhos auxiliares/estado de migração e dados que nunca saem do aparelho.
+    await assertFails(setDoc(doc(db, `users/${UID_A}/migration/${mig}`), { schemaVersion: 1, status: 'PENDING' }));
+    await assertFails(setDoc(doc(db, `users/${UID_A}/migrations/${mig}`), { uid: UID_A, items: [] }));
+    await assertFails(setDoc(doc(db, `users/${UID_A}/profiles/${mig}/migration/state`), { status: 'PENDING' }));
+    await assertFails(setDoc(doc(db, `users/${UID_A}/profiles/${mig}/searches/${sha256('busca-local')}`), { query: 'busca-local' }));
+    await assertFails(setDoc(doc(db, `users/${UID_A}/profiles/${mig}/avatars/a`), { spec: 'avatar' }));
+    await assertFails(setDoc(doc(db, `users/${UID_A}/profiles/${mig}/photos/a`), { path: '/foto.jpg' }));
+    await assertFails(setDoc(doc(db, `users/${UID_A}/backups/${mig}`), { schemaVersion: 1, userData: {} }));
+
+    // Perfil não aceita PIN/hash/salt/avatar/foto/buscas/estado de migração/credenciais.
+    for (const extra of [
+      { pin: '1234' },
+      { pinHash: 'hash' },
+      { salt: 'salt' },
+      { avatar: 'avatar' },
+      { photo: '/foto.jpg' },
+      { searches: ['busca'] },
+      { migration: true },
+      { migrationState: 'PENDING' },
+      { linkedAccount: UID_A },
+      { ownerUid: UID_A },
+      { email: 'a@example.com' },
+      { token: 'token' },
+    ]) {
+      await assertFails(setDoc(doc(db, profilePath(UID_A, mig)), profileDoc(UID_A, extra, mig)));
+    }
+    assert.strictEqual((await getDoc(doc(db, profilePath(UID_A, mig)))).exists(), false);
+
+    // Itens não aceitam campos locais/credenciais extras.
+    await assertFails(setDoc(
+      doc(db, itemPath(UID_A, 'history', 'imdb:tt-mig|s1|e1', mig)),
+      base(UID_A, 'history', 'imdb:tt-mig|s1|e1', historyFields({ avatar: 'a' }), mig),
+    ));
+    await assertFails(setDoc(
+      doc(db, itemPath(UID_A, 'history', 'imdb:tt-mig|s1|e2', mig)),
+      base(UID_A, 'history', 'imdb:tt-mig|s1|e2', historyFields({ pin: '1' }), mig),
+    ));
+    await assertFails(setDoc(
+      doc(db, itemPath(UID_A, 'saved', 'imdb:tt-mig-saved', mig)),
+      base(UID_A, 'saved', 'imdb:tt-mig-saved', savedFields({ searches: [] }), mig),
+    ));
+    await assertFails(setDoc(
+      doc(db, itemPath(UID_A, 'ratings', 'imdb:tt-mig-rating', mig)),
+      base(UID_A, 'ratings', 'imdb:tt-mig-rating', { value: 2, title: { ...savedFields(), pin: '1' } }, mig),
+    ));
+    await assertFails(setDoc(
+      doc(db, itemPath(UID_A, 'trailers', 'imdb:tt-mig-trailer', mig)),
+      base(UID_A, 'trailers', 'imdb:tt-mig-trailer', savedFields({ email: 'a@example.com' }), mig),
+    ));
+
+    // Preferências: allowlist fechada, sem chave/local sensível e sem campo extra.
+    for (const prefKey of ['pin', 'salt', 'avatar', 'photo', 'searches', 'migration', 'email', 'token', 'history']) {
+      await assertFails(setDoc(
+        doc(db, itemPath(UID_A, 'preferences', prefKey, mig)),
+        base(UID_A, 'preferences', prefKey, { value: '1' }, mig),
+      ));
+    }
+    await assertFails(setDoc(
+      doc(db, itemPath(UID_A, 'preferences', 'audio', mig)),
+      base(UID_A, 'preferences', 'sub', { value: 'en' }, mig),
+    ));
+    await assertFails(setDoc(
+      doc(db, itemPath(UID_A, 'preferences', 'audio', mig)),
+      base(UID_A, 'preferences', 'audio', { value: 'en', pin: '1' }, mig),
+    ));
+    await assertFails(setDoc(
+      doc(db, itemPath(UID_A, 'preferences', 'audio', mig)),
+      base(UID_A, 'preferences', 'audio', { value: 'pt', extra: true }, mig),
+    ));
+
+    // Dispositivo não aceita e-mail, token, UID ou estado de migração.
+    for (const extra of [{ email: 'a@example.com' }, { token: 't' }, { migration: true }, { uid: UID_A }]) {
+      await assertFails(setDoc(doc(db, `users/${UID_A}/devices/dev-mig`), {
+        deviceId: 'dev-mig',
+        label: 'Aparelho',
+        platform: 'phone',
+        schemaVersion: 1,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        revoked: false,
+        ...extra,
+      }));
+    }
+  });
+
+  await test('regras: Fase 5 — isolamento total entre contas em perfis, itens, preferências e dispositivos', async () => {
+    const iso = '55555555-6666-4777-8888-999999999999';
+    const key = 'imdb:tt-iso';
+    const dbA = firestoreFor(UID_A);
+    await assertSucceeds(setDoc(doc(dbA, profilePath(UID_A, iso)), profileDoc(UID_A, {}, iso)));
+    await assertSucceeds(setDoc(
+      doc(dbA, itemPath(UID_A, 'preferences', 'audio', iso)),
+      base(UID_A, 'preferences', 'audio', { value: 'en' }, iso),
+    ));
+    await assertSucceeds(setDoc(
+      doc(dbA, itemPath(UID_A, 'saved', key, iso)),
+      base(UID_A, 'saved', key, savedFields(), iso),
+    ));
+    await assertSucceeds(setDoc(doc(dbA, `users/${UID_A}/devices/dev-iso`), {
+      deviceId: 'dev-iso',
+      label: 'TV',
+      platform: 'tv',
+      schemaVersion: 1,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      revoked: false,
+    }));
+
+    const dbB = firestoreFor(UID_B);
+    const deny = async (label, promise) => {
+      try {
+        await promise;
+      } catch (_) {
+        return;
+      }
+      throw new Error(`operação deveria ser negada: ${label}`);
+    };
+    // B não lê nenhum documento nem lista coleções de A.
+    for (const p of [
+      `users/${UID_A}`,
+      profilePath(UID_A, iso),
+      itemPath(UID_A, 'preferences', 'audio', iso),
+      itemPath(UID_A, 'saved', key, iso),
+      `users/${UID_A}/devices/dev-iso`,
+    ]) {
+      await deny(`getDoc ${p}`, getDoc(doc(dbB, p)));
+    }
+    for (const c of [
+      `users/${UID_A}/profiles`,
+      `users/${UID_A}/profiles/${iso}/saved`,
+      `users/${UID_A}/profiles/${iso}/preferences`,
+      `users/${UID_A}/devices`,
+      `users/${UID_A}/migration`,
+    ]) {
+      await deny(`getDocs ${c}`, getDocs(collection(dbB, c)));
+    }
+    // B não cria, atualiza, grava tombstone nem apaga nada no espaço de A.
+    await deny(
+      'B cria perfil no espaço de A',
+      setDoc(doc(dbB, profilePath(UID_A, iso)), profileDoc(UID_B, { name: 'Invasor' }, iso)),
+    );
+    await deny(
+      'B cria item no espaço de A',
+      setDoc(
+        doc(dbB, itemPath(UID_A, 'saved', key, iso)),
+        base(UID_B, 'saved', key, savedFields({ name: 'Invasor' }), iso),
+      ),
+    );
+    await deny(
+      'B altera preferência de A',
+      setDoc(
+        doc(dbB, itemPath(UID_A, 'preferences', 'audio', iso)),
+        base(UID_B, 'preferences', 'audio', { value: 'es' }, iso),
+      ),
+    );
+    await deny(
+      'B altera dispositivo de A',
+      setDoc(doc(dbB, `users/${UID_A}/devices/dev-iso`), {
+        deviceId: 'dev-iso',
+        label: 'TV',
+        platform: 'tv',
+        schemaVersion: 1,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        revoked: true,
+      }),
+    );
+    await deny(
+      'B grava tombstone no perfil de A',
+      setDoc(doc(dbB, itemPath(UID_A, 'saved', key, iso)), {
+        schemaVersion: 1,
+        key,
+        deleted: true,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    await deny('B apaga perfil de A', deleteDoc(doc(dbB, profilePath(UID_A, iso))));
+    await deny('B apaga dispositivo de A', deleteDoc(doc(dbB, `users/${UID_A}/devices/dev-iso`)));
+    // B não grava no próprio espaço declarando dados de outra conta (campo extra é negado).
+    await deny(
+      'B grava campo de dono estranho',
+      setDoc(doc(dbB, profilePath(UID_B, iso)), profileDoc(UID_A, { ownerUid: UID_A }, iso)),
+    );
+    // B não grava em caminho auxiliar de A (fora do esquema).
+    await deny(
+      'B grava em caminho auxiliar de A',
+      setDoc(doc(dbB, `users/${UID_A}/migration/${iso}`), { status: 'PENDING' }),
+    );
+    // Os dados de A permanecem íntegros e legíveis pelo dono.
+    await assertSucceeds(getDoc(doc(dbA, itemPath(UID_A, 'preferences', 'audio', iso))));
+    const ownerView = await getDoc(doc(dbA, `users/${UID_A}/devices/dev-iso`));
+    assert.strictEqual(ownerView.exists(), true);
+  });
+
+  await test('regras: Fase 5 — tombstones, imutáveis, UUID/docId e updatedAt do servidor', async () => {
+    const db = firestoreFor(UID_A);
+    const tomb = '66666666-7777-4888-8999-aaaaaaaaaaaa';
+    const key = 'imdb:tt-tomb';
+    const past = Timestamp.fromMillis(1700000000000);
+    await assertSucceeds(setDoc(doc(db, profilePath(UID_A, tomb)), profileDoc(UID_A, {}, tomb)));
+
+    // UUID só em minúsculas; caminho/docId só em SHA-256 minúsculo.
+    const upper = '66666666-7777-4888-8999-AAAAAAAAAAAA';
+    await assertFails(setDoc(doc(db, profilePath(UID_A, upper)), profileDoc(UID_A, {}, upper)));
+    await assertFails(setDoc(doc(db, profilePath(UID_A, 'nao-e-uuid')), profileDoc(UID_A, {}, 'nao-e-uuid')));
+    await assertFails(setDoc(
+      doc(db, `users/${UID_A}/profiles/${tomb}/saved/${sha256(key).toUpperCase()}`),
+      base(UID_A, 'saved', key, savedFields(), tomb),
+    ));
+    await assertSucceeds(setDoc(
+      doc(db, itemPath(UID_A, 'saved', key, tomb)),
+      base(UID_A, 'saved', key, savedFields(), tomb),
+    ));
+    await assertSucceeds(setDoc(
+      doc(db, itemPath(UID_A, 'preferences', 'audio', tomb)),
+      base(UID_A, 'preferences', 'audio', { value: 'en' }, tomb),
+    ));
+    await assertSucceeds(setDoc(
+      doc(db, itemPath(UID_A, 'trailers', key, tomb)),
+      base(UID_A, 'trailers', key, savedFields(), tomb),
+    ));
+
+    // Preferência exige key igual ao docId; updatedAt é sempre do servidor.
+    await assertFails(setDoc(
+      doc(db, itemPath(UID_A, 'preferences', 'sub', tomb)),
+      base(UID_A, 'preferences', 'audio', { value: 'en' }, tomb),
+    ));
+    await assertFails(setDoc(
+      doc(db, itemPath(UID_A, 'saved', key, tomb)),
+      base(UID_A, 'saved', key, savedFields({ updatedAt: past }), tomb),
+    ));
+    await assertFails(setDoc(
+      doc(db, itemPath(UID_A, 'preferences', 'audio', tomb)),
+      base(UID_A, 'preferences', 'audio', { value: 'en', updatedAt: past }, tomb),
+    ));
+
+    // key/schemaVersion imutáveis em update.
+    await assertFails(setDoc(
+      doc(db, itemPath(UID_A, 'saved', key, tomb)),
+      base(UID_A, 'saved', 'imdb:tt-outra', savedFields(), tomb),
+    ));
+    await assertFails(setDoc(
+      doc(db, itemPath(UID_A, 'saved', key, tomb)),
+      base(UID_A, 'saved', key, savedFields({ schemaVersion: 2 }), tomb),
+    ));
+
+    // Tombstone não pode carregar payload/editável e deleted precisa ser bool.
+    for (const collection of ['saved', 'trailers']) {
+      await assertFails(setDoc(doc(db, itemPath(UID_A, collection, key, tomb)), {
+        schemaVersion: 1,
+        key,
+        deleted: true,
+        updatedAt: serverTimestamp(),
+        ...savedFields(),
+      }));
+    }
+    await assertFails(setDoc(doc(db, itemPath(UID_A, 'preferences', 'audio', tomb)), {
+      schemaVersion: 1,
+      key: 'audio',
+      deleted: true,
+      updatedAt: serverTimestamp(),
+      value: 'en',
+    }));
+    await assertFails(setDoc(doc(db, itemPath(UID_A, 'preferences', 'audio', tomb)), {
+      schemaVersion: 1,
+      key: 'audio',
+      deleted: 'sim',
+      updatedAt: serverTimestamp(),
+    }));
+
+    // Perfil: tombstone sem name, imutáveis e limites de nome.
+    await assertFails(setDoc(doc(db, profilePath(UID_A, tomb)), profileDoc(UID_A, { deleted: true, name: 'Ainda Vivo' }, tomb)));
+    await assertFails(setDoc(doc(db, profilePath(UID_A, tomb)), profileDoc(UID_A, { deleted: true }, tomb)));
+    await assertFails(setDoc(doc(db, profilePath(UID_A, tomb)), profileDoc(UID_A, { name: 'x'.repeat(22) }, tomb)));
+    await assertFails(setDoc(doc(db, profilePath(UID_A, tomb)), profileDoc(UID_A, { key: '77777777-8888-4999-8aaa-bbbbbbbbbbbb' }, tomb)));
+    await assertFails(setDoc(doc(db, profilePath(UID_A, tomb)), profileDoc(UID_A, { schemaVersion: 2 }, tomb)));
+
+    // Tombstones válidos continuam permitidos para todos os tipos.
+    for (const collection of ['saved', 'trailers']) {
+      await assertSucceeds(setDoc(doc(db, itemPath(UID_A, collection, key, tomb)), {
+        schemaVersion: 1,
+        key,
+        deleted: true,
+        updatedAt: serverTimestamp(),
+      }));
+    }
+    await assertSucceeds(setDoc(doc(db, itemPath(UID_A, 'preferences', 'audio', tomb)), {
+      schemaVersion: 1,
+      key: 'audio',
+      deleted: true,
+      updatedAt: serverTimestamp(),
+    }));
+    await assertSucceeds(setDoc(doc(db, profilePath(UID_A, tomb)), {
+      schemaVersion: 1,
+      key: tomb,
+      deleted: true,
+      updatedAt: serverTimestamp(),
+    }));
   });
 }
 

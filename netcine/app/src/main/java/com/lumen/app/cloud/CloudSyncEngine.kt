@@ -35,7 +35,16 @@ class CloudSyncEngine(
             migrationBackup.backupOnce(profileId, local)
         }
 
-        val meta = metaStore.load(uid, profileId) ?: ProfileSyncMeta(profileId = profileId)
+        val loadedMeta = metaStore.load(uid, profileId)
+        if (loadedMeta == null && metaStore.hasMeta(uid, profileId)) {
+            // Metadado existe mas está corrompido/esquema desconhecido: não tratar como
+            // primeiro sync (poderia sobrescrever o remoto). Bloqueia até recuperação.
+            throw CloudException(
+                "meta_corrupt",
+                "Não foi possível ler o estado de sincronização deste perfil. Nada foi alterado; tente novamente mais tarde.",
+            )
+        }
+        val meta = loadedMeta ?: ProfileSyncMeta(profileId = profileId)
         val pulled = gateway.pullProfile(uid, profileId)
         if (CloudCodec.remoteProfileDeleted(pulled)) {
             return CloudSyncOutcome(profileId, local, meta, detached = true)
@@ -135,7 +144,12 @@ class CloudSyncEngine(
             lastSyncAt = now(),
             schemaVersion = CloudSchema.VERSION.toInt(),
         )
-        metaStore.save(uid, profileId, newMeta)
+        if (!metaStore.save(uid, profileId, newMeta)) {
+            throw CloudException(
+                "local_save_failed",
+                "Não foi possível salvar o estado de sincronização neste aparelho. Tente novamente.",
+            )
+        }
         return CloudSyncOutcome(
             profileId = profileId,
             local = finalLocal,
@@ -148,23 +162,35 @@ class CloudSyncEngine(
     }
 
     /**
-     * Propaga a exclusão de um perfil local já sincronizado: grava o tombstone do perfil e
-     * dos itens remotos ainda vivos. Se falhar no meio, os metadados permanecem para retomar.
+     * Propaga a exclusão de um perfil local já sincronizado: puxa o snapshot remoto atual e
+     * grava tombstone do perfil e de todos os itens ainda vivos (mesmo sem metadados ou com
+     * metadados parciais). Se falhar no meio, nada é removido e a próxima tentativa retoma.
+     * Retorna true apenas quando não restou nada vivo para apagar ou após o push completo.
      */
     suspend fun deleteRemoteProfile(uid: String, profileId: String, source: String = "device"): Boolean {
-        val meta = metaStore.load(uid, profileId) ?: return false
+        val pulled = gateway.pullProfile(uid, profileId)
+        val hadMeta = metaStore.hasMeta(uid, profileId)
         val changes = ArrayList<CloudLocalChange>()
-        changes += CloudLocalChange(
-            ref = CloudItemRef(CloudItemKind.PROFILE, profileId),
-            baseVersion = meta.profileBaseVersion,
-            deleted = true,
-            payload = null,
-        )
-        for ((storageKey, item) in meta.items) {
-            if (item.syncedFingerprint == CloudSchema.FINGERPRINT_TOMBSTONE) continue
-            val ref = CloudItemRef.fromStorageKey(storageKey) ?: continue
-            changes += CloudLocalChange(ref, item.baseVersion, true, null)
+
+        val profileRec = pulled.profile
+        if (profileRec != null && !profileRec.deleted && profileRec.payload != null) {
+            changes += CloudLocalChange(profileRec.ref, profileRec.updatedAt, deleted = true, payload = null)
         }
+        for ((ref, rec) in pulled.items) {
+            if (ref.kind == CloudItemKind.PROFILE) continue
+            if (!rec.deleted && rec.payload != null) {
+                changes += CloudLocalChange(ref, rec.updatedAt, deleted = true, payload = null)
+            }
+        }
+
+        if (changes.isEmpty()) {
+            if (hadMeta) {
+                metaStore.remove(uid, profileId)
+                return true
+            }
+            return false
+        }
+
         val conflicts = LinkedHashMap<String, CloudConflictInfo>()
         val resolver = CloudConflictResolver { change, remote ->
             CloudMergePolicy.resolve(profileId, source, change, remote)

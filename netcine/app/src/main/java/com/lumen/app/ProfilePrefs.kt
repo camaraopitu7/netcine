@@ -93,6 +93,7 @@ object ProfilePrefs {
         var changed = false
         for ((key, value) in values) {
             if (key !in SYNC_KEYS) continue
+            if (!CloudSchema.isValidPreferenceValue(key, value)) continue
             val v = value.take(CloudSchema.preferenceMax(key))
             val field = k(profileId, key)
             val old: String? = when (key) {

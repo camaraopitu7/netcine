@@ -2347,6 +2347,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return false
         }
         profiles = users.knownUsers()
+        cloudManager?.refreshMigrationOffer()
         return true
     }
 
@@ -2375,6 +2376,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             users.lastUser = n
         }
         if (profileId != null) cloudManager?.onLocalDataChanged(profileId)
+        cloudManager?.refreshMigrationOffer()
         return true
     }
 
@@ -2395,6 +2397,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         clearProfileScopedData(n)
         users.delete(n)
         profiles = users.knownUsers()
+        cloudManager?.refreshMigrationOffer()
         if (wasActive) {
             val next = profiles.firstOrNull()
             if (next != null && !ProfilePrefs.hasPin(next)) {

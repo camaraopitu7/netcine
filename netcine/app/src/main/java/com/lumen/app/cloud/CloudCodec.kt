@@ -328,7 +328,12 @@ object CloudCodec {
                     snapshot.userData.adOffTitles.filter { it.isNotBlank() }.sorted().joinToString("\n"),
                     CloudSchema.LARGE_PREF_MAX,
                 )
-                else -> snapshot.prefs[key] ?: CloudSchema.defaultPreference(key)
+                else -> {
+                    val raw = snapshot.prefs[key] ?: CloudSchema.defaultPreference(key)
+                    // Valor local corrompido/fora do contrato nunca envenena o push.
+                    if (CloudSchema.isValidPreferenceValue(key, raw)) raw
+                    else CloudSchema.defaultPreference(key)
+                }
             }
         }
         return out
@@ -493,12 +498,24 @@ object CloudCodec {
                 val prefs = LinkedHashMap(snapshot.prefs)
                 when (key) {
                     "adtitles" -> {
-                        val set = if (record.deleted) emptySet() else parseTitleList((payload as? CloudPayload.Preference)?.value.orEmpty())
+                        val set = if (record.deleted) {
+                            emptySet()
+                        } else {
+                            val value = (payload as? CloudPayload.Preference)?.value ?: return snapshot
+                            if (!CloudSchema.isValidPreferenceValue(key, value)) return snapshot
+                            parseTitleList(value)
+                        }
                         val off = ud.adOffTitles
                         return snapshot.copy(userData = ud.copy(adTitles = set.filterNot { it in off }.toSet()))
                     }
                     "adofftitles" -> {
-                        val set = if (record.deleted) emptySet() else parseTitleList((payload as? CloudPayload.Preference)?.value.orEmpty())
+                        val set = if (record.deleted) {
+                            emptySet()
+                        } else {
+                            val value = (payload as? CloudPayload.Preference)?.value ?: return snapshot
+                            if (!CloudSchema.isValidPreferenceValue(key, value)) return snapshot
+                            parseTitleList(value)
+                        }
                         return snapshot.copy(
                             userData = ud.copy(
                                 adOffTitles = set,
@@ -507,9 +524,11 @@ object CloudCodec {
                         )
                     }
                     else -> {
-                        if (record.deleted) prefs.remove(key)
-                        else {
+                        if (record.deleted) {
+                            prefs.remove(key)
+                        } else {
                             val value = (payload as? CloudPayload.Preference)?.value ?: return snapshot
+                            if (!CloudSchema.isValidPreferenceValue(key, value)) return snapshot
                             prefs[key] = value.take(CloudSchema.preferenceMax(key))
                         }
                         return snapshot.copy(prefs = prefs)

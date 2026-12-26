@@ -206,8 +206,15 @@ data class CloudSyncOutcome(
 /** Persistência local dos metadados de sync (implementação Android + fake em testes). */
 interface CloudSyncMetaStore {
     fun load(uid: String, profileId: String): ProfileSyncMeta?
-    fun save(uid: String, profileId: String, meta: ProfileSyncMeta)
+    fun save(uid: String, profileId: String, meta: ProfileSyncMeta): Boolean
     fun remove(uid: String, profileId: String)
+
+    /**
+     * true se existe metadado bruto para o par (mesmo corrompido ou de esquema
+     * desconhecido). Permite distinguir "primeiro sync" de "meta ilegível": neste
+     * segundo caso o sync automático é bloqueado em vez de sobrescrever a nuvem.
+     */
+    fun hasMeta(uid: String, profileId: String): Boolean = load(uid, profileId) != null
 }
 
 interface CloudConflictArchive {

@@ -304,8 +304,9 @@ internal class InMemoryCloudStores :
 
     override fun load(uid: String, profileId: String): ProfileSyncMeta? = metas[metaKey(uid, profileId)]
 
-    override fun save(uid: String, profileId: String, meta: ProfileSyncMeta) {
+    override fun save(uid: String, profileId: String, meta: ProfileSyncMeta): Boolean {
         metas[metaKey(uid, profileId)] = meta
+        return true
     }
 
     override fun remove(uid: String, profileId: String) {
