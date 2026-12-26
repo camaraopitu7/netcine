@@ -68,26 +68,28 @@ fun HomeScreen(vm: AppViewModel) {
     val u = vm.user ?: return
     // O catálogo bruto continua sendo o pool (busca, filtros, recomendações);
     // as fileiras exibidas vêm da curadoria híbrida (homeFeed).
-    val catalogRows = vm.homeRows
-    val rows = vm.homeFeed
+    // parentalVersion entra nas chaves para editar o controle parental refiltrar na hora.
+    val parentalKey = vm.parentalVersion to vm.parentalSetting()
+    val catalogRows = remember(vm.homeRows, u.name, parentalKey) { vm.allowedRows(vm.homeRows) }
+    val rows = remember(vm.homeFeed, u.name, parentalKey) { vm.allowedRows(vm.homeFeed) }
     // homeRows já sai canônico (sem repetidos e com nomes em pt-BR) do loadHome;
     // refazer o dedupe aqui na thread principal era um dos picos do ANR.
     val pool = remember(catalogRows) { catalogRows.flatMap { it.items } }
     // Recomendações estáveis da sessão: só mudam por consumo, busca, lista ou avaliação.
-    val ranked = vm.recs
+    val ranked = remember(vm.recs, u.name, parentalKey) { vm.allowedMetas(vm.recs) }
     val hasTaste = Recs.hasTaste(u)
     // O destaque só é trocado quando os catálogos terminam de chegar: antes cada
     // linha que carregava já trocava o título em cena e a abertura parecia quebrada.
     // O destaque e as sugestões ficam no ViewModel: trocar de aba não recria
     // a abertura nem apaga a linha "Porque você...".
-    LaunchedEffect(ranked, vm.homeLoading, vm.homeFeed, vm.homeFeedReady, hasTaste) {
+    LaunchedEffect(ranked, rows, vm.homeLoading, vm.homeFeedReady, hasTaste) {
         if (vm.homeLoading || (!vm.homeFeedReady && catalogRows.isNotEmpty())) return@LaunchedEffect
         // Perfil novo: o destaque é o primeiro título real de "Em alta".
         // Com sinais de gosto: o primeiro das escolhas personalizadas.
         val pick = if (!hasTaste) {
-            vm.homeFeed.firstOrNull { HomeCurator.isTrending(it) }
+            rows.firstOrNull { HomeCurator.isTrending(it) }
                 ?.items?.firstOrNull { !Artwork.isChannel(it) }
-                ?: vm.homeFeed.firstNotNullOfOrNull { row -> row.items.firstOrNull { !Artwork.isChannel(it) } }
+                ?: rows.firstNotNullOfOrNull { row -> row.items.firstOrNull { !Artwork.isChannel(it) } }
                 ?: ranked.firstOrNull { !Artwork.isChannel(it) }
         } else {
             // O destaque precisa de um fundo bonito de verdade: nada de canal de TV nem capa só vertical.
@@ -97,7 +99,7 @@ fun HomeScreen(vm: AppViewModel) {
         }
         if (pick != null) vm.updateHomeHero(pick)
     }
-    val featured = vm.homeHero
+    val featured = vm.homeHero?.takeIf { vm.allowsMeta(it) }
     val tint = featured?.let { hueColor(it.name, 0.25f) } ?: Color.Black
     val filter = vm.homeFilter
     // Primeira abertura: enquanto os catálogos/feed não chegam, mostra o esqueleto da
@@ -106,8 +108,11 @@ fun HomeScreen(vm: AppViewModel) {
 
     // Estas contas varrem histórico e catálogos: antes rodavam a cada recomposição
     // dentro da lista (travando a rolagem); agora só quando os dados mudam.
-    val cont = remember(u.history) { vm.continueList() }
-    val loved = remember(u.ratings, u.list, ranked) { Recs.lovedBase(u) }
+    val picks = remember(vm.homePicks, parentalKey) { vm.allowedMetas(vm.homePicks) }
+    val cont = remember(u.history, parentalKey) { vm.continueList() }
+    val loved = remember(u.ratings, u.list, ranked, parentalKey) {
+        Recs.lovedBase(u)?.takeIf { vm.allowsMeta(it) }
+    }
     // As semelhanças varrem o catálogo inteiro: saem da thread principal para a
     // abertura ficar fluida mesmo com histórico e lista grandes.
     val likeLoved = vm.homeLikeLoved
@@ -118,7 +123,9 @@ fun HomeScreen(vm: AppViewModel) {
             vm.updateHomeLikeLoved(withContext(Dispatchers.Default) { Recs.similar(loved, ranked, 14, alreadyUnique = true) })
         }
     }
-    val lw = remember(u.history) { Recs.lastWatched(u) }
+    val lw = remember(u.history, parentalKey) {
+        Recs.lastWatched(u)?.takeIf { vm.allowsMeta(it.toMeta()) }
+    }
     // Filtros e fileiras sem repetição mudam pouco; não precisam ser refeitos a
     // cada recomposição (ex.: a cada progresso salvo pelo player).
     val contUnique = remember(cont) { cont.distinctBy { it.key } }
@@ -132,10 +139,10 @@ fun HomeScreen(vm: AppViewModel) {
             (row.title + "#" + n) to row
         }
     }
-    val shown = remember(filter, pool, u.list) {
+    val shown = remember(filter, pool, u.list, parentalKey) {
         when (filter) {
             null -> emptyList()
-            "list" -> dedupeMetas(u.list.map { it.toMeta() })
+            "list" -> vm.allowedMetas(dedupeMetas(u.list.map { it.toMeta() }))
             else -> pool.filter { it.type == filter }
         }
     }
@@ -211,9 +218,9 @@ fun HomeScreen(vm: AppViewModel) {
                 }
                 // Perfil novo não tem fileira personalizada nem "Em alta no Netcine":
                 // o destaque e as primeiras fileiras já são o catálogo editorial real.
-                if (hasTaste && vm.homePicks.isNotEmpty()) {
+                if (hasTaste && picks.isNotEmpty()) {
                     item { SectionTitle("Escolhas para você") }
-                    item { PosterRow(vm.homePicks, vm) }
+                    item { PosterRow(picks, vm) }
                     if (loved != null && likeLoved.size >= 4) {
                         item { SectionTitle("Porque você gostou de ${vm.title(loved)}") }
                         item { PosterRow(likeLoved, vm) }
@@ -231,10 +238,10 @@ fun HomeScreen(vm: AppViewModel) {
                 }
                 if (!vm.homeLoading && vm.homeFeedReady && rows.isEmpty()) item {
                     Text(
-                        if (catalogRows.isEmpty()) {
-                            "Não consegui carregar os catálogos agora. Os servidores dos add-ons podem estar fora do ar — puxe para atualizar ou instale outro add-on em Minha Netcine > Add-ons."
-                        } else {
-                            "Você já viu tudo por aqui. Descubra novidades na aba Buscar."
+                        when {
+                            catalogRows.isEmpty() -> "Não consegui carregar os catálogos agora. Os servidores dos add-ons podem estar fora do ar — puxe para atualizar ou instale outro add-on em Minha Netcine > Add-ons."
+                            vm.homeFeed.isNotEmpty() -> "Nada disponível para a classificação deste perfil. Ajuste o controle parental em Minha Netcine."
+                            else -> "Você já viu tudo por aqui. Descubra novidades na aba Buscar."
                         },
                         color = Muted, modifier = Modifier.padding(24.dp),
                     )

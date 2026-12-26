@@ -320,6 +320,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     var installBusy by mutableStateOf(false); private set
     var installMessage by mutableStateOf<String?>(null); private set
+    /** Add-on aguardando confirmação explícita antes de ser instalado (link externo ou URL colada). */
+    var pendingInstall by mutableStateOf<PendingAddonInstall?>(null); private set
+    /** Links extraídos de um arquivo importado, aguardando confirmação antes de instalar. */
+    var pendingImport by mutableStateOf<List<String>?>(null); private set
+
+    // ---------------------------------------------------------------- controle parental
+
+    /** Muda quando o limite parental é editado, para a interface recompor os filtros. */
+    var parentalVersion by mutableStateOf(0); private set
+
+    fun refreshParental() { parentalVersion++ }
+
+    /** Classificação máxima permitida no perfil atual (null = sem restrição). */
+    fun parentalSetting(): String = ProfilePrefs.parental(user?.name)
+
+    /** O título respeita o controle parental do perfil atual? */
+    fun allowsMeta(m: Meta): Boolean = ParentalPolicy.allows(parentalSetting(), m.ageRating)
+
+    /** Filtra fileiras da Home pelo controle parental do perfil atual. */
+    fun allowedRows(rows: List<HomeRow>): List<HomeRow> {
+        if (ParentalPolicy.limitAge(parentalSetting()) == null) return rows
+        return rows.map { row -> row.copy(items = row.items.filter(::allowsMeta)) }.filter { it.items.isNotEmpty() }
+    }
+
+    /** Filtra uma lista de títulos pelo controle parental do perfil atual. */
+    fun allowedMetas(items: List<Meta>): List<Meta> =
+        if (ParentalPolicy.limitAge(parentalSetting()) == null) items else items.filter(::allowsMeta)
+
+    fun parentalBlockedMessage(): String = "Este título não é permitido pelo controle parental deste perfil."
     var directory by mutableStateOf<List<DirEntry>>(emptyList()); private set
     var directoryLoading by mutableStateOf(false); private set
     var directoryError by mutableStateOf<String?>(null); private set
@@ -2089,10 +2118,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return false
         }
         if (!requirePin(u.name, pin)) return false
+        val changedProfile = !user?.name.equals(u.name, true)
         flushProfile(user?.name)
         resetProfilePlayback()
         resetProfileSearch()
         resetProfileContent()
+        if (changedProfile) (getApplication<Application>() as? NetcineApp)?.clearImageCaches()
         users.signedOut = false
         users.lastUser = u.name
         user = u
@@ -2197,6 +2228,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         resetProfileContent()
         users.signedOut = true
         users.lastUser = null
+        (getApplication<Application>() as? NetcineApp)?.clearImageCaches()
         user = null
         signedOut = true
     }
@@ -2282,7 +2314,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (u.trailers.firstOrNull()?.let { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) } == true) return
         update { x ->
             x.copy(
-                trailers = (listOf(SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres, m.releaseInfo)) +
+                trailers = (listOf(SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres, m.releaseInfo, m.ageRating)) +
                     x.trailers.filterNot { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) }).take(20),
             )
         }
@@ -2300,7 +2332,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 u.copy(
                     list = u.list.filterNot { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) } +
-                        SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres, m.releaseInfo),
+                        SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres, m.releaseInfo, m.ageRating),
                 )
             }
         }
@@ -2348,7 +2380,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             val map = u.ratings.filterKeys { it !in oldKeys }.toMutableMap()
             if (cur != value) map[key] = value
-            val saved = SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres, m.releaseInfo)
+            val saved = SavedTitle(m.id, m.type, m.name, m.poster, m.background, m.genres, m.releaseInfo, m.ageRating)
             val titles = if (cur == value) {
                 u.ratedTitles.filterNot { metaStateKey(it.toMeta()) == key || sameTitle(it.toMeta(), m) }
             } else {
@@ -2426,7 +2458,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             u.history.values.groupBy { canonicalWatchKey(it) }
                 .map { (_, v) -> v.maxByOrNull { it.t }!! }
                 // Posição 0 é um título/episódio que a pessoa voltou para o começo: não há o que continuar.
-                .filter { !it.done && it.dur > 0 && it.pos > 15_000 && !Artwork.isLive(it.id, it.type) }
+                .filter { !it.done && it.dur > 0 && it.pos > 15_000 && !Artwork.isLive(it.id, it.type) && allowsMeta(it.toMeta()) }
                 .sortedByDescending { it.t },
         )
     }
@@ -2436,7 +2468,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return distinctWatches(
             u.history.values.groupBy { canonicalWatchKey(it) }
                 .map { (_, v) -> v.maxByOrNull { it.t }!! }
-                .filter { !Artwork.isLive(it.id, it.type) }
+                .filter { !Artwork.isLive(it.id, it.type) && allowsMeta(it.toMeta()) }
                 .sortedByDescending { it.t },
         )
     }
@@ -2453,7 +2485,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Títulos já baixados neste aparelho, para a página Downloads. */
-    fun downloadsList(): List<DlItem> = downloads.completed()
+    fun downloadsList(): List<DlItem> = downloads.completed().filter { allowsMeta(it.toMeta()) }
+    fun visibleDownloadItems(): List<DlItem> = downloads.items().filter { allowsMeta(it.toMeta()) }
 
     /** Itens de download observáveis pela tela: baixando, baixados e falhos. */
     fun downloadItems(): List<DlItem> = downloads.items()
@@ -2474,6 +2507,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Toca na hora o arquivo guardado no armazenamento interno, sem precisar de internet. */
     fun playDownloaded(item: DlItem) {
         val base = item.toMeta()
+        if (!allowsMeta(base)) { toast(parentalBlockedMessage()); return }
         if (item.isEpisode) {
             val v = Video(
                 id = item.key,
@@ -3098,14 +3132,59 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private var pendingStremioLink: String? = null
 
-    /** Link stremio:// vindo de fora: só navega depois que a pessoa entra em um perfil. */
+    /** Link stremio:// vindo de fora: mostra a confirmação só depois que a pessoa escolhe um perfil. */
     fun openStremioLink(url: String) {
         if (url.isBlank()) return
         if (user == null) { pendingStremioLink = url; return }
         pendingStremioLink = null
         selectTab(3)
         openPage("addons")
-        installAddon(url)
+        requestAddonInstall(url, external = true)
+    }
+
+    /**
+     * Pede confirmação antes de instalar. Links externos (`stremio://`, página
+     * aberta no navegador) e URLs coladas passam por aqui: o usuário vê o host
+     * de origem e decide, em vez de o add-on entrar sozinho.
+     */
+    fun requestAddonInstall(url: String, external: Boolean = false) {
+        if (installBusy) return
+        val normalized = try {
+            val n = AddonApi.normalizeUrl(url)
+            AddonUrlPolicy.validateHttpUrl(n)
+            n
+        } catch (e: Exception) {
+            toast(e.message?.takeIf { it.isNotBlank() } ?: "Endereço de add-on inválido.")
+            return
+        }
+        val host = AddonUrlPolicy.hostOf(normalized) ?: run {
+            toast("Endereço de add-on inválido.")
+            return
+        }
+        pendingInstall = PendingAddonInstall(normalized, host, external)
+        installMessage = null
+    }
+
+    fun confirmPendingInstall() {
+        val pending = pendingInstall ?: return
+        pendingInstall = null
+        installAddon(pending.url)
+    }
+
+    fun cancelPendingInstall() {
+        pendingInstall = null
+    }
+
+    fun confirmPendingImport() {
+        val urls = pendingImport ?: return
+        if (installBusy) return
+        pendingImport = null
+        installBusy = true
+        viewModelScope.launch(safeHandler) { doImport(urls) }
+    }
+
+    fun cancelPendingImport() {
+        pendingImport = null
     }
 
     private fun consumePendingStremio() {
@@ -3224,7 +3303,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 installMessage = "Não consegui ler o arquivo. Escolha um .json, .txt ou a página do add-on salva no navegador."
                 return@launch
             }
-            doImport(text)
+            prepareImport(text)
         }
     }
 
@@ -3248,14 +3327,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         null
     }
 
-    private suspend fun doImport(text: String) {
+    private fun prepareImport(text: String) {
         val urls = AddonImporter.extract(text)
         if (urls.isEmpty()) {
             installBusy = false
             installMessage = "Não achei um link de add-on nesse arquivo. Baixe o arquivo de instalação no site do add-on ou cole a URL do manifest.json."
             return
         }
-        installBusy = true
+        // Nada é instalado sem confirmação: o arquivo pode conter vários links.
+        installBusy = false
+        installMessage = null
+        pendingImport = urls
+    }
+
+    private suspend fun doImport(urls: List<String>) {
         installMessage = "Importando ${urls.size} link(s)…"
         var ok = 0
         var fail = 0
@@ -3295,7 +3380,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun retryAddon(a: Addon) = installAddon(a.transportUrl)
+    fun retryAddon(a: Addon) = requestAddonInstall(a.transportUrl)
 
     /** Abre o site do add-on para configurar (quando ele exige configuração antes de fornecer vídeo). */
     fun openAddonSite(a: Addon) {
@@ -3482,6 +3567,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openDetail(m: Meta) {
+        if (!allowsMeta(m)) {
+            toast(parentalBlockedMessage())
+            return
+        }
         // Guarda exatamente a tela atual (inclusive a aba/coleção do título anterior
         // e a aba de origem) para o voltar refazer o caminho passo a passo.
         detailStack.add(DetailSnap(tab, page, detail, homeFilter, downloadsOpen))
@@ -4043,6 +4132,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!canResumeWaiting(force)) return
         val busy = playbackBusy()
         for (d in downloads.waiting()) {
+            if (!allowsMeta(d.toMeta())) {
+                withContext(Dispatchers.IO) { downloads.fail(d.key, parentalBlockedMessage()) }
+                continue
+            }
             // Download pedido pelo Smart fica para depois do player; um pedido manual continua.
             if (d.smart && busy) continue
             val v = if (d.isEpisode) Video(
@@ -4058,6 +4151,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun download(m: Meta, video: Video?, force: Boolean = false) {
+        if (!allowsMeta(m)) { toast(parentalBlockedMessage()); return }
         val key = video?.id ?: m.id
         if (downloads.stateItem(key)?.status == "waiting" && !canResumeWaiting(force)) {
             toast("Este download começa quando você estiver no Wi-Fi.")
@@ -4093,6 +4187,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Baixa todos os episódios da temporada, um depois do outro, e avisa o resultado no fim. */
     fun downloadSeason(m: Meta, season: Int, force: Boolean = false) {
+        if (!allowsMeta(m)) { toast(parentalBlockedMessage()); return }
         val eps = if (season <= 0) emptyList() else sortedVideos(m).filter { it.season == season }
         if (eps.isEmpty()) { toast("Não achei episódios desta temporada."); return }
         if (!force && dlWifiOnly && !onWifiNow()) {
@@ -4238,7 +4333,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun smartMarkConfigured() { smartP.edit().putBoolean("configured", true).apply() }
 
     /** Itens baixados pelo "Downloads para você". */
-    fun smartItems(): List<DlItem> = downloadItems().filter { it.smart }
+    fun smartItems(): List<DlItem> = visibleDownloadItems().filter { it.smart }
 
     /** Espaço ocupado pelos downloads automáticos, em bytes. */
     fun smartBytes(): Long = downloads.smartBytes()
@@ -4298,6 +4393,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Baixa um item pedido pelo Smart Downloads (só no Wi-Fi). Devolve true se começou. */
     private suspend fun smartFetch(m: Meta, v: Video?, smart: Boolean): Boolean {
+        if (!allowsMeta(m)) return false
         val key = v?.id ?: m.id
         if (downloads.isStarted(key) || downloads.stateItem(key)?.status == "waiting") return false
         val list = runCatching { firstStreams(m, key) }.getOrDefault(emptyList())
@@ -4542,6 +4638,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val live: Boolean,
         val source: StreamItem,
         val releaseInfo: String? = null,
+        val ageRating: String? = null,
     )
     private val playInfos = HashMap<String, PlayInfo>()
 
@@ -4967,6 +5064,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         clipEndMs: Long = 0L,
     ) {
         val token = playToken
+        if (!allowsMeta(m)) {
+            preparing = false
+            playerOpening = false
+            toast(parentalBlockedMessage())
+            onPlaybackIdle()
+            return
+        }
         if (clipEndMs > clipStartMs) activeClip = clipStartMs to clipEndMs
         try {
             playError = null
@@ -4991,7 +5095,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 failedStreamUrls.clear()
                 if (local != null) {
                     candPending = false
-                    cand = listOf(StreamItem("local", "Baixado", "", local, "", false, emptyMap()))
+                    cand = listOf(StreamItem("local", "Baixado", "", local, "", false, emptyMap(), hls = local.substringBefore('?').endsWith(".m3u8", true)))
                 } else {
                     val wantsAd = isAdTitle(m)
                     val rememberedRaw = if (live) null else lastSource(key)?.takeIf {
@@ -5060,6 +5164,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 id = m.id, type = m.type, name = m.name, poster = m.poster, background = m.background,
                 genres = m.genres, season = video?.season ?: 0, episode = video?.episode ?: 0,
                 epTitle = officialEp ?: (video?.title ?: ""), live = live, source = s, releaseInfo = m.releaseInfo,
+                ageRating = m.ageRating,
             )
             val clip = activeClip?.takeIf { !live && it.second > it.first }
             val localName = TitleLocalizer.localizeName(m.name, m.id, m.releaseInfo, m.genres)
@@ -5193,7 +5298,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     poster = info.poster, background = info.background, genres = info.genres,
                     season = info.season, episode = info.episode, epTitle = info.epTitle,
                     pos = if (done) dur else at, dur = dur, t = System.currentTimeMillis(), done = done,
-                    releaseInfo = info.releaseInfo,
+                    releaseInfo = info.releaseInfo, ageRating = info.ageRating,
                 )),
             )
         }

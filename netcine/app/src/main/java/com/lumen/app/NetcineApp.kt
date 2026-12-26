@@ -16,21 +16,48 @@ import java.util.concurrent.TimeUnit
  * User-Agent de navegador que os servidores de capas esperam.
  */
 class NetcineApp : Application(), ImageLoaderFactory {
+    @Volatile private var loader: ImageLoader? = null
+
     override fun onCreate() {
         super.onCreate()
         // Uma falha numa thread de apoio (rede, disco) não precisa fechar o app inteiro:
-        // registra e segue. Erros na thread principal e Errors graves continuam como antes.
+        // registra localmente e segue. Erros na thread principal e Errors graves continuam
+        // como antes; em builds de debug a exceção também é repassada ao Android para não
+        // esconder bugs durante o desenvolvimento.
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             val main = t === android.os.Looper.getMainLooper().thread
-            if (!main && e !is Error) android.util.Log.w("Netcine", "falha em ${t.name}", e)
-            else previous?.uncaughtException(t, e)
+            if (!main && e !is Error) {
+                runCatching { android.util.Log.w("Netcine", "falha em ${t.name}", e) }
+                runCatching {
+                    val f = java.io.File(filesDir, "background_errors.log")
+                    if (f.length() > 256 * 1024) f.delete()
+                    f.appendText("${System.currentTimeMillis()} ${t.name}: ${e.message}\n")
+                }
+                if (BuildConfig.DEBUG) previous?.uncaughtException(t, e)
+            } else {
+                previous?.uncaughtException(t, e)
+            }
         }
         // Diagnóstico leve das fases 1–4: uma linha por amostra no Logcat (tag NetcinePerf).
         PerfMetrics.sink = { msg ->
             runCatching { android.util.Log.d("NetcinePerf", msg) }
         }
         AutoUpdate.schedule(this)
+    }
+
+    /** Limpa capas em memória e em disco (troca de perfil/saída), liberando armazenamento. */
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    fun clearImageCaches() {
+        val l = loader ?: return
+        Thread {
+            runCatching { l.memoryCache?.clear() }
+            runCatching { l.diskCache?.clear() }
+        }.apply {
+            name = "netcine-image-clean"
+            isDaemon = true
+            start()
+        }
     }
 
     override fun newImageLoader(): ImageLoader {
@@ -52,7 +79,7 @@ class NetcineApp : Application(), ImageLoaderFactory {
                 chain.proceed(b.build())
             }
             .build()
-        return ImageLoader.Builder(this)
+        val built = ImageLoader.Builder(this)
             .okHttpClient(client)
             .crossfade(false)
             // Muitos servidores de capas mandam "no-cache"/"no-store": por padrão o Coil
@@ -70,5 +97,7 @@ class NetcineApp : Application(), ImageLoaderFactory {
                     .build()
             }
             .build()
+        loader = built
+        return built
     }
 }

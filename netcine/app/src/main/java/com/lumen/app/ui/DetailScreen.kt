@@ -205,7 +205,9 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
     val t = remember(m, uNow) { vm.target(m) }
     val seasons = remember(m) { vm.seasonsOf(m).filter { it > 0 } }
     val season = if (d.season > 0) d.season else ((t.video?.season ?: 0).takeIf { it > 0 } ?: seasons.firstOrNull() ?: 1)
-    val pool = remember(vm.homeRows) { vm.homeRows.flatMap { it.items } }
+    val pool = remember(vm.homeRows, vm.parentalVersion, vm.parentalSetting()) {
+        vm.allowedMetas(vm.homeRows.flatMap { it.items })
+    }
     // As sugestões cruzam o catálogo inteiro (e podem remover duplicatas): roda fora
     // da thread principal e mostra carregando até chegar, sem prender a abertura.
     var similar by remember(m.id) { mutableStateOf<List<Meta>?>(null) }

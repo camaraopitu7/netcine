@@ -169,8 +169,8 @@ internal fun MenuRow(icon: String, label: String, count: String, onClick: () -> 
 
 @Composable
 private fun ListPage(vm: AppViewModel) {
-    val saved = remember(vm.user?.list) {
-        dedupeMetas((vm.user?.list ?: emptyList()).map { it.toMeta() })
+    val saved = remember(vm.user?.list, vm.parentalVersion, vm.parentalSetting()) {
+        vm.allowedMetas(dedupeMetas((vm.user?.list ?: emptyList()).map { it.toMeta() }))
     }
     var loaded by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { delay(520); loaded = true }
@@ -178,7 +178,7 @@ private fun ListPage(vm: AppViewModel) {
     var sort by remember { mutableStateOf(0) }
     var sortMenu by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf(false) }
-    val started = remember(vm.user?.history) { vm.historyList().map { metaStateKey(it.toMeta()) }.toSet() }
+    val started = remember(vm.user?.history, vm.parentalVersion) { vm.historyList().map { metaStateKey(it.toMeta()) }.toSet() }
     val sortNames = listOf("Sugeridos", "A a Z", "Adicionados primeiro")
     // Filtrar e ordenar a lista só quando algo que muda o resultado muda (e não a cada
     // recomposição da tela, como o relógio de carregamento ou um diálogo).
@@ -319,7 +319,7 @@ private fun ListPage(vm: AppViewModel) {
 
 @Composable
 private fun HistoryPage(vm: AppViewModel) {
-    val hist = remember(vm.user?.history) { vm.historyList() }
+    val hist = remember(vm.user?.history, vm.parentalVersion) { vm.historyList() }
     if (hist.isEmpty()) {
         Text("Seu histórico aparece aqui depois que você assistir alguma coisa.", color = Muted, modifier = Modifier.padding(24.dp))
         return

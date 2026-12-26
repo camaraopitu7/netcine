@@ -53,7 +53,6 @@ import com.lumen.app.ApkDownloader
 import com.lumen.app.AppUpdate
 import com.lumen.app.AppUpdateChecker
 import com.lumen.app.BuildConfig
-import com.lumen.app.SilentInstaller
 import com.lumen.app.UpdateRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -193,7 +192,7 @@ fun UpdateFlowDialog(update: AppUpdate, autoStart: Boolean, onClose: () -> Unit)
         }
     }
 
-    /** Com root, instala sozinho e sem clique; sem root, cai no pop-up manual com o APK pronto. */
+    /** Abre o instalador do Android com o APK já baixado (sempre com confirmação do usuário). */
     fun installSmart() {
         val f = apk ?: run {
             phase = "prompt"
@@ -207,23 +206,8 @@ fun UpdateFlowDialog(update: AppUpdate, autoStart: Boolean, onClose: () -> Unit)
         installerLaunched = false
         needPerm = false
         error = null
-        phase = "installing"
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching { SilentInstaller.installWithRoot(f) }.getOrDefault(false)
-            }
-            if (ok) {
-                AppUpdateChecker.deleteFile(apk)
-                AppUpdateChecker.clearUpdates(ctx)
-                apk = null
-                onClose()
-            } else {
-                // Sem root: o Android sempre pede confirmação, então abre o instalador
-                // do sistema na hora (pedindo antes a permissão de fontes desconhecidas).
-                phase = "ready"
-                launchInstall()
-            }
-        }
+        phase = "ready"
+        launchInstall()
     }
 
     fun startDownload() {

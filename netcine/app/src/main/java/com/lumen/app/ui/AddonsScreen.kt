@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -27,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -79,6 +81,69 @@ fun AddonsScreen(vm: AppViewModel) {
             filter.isEmpty() || normFilter(it.name).contains(filter) ||
                 normFilter(it.description).contains(filter) || normFilter(it.url).contains(filter)
         }
+    }
+
+    // Nada é instalado sem o usuário ver a origem: links stremio://, páginas de
+    // add-on e URLs coladas passam por esta confirmação.
+    vm.pendingInstall?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { vm.cancelPendingInstall() },
+            containerColor = Panel,
+            title = { Text("Instalar add-on de ${pending.host}?") },
+            text = {
+                Text(
+                    buildString {
+                        append(if (pending.external) "Este add-on foi aberto por um link externo.\n\n" else "")
+                        append("Só instale add-ons de fontes em que você confia: eles fornecem catálogos, links de vídeo e metadados ao app.\n\n")
+                        append(pending.url)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.confirmPendingInstall() }, enabled = !vm.installBusy) {
+                    Text("Instalar", color = Gold, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.cancelPendingInstall() }, enabled = !vm.installBusy) {
+                    Text("Cancelar", color = Muted)
+                }
+            },
+        )
+    }
+
+    vm.pendingImport?.let { urls ->
+        AlertDialog(
+            onDismissRequest = { vm.cancelPendingImport() },
+            containerColor = Panel,
+            title = {
+                Text(
+                    if (urls.size == 1) "Instalar add-on importado?"
+                    else "Instalar ${urls.size} add-ons importados?"
+                )
+            },
+            text = {
+                Text(
+                    buildString {
+                        append("Estes links vieram de um arquivo importado. Só instale add-ons de fontes em que você confia: eles fornecem catálogos, links de vídeo e metadados ao app.\n\n")
+                        urls.take(6).forEach { append(it).append('\n') }
+                        if (urls.size > 6) append("… e mais ${urls.size - 6} link(s).")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.confirmPendingImport() }, enabled = !vm.installBusy) {
+                    Text("Instalar", color = Gold, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.cancelPendingImport() }, enabled = !vm.installBusy) {
+                    Text("Cancelar", color = Muted)
+                }
+            },
+        )
     }
 
     LazyColumn(
@@ -139,7 +204,7 @@ fun AddonsScreen(vm: AppViewModel) {
         if (isUrl) {
             item {
                 Button(
-                    onClick = { vm.installAddon(trimmed); text = "" },
+                    onClick = { vm.requestAddonInstall(trimmed); text = "" },
                     enabled = !vm.installBusy,
                     colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color.White),
                     shape = RoundedCornerShape(12.dp),
@@ -194,7 +259,7 @@ fun AddonsScreen(vm: AppViewModel) {
                 store.isEmpty() -> item { Text("Nenhum add-on encontrado.", color = Muted) }
                 else -> items(store.distinctBy { it.url }, key = { it.url }) { e ->
                     DirectoryCard(e, installed = e.url in installedUrls, enabled = !vm.installBusy) {
-                        vm.installAddon(e.url)
+                        vm.requestAddonInstall(e.url)
                     }
                 }
             }

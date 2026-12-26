@@ -10,10 +10,12 @@ import kotlin.math.sqrt
 fun SavedTitle.toMeta() = Titles.localizeMeta(Meta(
     id = id, type = type, name = name, poster = Artwork.poster(poster),
     background = Artwork.background(background), genres = genres, releaseInfo = releaseInfo,
+    ageRating = ageRating,
 ))
 fun WatchEntry.toMeta() = Titles.localizeMeta(Meta(
     id = id, type = type, name = name, poster = Artwork.poster(poster),
     background = Artwork.background(background), genres = genres, releaseInfo = releaseInfo,
+    ageRating = ageRating,
 ))
 
 /** Chave canônica do título guardado, independente do id do add-on de origem. */

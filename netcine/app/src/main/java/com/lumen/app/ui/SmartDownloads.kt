@@ -239,15 +239,16 @@ private fun SmartStepButton(icon: String, enabled: Boolean, onClick: () -> Unit)
 
 @Composable
 private fun SmartFan(vm: AppViewModel, modifier: Modifier = Modifier) {
-    val pool = remember(vm.homeRows, vm.recs) {
-        dedupeMetas((vm.recs + vm.homeRows.flatMap { it.items }).filter { !Artwork.isChannel(it) && it.poster != null })
+    val parentalKey = vm.parentalVersion to vm.parentalSetting()
+    val pool = remember(vm.homeRows, vm.recs, parentalKey) {
+        vm.allowedMetas(dedupeMetas((vm.recs + vm.homeRows.flatMap { it.items }).filter { !Artwork.isChannel(it) && it.poster != null }))
     }
-    val picked: List<Meta> = remember(pool, vm.user?.list, vm.user?.history) {
+    val picked: List<Meta> = remember(pool, vm.user?.list, vm.user?.history, parentalKey) {
         if (pool.size >= 3) pool.take(3) else {
-            val extra = dedupeMetas(
+            val extra = vm.allowedMetas(dedupeMetas(
                 (vm.user?.list.orEmpty().map { it.toMeta() } + vm.historyList().map { it.toMeta() })
                     .filter { !Artwork.isChannel(it) && it.poster != null },
-            )
+            ))
             dedupeMetas(pool + extra).take(3)
         }
     }
@@ -306,7 +307,7 @@ fun SmartSettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
 
             if (vm.smartForYou) {
                 SectionTitle("Espaço reservado")
-                val smartItems = vm.downloadItems().filter { it.smart }
+                val smartItems = vm.smartItems()
                 var usedBytes by remember { mutableStateOf<Long?>(null) }
                 LaunchedEffect(smartItems) {
                     usedBytes = withContext(Dispatchers.IO) {

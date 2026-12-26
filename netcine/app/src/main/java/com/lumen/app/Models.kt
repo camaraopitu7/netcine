@@ -166,6 +166,9 @@ data class SubtitleItem(val lang: String, val url: String)
 
 data class HomeRow(val title: String, val items: List<Meta>)
 
+/** Add-on que aguarda confirmação do usuário antes de ser instalado. */
+data class PendingAddonInstall(val url: String, val host: String, val external: Boolean)
+
 data class PlayRequest(
     val url: String,
     /** Texto do topo do player: nome do filme, ou T2:E5 "Nome" nas séries. */

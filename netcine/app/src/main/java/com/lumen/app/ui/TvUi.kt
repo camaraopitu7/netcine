@@ -273,14 +273,17 @@ fun TvHomeScreen(vm: AppViewModel) {
 @Composable
 private fun TvHomeBody(vm: AppViewModel, type: String?, active: Boolean) {
     val u = vm.user ?: return
+    val parentalKey = vm.parentalVersion to vm.parentalSetting()
     // Fileiras exibidas = curadoria híbrida; homeRows segue como pool na busca etc.
-    val rows = vm.homeFeed
-    val editorialRows = vm.homeRows
+    val rows = remember(vm.homeFeed, u.name, parentalKey) { vm.allowedRows(vm.homeFeed) }
+    val editorialRows = remember(vm.homeRows, u.name, parentalKey) { vm.allowedRows(vm.homeRows) }
     val shownRows = remember(rows, type) {
         if (type == null) rows.filter { r -> r.items.any { !Artwork.isChannel(it) } || r.items.isEmpty() }
         else rows.map { HomeRow(it.title, it.items.filter { m -> m.type == type }) }.filter { it.items.size >= 4 }
     }
-    val ranked = remember(vm.recs, type) { vm.recs.filter { type == null || it.type == type } }
+    val ranked = remember(vm.recs, type, u.name, parentalKey) {
+        vm.allowedMetas(vm.recs).filter { type == null || it.type == type }
+    }
     val hasTaste = Recs.hasTaste(u)
     val hero = remember(ranked, shownRows, hasTaste) {
         val editorial = shownRows.firstOrNull { HomeCurator.isTrending(it) }
@@ -295,10 +298,10 @@ private fun TvHomeBody(vm: AppViewModel, type: String?, active: Boolean) {
                 ?: editorial
         }
     }
-    val cont = remember(u.history, type) { vm.continueList().filter { type == null || it.type == type } }
+    val cont = remember(u.history, type, parentalKey) { vm.continueList().filter { type == null || it.type == type } }
     val contUnique = remember(cont) { cont.distinctBy { it.key } }
-    val next = remember(vm.homePicks, type) {
-        vm.homePicks.filter { type == null || it.type == type }.take(18)
+    val next = remember(vm.homePicks, type, parentalKey) {
+        vm.allowedMetas(vm.homePicks).filter { type == null || it.type == type }.take(18)
     }
     val feedPending = !vm.homeFeedReady && editorialRows.isNotEmpty()
     HomePreload(rows, ranked)
@@ -484,8 +487,9 @@ private fun TvHero(m: Meta, vm: AppViewModel, focus: FocusRequester) {
 
 @Composable
 fun TvSearchScreen(vm: AppViewModel) {
-    val pool = remember(vm.homeRows) {
-        vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) }
+    val parentalKey = vm.parentalVersion to vm.parentalSetting()
+    val pool = remember(vm.homeRows, parentalKey) {
+        vm.allowedMetas(vm.homeRows.flatMap { it.items }).filter { !Artwork.isChannel(it) }
     }
     val genres = remember(pool) {
         pool.flatMap { it.genres }.map { it.trim() }.filter { it.isNotEmpty() }
@@ -494,8 +498,8 @@ fun TvSearchScreen(vm: AppViewModel) {
     // Guarda o gênero escolhido ao trocar de aba (e em mudanças de configuração).
     var genre by rememberSaveable { mutableStateOf("") }
     val query = vm.query
-    val results = vm.results
-    val recs = vm.recs
+    val results = remember(vm.results, parentalKey) { vm.allowedMetas(vm.results) }
+    val recs = remember(vm.recs, parentalKey) { vm.allowedMetas(vm.recs) }
     // Calculado só quando algo muda (antes refazia o filtro e o distinctBy a cada letra digitada).
     val shown: List<Meta> = remember(query, genre, pool, results, recs) {
         when {
@@ -609,10 +613,13 @@ private fun TvKey(label: String, modifier: Modifier, onClick: () -> Unit) {
 @Composable
 fun TvMyNetcine(vm: AppViewModel) {
     val u = vm.user ?: return
-    val list = remember(u.list) { dedupeMetas(u.list.reversed().map { it.toMeta() }) }
-    val cont = remember(u.history) { vm.continueList() }
-    val hist = remember(u.history) { vm.historyList().take(20) }
-    val liked = remember(u.ratedTitles, u.ratings) { u.ratedTitles.filter { u.ratingFor(it.toMeta()) > 0 } }
+    val parentalKey = vm.parentalVersion to vm.parentalSetting()
+    val list = remember(u.list, parentalKey) { vm.allowedMetas(dedupeMetas(u.list.reversed().map { it.toMeta() })) }
+    val cont = remember(u.history, parentalKey) { vm.continueList() }
+    val hist = remember(u.history, parentalKey) { vm.historyList().take(20) }
+    val liked = remember(u.ratedTitles, u.ratings, parentalKey) {
+        vm.allowedMetas(u.ratedTitles.filter { u.ratingFor(it.toMeta()) > 0 })
+    }
     val likedMetas = remember(liked) { dedupeMetas(liked.map { it.toMeta() }) }
     val contUnique = remember(cont) { cont.distinctBy { it.key } }
     val histUnique = remember(hist) { hist.distinctBy { it.key } }
@@ -807,7 +814,9 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     val eps = remember(m, season) { vm.sortedVideos(m).filter { it.season == season && season > 0 } }
     val inList = vm.inList(m)
     val rating = vm.ratingOf(m)
-    val pool = remember(vm.homeRows) { vm.homeRows.flatMap { it.items } }
+    val pool = remember(vm.homeRows, vm.parentalVersion, vm.parentalSetting()) {
+        vm.allowedMetas(vm.homeRows.flatMap { it.items })
+    }
     // Semelhanças cruzam o catálogo: calcula fora da thread principal.
     var similar by remember(m.id) { mutableStateOf<List<Meta>?>(null) }
     LaunchedEffect(m.id, pool) {

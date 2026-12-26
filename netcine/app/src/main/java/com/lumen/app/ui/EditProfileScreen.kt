@@ -168,6 +168,7 @@ private fun EditProfileScreenContent(
             ProfilePrefs.setSubStyle(n, subStyle)
             ProfilePrefs.setGameId(n, gameIdInput.ifBlank { ProfilePrefs.defaultGameId(n) })
             ProfilePrefs.setParental(n, parental)
+            vm.refreshParental()
             ProfilePrefs.setDisplayLang(n, displayLang)
             val uri = pendingPhotoUri
             if (uri != null) {
@@ -467,7 +468,10 @@ private fun EditProfileScreenContent(
             listOf(Triple("Classificação indicativa", PARENTAL_OPTS, parental)),
             onPick = { _, k ->
                 parental = k
-                if (!create) ProfilePrefs.setParental(name, k)
+                if (!create) {
+                    ProfilePrefs.setParental(name, k)
+                    vm.refreshParental()
+                }
             },
             onClose = { dlg = null },
         )

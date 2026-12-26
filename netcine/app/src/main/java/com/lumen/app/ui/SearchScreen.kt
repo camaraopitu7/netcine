@@ -186,17 +186,19 @@ fun SearchScreen(vm: AppViewModel) {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
-    val pool = remember(vm.homeRows) {
-        vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) }
+    val parentalKey = vm.parentalVersion to vm.parentalSetting()
+    val pool = remember(vm.homeRows, u.name, parentalKey) {
+        vm.allowedMetas(vm.homeRows.flatMap { it.items }).filter { !Artwork.isChannel(it) }
     }
     // Recomendações estáveis da sessão, adaptadas ao consumo/buscas recentes.
     // Lista ampliada (era 12): mais que o dobro para rolar sem parar cedo.
-    val suggestions = remember(vm.recs) { vm.recs.take(28) }
+    val suggestions = remember(vm.recs, u.name, parentalKey) { vm.allowedMetas(vm.recs).take(28) }
+    val visibleResults = remember(vm.results, u.name, parentalKey) { vm.allowedMetas(vm.results) }
     // Monta as fileiras fora da thread principal: dedupe e localização de títulos
     // são custosos e não podem travar a digitação nem a rolagem.
     val rows by produceState(
         initialValue = emptyList<SearchRow>(),
-        key1 = vm.results,
+        key1 = visibleResults,
         key2 = pool,
     ) {
         // Cada add-on responde em um instante; espera as respostas se assentarem
@@ -204,7 +206,7 @@ fun SearchScreen(vm: AppViewModel) {
         // cada uma delas. A falha de um caso isolado nunca deixa a tela vazia.
         delay(120)
         value = withContext(Dispatchers.Default) {
-            runCatching { buildRows(vm.results, pool) }.getOrElse { fallbackRows(vm.results) }
+            runCatching { buildRows(visibleResults, pool) }.getOrElse { fallbackRows(visibleResults) }
         }
     }
     // A lista já sai sem títulos repetidos; guardar evita refazer o distinct a
@@ -399,10 +401,10 @@ fun SearchScreen(vm: AppViewModel) {
                 }
             } else {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 130.dp)) {
-                    if (vm.searching && vm.results.isEmpty()) item {
+                    if (vm.searching && visibleResults.isEmpty()) item {
                         Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Gold) }
                     }
-                    if (vm.searched && !vm.searching && vm.results.isEmpty()) item {
+                    if (vm.searched && !vm.searching && visibleResults.isEmpty()) item {
                         Text("Nada encontrado para “${vm.query}”.", color = Muted, modifier = Modifier.padding(13.dp).padding(top = 12.dp))
                     }
                     items(uniqueRows, key = { "row_" + it.title }, contentType = { "category" }) { row ->

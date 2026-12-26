@@ -1,12 +1,8 @@
 package com.lumen.app
 
 import android.content.Context
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.IOException
 
 /** Um título guardado em "Minha lista". */
 data class SavedTitle(
@@ -17,6 +13,8 @@ data class SavedTitle(
     val background: String?,
     val genres: List<String>,
     val releaseInfo: String? = null,
+    /** Classificação indicativa, para o controle parental também filtrar listas e histórico. */
+    val ageRating: String? = null,
 )
 
 /** Onde o usuário parou em um filme ou episódio. */
@@ -36,6 +34,7 @@ data class WatchEntry(
     val t: Long,              // quando foi assistido por último
     val done: Boolean,
     val releaseInfo: String? = null,
+    val ageRating: String? = null,
 )
 
 /** Tudo o que pertence a um nome de usuário. */
@@ -64,7 +63,7 @@ data class UserData(
     fun canonicalized(): UserData {
         fun normSaved(src: List<SavedTitle>): List<SavedTitle> =
             dedupeMetas(src.filter { !ContentFilter.isGame(it.id, it.name) }.map { it.toMeta() })
-                .map { SavedTitle(it.id, it.type, it.name, it.poster, it.background, it.genres, it.releaseInfo) }
+                .map { SavedTitle(it.id, it.type, it.name, it.poster, it.background, it.genres, it.releaseInfo, it.ageRating) }
 
         val byOld = HashMap<String, Meta>()
         fun remember(key: String, m: Meta) {
@@ -140,7 +139,8 @@ data class UserData(
                 arr.put(
                     JSONObject().put("id", s.id).put("type", s.type).put("name", s.name)
                         .put("poster", s.poster ?: JSONObject.NULL).put("background", s.background ?: JSONObject.NULL)
-                        .put("genres", JSONArray(s.genres)).put("releaseInfo", s.releaseInfo ?: JSONObject.NULL),
+                        .put("genres", JSONArray(s.genres)).put("releaseInfo", s.releaseInfo ?: JSONObject.NULL)
+                        .put("ageRating", s.ageRating ?: JSONObject.NULL),
                 )
             }
             return arr
@@ -155,7 +155,8 @@ data class UserData(
                     .put("poster", e.poster ?: JSONObject.NULL).put("background", e.background ?: JSONObject.NULL)
                     .put("genres", JSONArray(e.genres)).put("season", e.season).put("episode", e.episode)
                     .put("epTitle", e.epTitle).put("pos", e.pos).put("dur", e.dur).put("t", e.t).put("done", e.done)
-                    .put("releaseInfo", e.releaseInfo ?: JSONObject.NULL),
+                    .put("releaseInfo", e.releaseInfo ?: JSONObject.NULL)
+                    .put("ageRating", e.ageRating ?: JSONObject.NULL),
             )
         }
         o.put("history", h)
@@ -176,6 +177,7 @@ data class UserData(
                     s.str("poster"), s.str("background"),
                     s.optJSONArray("genres")?.strList() ?: emptyList(),
                     s.str("releaseInfo"),
+                    s.str("ageRating"),
                 )
             }
             val trailers = ArrayList<SavedTitle>()
@@ -190,6 +192,7 @@ data class UserData(
                     s.str("poster"), s.str("background"),
                     s.optJSONArray("genres")?.strList() ?: emptyList(),
                     s.str("releaseInfo"),
+                    s.str("ageRating"),
                 )
             }
             val ratedTitles = ArrayList<SavedTitle>()
@@ -204,6 +207,7 @@ data class UserData(
                     s.str("poster"), s.str("background"),
                     s.optJSONArray("genres")?.strList() ?: emptyList(),
                     s.str("releaseInfo"),
+                    s.str("ageRating"),
                 )
             }
             val hist = LinkedHashMap<String, WatchEntry>()
@@ -230,6 +234,7 @@ data class UserData(
                     t = e.optLong("t", 0L),
                     done = e.optBoolean("done", false),
                     releaseInfo = e.str("releaseInfo"),
+                    ageRating = e.str("ageRating"),
                 )
             }
             return UserData(
@@ -305,46 +310,5 @@ class UserStore(context: Context) {
         if (!exists) e.putString("users", JSONArray(users).toString())
         e.apply()
         return true
-    }
-
-    // ---- servidor de sincronização (Supabase), opcional
-    var serverUrl: String
-        get() = prefs.getString("srv_url", "") ?: ""
-        set(v) { prefs.edit().putString("srv_url", v.trim().trimEnd('/')).apply() }
-
-    var serverKey: String
-        get() = prefs.getString("srv_key", "") ?: ""
-        set(v) { prefs.edit().putString("srv_key", v.trim()).apply() }
-
-    val syncConfigured: Boolean get() = serverUrl.startsWith("http") && serverKey.length > 20
-}
-
-/** Sincronização com uma tabela `netcine_users` no Supabase (ver README). */
-class Sync(private val store: UserStore) {
-    private fun req(path: String) = Request.Builder()
-        .url(store.serverUrl + "/rest/v1/" + path)
-        .header("apikey", store.serverKey)
-        .header("Authorization", "Bearer " + store.serverKey)
-
-    /** null = esse nome ainda não existe no servidor. Lança exceção se não conseguir falar com o servidor. */
-    fun fetch(name: String): UserData? {
-        val r = req("netcine_users?username=eq.${android.net.Uri.encode(name.lowercase())}&select=data").get().build()
-        Http.client.newCall(r).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("Servidor respondeu ${resp.code}")
-            val arr = JSONArray(resp.body?.string() ?: "[]")
-            val data = arr.optJSONObject(0)?.optJSONObject("data") ?: return null
-            return UserData.fromJson(data, name)
-        }
-    }
-
-    fun push(u: UserData) {
-        val body = JSONObject().put("username", u.name.lowercase()).put("data", u.toJson()).toString()
-        val r = req("netcine_users?on_conflict=username")
-            .header("Prefer", "resolution=merge-duplicates,return=minimal")
-            .post(body.toRequestBody("application/json".toMediaType()))
-            .build()
-        Http.client.newCall(r).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("Servidor respondeu ${resp.code}")
-        }
     }
 }

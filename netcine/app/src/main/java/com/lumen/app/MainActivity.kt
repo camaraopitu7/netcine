@@ -135,13 +135,6 @@ class MainActivity : ComponentActivity() {
         // (Na edição de televisão não há transmissão: o vídeo já está na tela.)
         if (!BuildConfig.TV) com.lumen.app.cast.Cast.init(this)
         if (savedInstanceState == null) handleIntent(intent)
-        // Android 13+: sem esta permissão o Android esconde o aviso de "atualização
-        // pronta para instalar" que o serviço em segundo plano manda.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 9101)
-        }
     }
 
     override fun onResume() {

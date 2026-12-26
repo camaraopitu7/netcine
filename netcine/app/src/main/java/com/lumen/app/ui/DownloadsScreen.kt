@@ -1,5 +1,10 @@
 package com.lumen.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
@@ -37,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -47,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.unit.sp
 import com.lumen.app.AppViewModel
 import com.lumen.app.Artwork
@@ -125,6 +132,17 @@ internal fun fmtGb(v: Float): String = String.format(Locale("pt", "BR"), "%.1f",
  */
 @Composable
 fun DownloadsScreen(vm: AppViewModel, onBack: () -> Unit) {
+    // A permissão de notificação é pedida no contexto certo (ao abrir Downloads),
+    // não em toda abertura do app; sem ela o download continua, só não avisa.
+    val ctx = LocalContext.current
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     // Subpáginas deslizam como as outras telas do app (entram pela direita, voltam pela esquerda).
     AnimatedContent(
         targetState = vm.dlSub,
@@ -181,7 +199,7 @@ internal fun ScreenHeader(title: String, onBack: () -> Unit, cast: Boolean = tru
 @Composable
 private fun DownloadsMain(vm: AppViewModel, onBack: () -> Unit) {
     // Observa o mapa de downloads: só recompõe quando algum item realmente muda.
-    val all by remember { derivedStateOf { vm.downloadItems() } }
+    val all by remember { derivedStateOf { vm.visibleDownloadItems() } }
     val manual = remember(all) { groupDownloads(all.filter { !it.smart }) }
     val smart = remember(all) { groupDownloads(all.filter { it.smart }) }
     var editing by remember { mutableStateOf(false) }
@@ -355,7 +373,7 @@ private fun GroupRow(vm: AppViewModel, g: DlGroup, editing: Boolean) {
 private fun TitleDownloads(vm: AppViewModel, id: String, onBack: () -> Unit) {
     val items by remember(id) {
         derivedStateOf {
-            vm.downloadItems().filter { it.id == id || metaStateKey(it.toMeta()) == id }
+            vm.visibleDownloadItems().filter { it.id == id || metaStateKey(it.toMeta()) == id }
                 .sortedWith(compareBy({ it.season }, { it.episode }))
         }
     }
@@ -417,15 +435,16 @@ private fun TitleDownloads(vm: AppViewModel, id: String, onBack: () -> Unit) {
 /** Três pôsteres em leque sobre o círculo. */
 @Composable
 internal fun Fan(vm: AppViewModel, scale: Float = 1f) {
-    val pool = remember(vm.homeRows, vm.recs) {
-        dedupeMetas((vm.recs + vm.homeRows.flatMap { it.items }).filter { !Artwork.isChannel(it) && it.poster != null })
+    val parentalKey = vm.parentalVersion to vm.parentalSetting()
+    val pool = remember(vm.homeRows, vm.recs, parentalKey) {
+        vm.allowedMetas(dedupeMetas((vm.recs + vm.homeRows.flatMap { it.items }).filter { !Artwork.isChannel(it) && it.poster != null }))
     }
-    val picked: List<Meta> = remember(pool, vm.user?.list, vm.user?.history) {
+    val picked: List<Meta> = remember(pool, vm.user?.list, vm.user?.history, parentalKey) {
         if (pool.size >= 3) pool.take(3) else {
-            val extra = dedupeMetas(
+            val extra = vm.allowedMetas(dedupeMetas(
                 (vm.user?.list.orEmpty().map { it.toMeta() } + vm.historyList().map { it.toMeta() })
                     .filter { !Artwork.isChannel(it) && it.poster != null },
-            )
+            ))
             dedupeMetas(pool + extra).take(3)
         }
     }

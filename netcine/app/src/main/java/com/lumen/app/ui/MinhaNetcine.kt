@@ -77,17 +77,18 @@ private const val RECENT_RATIO = 16f / 9f
 @Composable
 fun MinhaNetcineHome(vm: AppViewModel) {
     val u = vm.user ?: return
-    val pool = remember(vm.homeRows) {
-        vm.homeRows.flatMap { it.items }.filter { !Artwork.isChannel(it) }
+    val parentalKey = vm.parentalVersion to vm.parentalSetting()
+    val pool = remember(vm.homeRows, u.name, parentalKey) {
+        vm.allowedMetas(vm.homeRows.flatMap { it.items }).filter { !Artwork.isChannel(it) }
     }
     // Listas derivadas do histórico só mudam quando o histórico muda de fato.
-    val history = remember(u.history) { vm.historyList() }
-    val cont = remember(u.history) { vm.continueList() }
+    val history = remember(u.history, parentalKey) { vm.historyList() }
+    val cont = remember(u.history, parentalKey) { vm.continueList() }
     val contUnique = remember(cont) { cont.distinctBy { it.key } }
     val historyUnique = remember(history) { history.take(12).distinctBy { it.key } }
 
     // Títulos que o usuário curtiu ou amou (avaliação 1 ou 2), com capa de onde der para achar.
-    val liked = remember(pool, u.ratedTitles, u.list, u.ratings, history) {
+    val liked = remember(pool, u.ratedTitles, u.list, u.ratings, history, parentalKey) {
         val known = HashMap<String, Meta>()
         fun putKnown(m: Meta) {
             known.putIfAbsent(metaStateKey(m), m)
@@ -97,12 +98,12 @@ fun MinhaNetcineHome(vm: AppViewModel) {
         u.ratedTitles.forEach { putKnown(it.toMeta()) }
         u.list.forEach { putKnown(it.toMeta()) }
         history.forEach { putKnown(it.toMeta()) }
-        dedupeMetas(
+        vm.allowedMetas(dedupeMetas(
             u.ratings.filterValues { it > 0 }.keys
                 .mapNotNull { known[normalizeStateKey(it)] ?: known[it] },
-        )
+        ))
     }
-    val saved = remember(u.list) { dedupeMetas(u.list.map { it.toMeta() }) }
+    val saved = remember(u.list, parentalKey) { vm.allowedMetas(dedupeMetas(u.list.map { it.toMeta() })) }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         // O cabeçalho do perfil fica fixo no topo; só o conteúdo abaixo rola.
@@ -183,7 +184,7 @@ fun MinhaNetcineHome(vm: AppViewModel) {
             }
         }
 
-        val behind = remember(vm.recs) { vm.recs.take(6) }
+        val behind = remember(vm.recs, parentalKey) { vm.allowedMetas(vm.recs).take(6) }
         if (behind.isNotEmpty()) {
             Heading("Conheça os bastidores")
             Text(

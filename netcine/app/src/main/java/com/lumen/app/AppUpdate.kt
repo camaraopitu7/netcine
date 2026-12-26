@@ -43,6 +43,8 @@ data class AppUpdate(
     val htmlUrl: String,
     val assetName: String,
     val size: Long,
+    /** SHA-256 publicado pelo release (SHA256SUMS.txt); nulo em releases antigos. */
+    val sha256: String? = null,
 )
 
 /** Estado em memória compartilhado entre a tela e o serviço de atualização em segundo plano. */
@@ -217,12 +219,50 @@ object AppUpdateChecker {
                 UpdateCheck.UpToDate
             } else {
                 val assetName = if (BuildConfig.TV) "Netcine-TV-$version.apk" else "Netcine-Android-$version.apk"
-                val apkUrl = "$REPO/releases/download/${rel.tag}/$assetName"
-                UpdateCheck.Found(AppUpdate(version, apkUrl, rel.htmlUrl, assetName, 0L))
+                val base = "$REPO/releases/download/${rel.tag}"
+                val apkUrl = "$base/$assetName"
+                val sha256 = fetchChecksum("$base/SHA256SUMS.txt", assetName)
+                UpdateCheck.Found(AppUpdate(version, apkUrl, rel.htmlUrl, assetName, 0L, sha256))
             }
         } catch (_: Throwable) {
             UpdateCheck.Failed
         }
+    }
+
+    /** Lê o SHA-256 do APK em SHA256SUMS.txt (formato do `sha256sum`). Nulo se ausente/inválido. */
+    private fun fetchChecksum(url: String, assetName: String): String? {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Netcine/${BuildConfig.VERSION_NAME}")
+                .build()
+            client.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) return null
+                val text = r.body?.string().orEmpty().take(64 * 1024)
+                val lineRe = Regex("""^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$""")
+                text.lineSequence().mapNotNull { lineRe.find(it.trim()) }.firstOrNull { m ->
+                    m.groupValues[2].trim() == assetName
+                }?.groupValues?.get(1)?.lowercase()
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** SHA-256 em streaming (não carrega o APK inteiro na memória). */
+    fun sha256Of(file: File): String? = try {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        md.digest().joinToString("") { "%02x".format(it) }
+    } catch (_: Throwable) {
+        null
     }
 
     suspend fun check(ctx: Context, respectIgnored: Boolean = true, force: Boolean = false): AppUpdate? =
@@ -258,6 +298,12 @@ object AppUpdateChecker {
         val f = apkFile(ctx, update.version)
         if (!f.exists() || f.length() <= 0L) return null
         if (update.size > 0 && f.length() != update.size) return null
+        val expected = update.sha256
+        if (!expected.isNullOrBlank() && !expected.equals(sha256Of(f), ignoreCase = true)) {
+            // Arquivo trocado ou corrompido: apaga e baixa de novo.
+            deleteFile(f)
+            return null
+        }
         if (!isTrustedApk(ctx, f, update.version)) {
             // Arquivo corrompido ou trocado: apaga e baixa de novo.
             deleteFile(f)
@@ -367,34 +413,6 @@ object AppUpdateChecker {
 }
 
 /**
- * Instalação silenciosa em segundo plano em aparelhos com root: copia o APK para
- * um local legível pelo instalador do sistema e roda `pm install -r -d`. Quando
- * funciona, o Android troca o app e mata o processo antigo: na próxima abertura
- * a pessoa já está na versão nova, sem tocar em nada. Sem root, retorna false e
- * o fluxo normal (notificação/instalador ao abrir) assume.
- */
-object SilentInstaller {
-    fun installWithRoot(file: File): Boolean {
-        if (!file.exists() || file.length() <= 0L) return false
-        val escaped = file.absolutePath.replace("'", "'\\''")
-        val script = "cp '$escaped' /data/local/tmp/netcine_update.apk && " +
-            "chmod 644 /data/local/tmp/netcine_update.apk && " +
-            "pm install -r -d /data/local/tmp/netcine_update.apk; " +
-            "rc=\$?; rm -f /data/local/tmp/netcine_update.apk; exit \$rc"
-        return runCatching {
-            val p = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
-            val finished = p.waitFor(60, TimeUnit.SECONDS)
-            if (!finished) {
-                p.destroyForcibly()
-                return@runCatching false
-            }
-            val out = p.inputStream.bufferedReader().use { it.readText() }
-            p.exitValue() == 0 && out.contains("Success", ignoreCase = true)
-        }.getOrDefault(false)
-    }
-}
-
-/**
  * Baixa o APK da atualização em streaming, reportando bytes reais (baixado/total).
  * [cancel] cancela a chamada e apaga o arquivo parcial; falhas também apagam tudo.
  */
@@ -469,7 +487,16 @@ class ApkDownloader(private val ctx: Context) {
                     tmp.copyTo(out, overwrite = true)
                     runCatching { tmp.delete() }
                 }
-                // Confere pacote, versão e assinatura antes de dar o download por pronto.
+                // Confere integridade (SHA-256 do release, quando publicado),
+                // pacote, versão e assinatura antes de dar o download por pronto.
+                val expected = update.sha256
+                if (!expected.isNullOrBlank()) {
+                    val actual = AppUpdateChecker.sha256Of(out)
+                    if (!expected.equals(actual, ignoreCase = true)) {
+                        runCatching { out.delete() }
+                        throw IOException("O checksum do APK não confere")
+                    }
+                }
                 if (!AppUpdateChecker.isTrustedApk(ctx, out, update.version)) {
                     runCatching { out.delete() }
                     throw IOException("O APK baixado não é uma atualização assinada do Netcine")
@@ -486,30 +513,55 @@ class ApkDownloader(private val ctx: Context) {
     }
 }
 
-/** Aviso (segundo plano) de que a nova versão já foi baixada e está pronta para instalar. */
+/** Avisos do atualizador: nova versão disponível (para baixar no app) ou já baixada. */
 object UpdateNotifier {
     private const val CHANNEL = "netcine_update"
-    private const val NOTIF_ID = 9001
+    private const val NOTIF_READY_ID = 9001
+    private const val NOTIF_AVAILABLE_ID = 9002
 
-    fun notifyReady(ctx: Context, update: AppUpdate, file: File) {
+    private fun channel(ctx: Context): NotificationManager? {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return
-        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        ) return null
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL, "Atualizações do aplicativo", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "Avisa quando uma nova versão do NetCine está pronta para instalar."
+                    description = "Avisa quando há uma nova versão do Netcine para baixar ou instalar."
                 },
             )
         }
+        return nm
+    }
+
+    private fun launchIntent(ctx: Context, version: String?, openInstaller: Boolean): PendingIntent {
         val launch = Intent(ctx, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            .putExtra("install_update", update.version)
-        val pi = PendingIntent.getActivity(
-            ctx, 77, launch,
+        if (openInstaller) launch.putExtra("install_update", version)
+        return PendingIntent.getActivity(
+            ctx, if (openInstaller) 77 else 78, launch,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+    }
+
+    /** Avisa que há atualização; o download e a instalação acontecem com o app aberto. */
+    fun notifyAvailable(ctx: Context, update: AppUpdate) {
+        val nm = channel(ctx) ?: return
+        val pi = launchIntent(ctx, null, openInstaller = false)
+        val n = NotificationCompat.Builder(ctx, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Atualização disponível")
+            .setContentText("NetCine V${update.version} está disponível. Toque para baixar e instalar.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        runCatching { nm.notify(NOTIF_AVAILABLE_ID, n) }
+    }
+
+    fun notifyReady(ctx: Context, update: AppUpdate, file: File) {
+        val nm = channel(ctx) ?: return
+        val pi = launchIntent(ctx, update.version, openInstaller = true)
         val n = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("Atualização disponível")
@@ -518,11 +570,16 @@ object UpdateNotifier {
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
-        runCatching { nm.notify(NOTIF_ID, n) }
+        runCatching { nm.notify(NOTIF_READY_ID, n) }
     }
 }
 
-/** Serviço agendado pelo JobScheduler: verifica o GitHub, baixa e tenta instalar em segundo plano. */
+/**
+ * Serviço agendado pelo JobScheduler: verifica o GitHub em segundo plano e avisa
+ * quando há atualização. O download do APK NÃO acontece aqui (JobService pode ser
+ * interrompido no meio e instalar com root não é aceitável); ele roda com o app
+ * aberto, onde há tempo e o usuário confirma a instalação pelo instalador do Android.
+ */
 class UpdateJobService : JobService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var work: Job? = null
@@ -539,18 +596,12 @@ class UpdateJobService : JobService() {
                 when (val res = AppUpdateChecker.checkDetailed(ctx, respectIgnored = true, force = true)) {
                     is UpdateCheck.Found -> {
                         val found = res.update
-                        if (AppUpdateChecker.autoUpdateEnabled(ctx)) {
-                            val file = AppUpdateChecker.findDownloaded(ctx, found)
-                                ?: ApkDownloader(ctx).download(found) { _, _ -> }
-                            if (AppUpdateChecker.autoUpdateEnabled(ctx)) {
-                                if (UpdateRuntime.appResumed || UpdateRuntime.dialogActive) {
-                                    // O APK fica pronto no cache; ao abrir, o app abre o instalador.
-                                } else if (SilentInstaller.installWithRoot(file)) {
-                                    runCatching { if (file.exists()) file.delete() }
-                                } else {
-                                    UpdateNotifier.notifyReady(ctx, found, file)
-                                }
-                            }
+                        if (AppUpdateChecker.autoUpdateEnabled(ctx) &&
+                            !UpdateRuntime.appResumed && !UpdateRuntime.dialogActive
+                        ) {
+                            val ready = AppUpdateChecker.findDownloaded(ctx, found)
+                            if (ready != null) UpdateNotifier.notifyReady(ctx, found, ready)
+                            else UpdateNotifier.notifyAvailable(ctx, found)
                         }
                     }
                     UpdateCheck.Failed -> ok = false
