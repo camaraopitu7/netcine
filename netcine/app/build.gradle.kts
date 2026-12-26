@@ -28,6 +28,10 @@ fun envString(name: String): String {
     val raw = System.getenv(name).orEmpty()
     return "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 }
+
+// Keystore de produção (fora do controle de versão): usado pelo release e validado
+// no taskGraph, que falha se algum build release for pedido sem chave/segredos.
+val chave = file(System.getenv("NETCINE_KEYSTORE") ?: "${rootProject.projectDir}/keystore/netcine.p12")
 val extractTorrentNative = tasks.register<Copy>("extractTorrentNative") {
     if (!emulatorTestAbi) {
         // Provider resolvido só na execução, depois das dependências declaradas.
@@ -90,8 +94,7 @@ android {
     // Assinatura fixa: com a mesma chave em todas as versões, o Android instala
     // a atualização por cima da anterior e mantém listas, histórico e downloads.
     // No GitHub Actions a chave vem dos segredos do repositório; localmente, de
-    // keystore/netcine.p12 (fora do controle de versão).
-    val chave = file(System.getenv("NETCINE_KEYSTORE") ?: "${rootProject.projectDir}/keystore/netcine.p12")
+    // keystore/netcine.p12 (fora do controle de versão). O caminho vem de `chave`.
     if (chave.exists()) {
         signingConfigs {
             create("netcine") {
