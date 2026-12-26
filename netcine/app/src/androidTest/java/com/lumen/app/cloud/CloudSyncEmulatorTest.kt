@@ -232,7 +232,7 @@ class CloudSyncEmulatorTest {
                 prefs = defaults,
             ),
         )
-        val pull = devB.sync(uid, source = "device-2")
+        val pull = runBlocking { devB.sync(uid, source = "device-2") }
         assertFalse("perfil não foi excluído", pull.detached)
         val snapB = devB.snapshot
         assertTrue("B recebe lista de A", snapB.userData.list.any { it.id == "tt-sync-001" })
@@ -259,7 +259,7 @@ class CloudSyncEmulatorTest {
             ),
             prefs = snapB.prefs + ("sub" to "en"),
         )
-        val pushed = devB.sync(uid, source = "device-2")
+        val pushed = runBlocking { devB.sync(uid, source = "device-2") }
         assertFalse(pushed.detached)
         val boolTrue = Regex("\"booleanValue\"\\s*:\\s*true")
         CloudEmu.awaitUntil("B envia itens para a nuvem", 30_000) {
@@ -356,7 +356,7 @@ class CloudSyncEmulatorTest {
                 prefs = defaults,
             ),
         )
-        devB.sync(uid, source = "device-2")
+        runBlocking { devB.sync(uid, source = "device-2") }
         val bHistory = devB.snapshot.userData.history
         assertTrue("B precisa ter recebido o histórico base", bHistory.isNotEmpty())
         val doneEntry = baseEntry.copy(
@@ -371,7 +371,7 @@ class CloudSyncEmulatorTest {
                 history = bHistory.mapValues { (_, e) -> if (e.id == "tt-conf-001") doneEntry else e },
             ),
         )
-        devB.sync(uid, source = "device-2")
+        runBlocking { devB.sync(uid, source = "device-2") }
         val boolTrue = Regex("\"booleanValue\"\\s*:\\s*true")
         CloudEmu.awaitUntil("B grava o filme concluído", 30_000) {
             CloudEmu.ownerProfileDump(uid, pid).contains(boolTrue)
@@ -439,7 +439,7 @@ class CloudSyncEmulatorTest {
                 prefs = CloudSchema.PREFERENCE_KEYS.associateWith { CloudSchema.defaultPreference(it) },
             ),
         )
-        remoteBia.sync(uid, source = "device-2")
+        runBlocking { remoteBia.sync(uid, source = "device-2") }
         awaitRemoteProfile(uid, biaId)
         CloudEmu.onMain { m.importProfile(biaId, anaId) }
         CloudEmu.awaitUntil("import em perfil com PIN bloqueado", 15_000) {
@@ -458,7 +458,7 @@ class CloudSyncEmulatorTest {
                 prefs = CloudSchema.PREFERENCE_KEYS.associateWith { CloudSchema.defaultPreference(it) },
             ),
         )
-        remoteCarla.sync(uid, source = "device-2")
+        runBlocking { remoteCarla.sync(uid, source = "device-2") }
         awaitRemoteProfile(uid, carlaId)
         CloudEmu.onMain { m.importProfile(carlaId, anaId) }
         CloudEmu.awaitUntil("perfil Carla importado", 30_000) {

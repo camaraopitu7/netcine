@@ -11,3 +11,6 @@ google-services.json
 firebase-debug.log
 firestore-debug.log
 ui-debug.log
+
+# Dependências npm dos testes Firebase (instaladas no CI com npm ci).
+node_modules/

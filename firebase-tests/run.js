@@ -180,7 +180,8 @@ async function runFirestoreTests() {
     await assertSucceeds(setDoc(doc(dbA, profilePath(UID_A)), profileDoc(UID_A, { name: 'Maria Clara' })));
     // B pode ter um segundo perfil próprio, mas continua sem acesso ao caminho de A.
     const dbB2 = firestoreFor(UID_B);
-    await assertSucceeds(setDoc(doc(dbB2, profilePath(UID_B)), profileDoc(UID_B, {}, PROFILE_ID_2)));
+    await assertSucceeds(setDoc(doc(dbB2, profilePath(UID_B, PROFILE_ID_2)), profileDoc(UID_B, {}, PROFILE_ID_2)));
+    await assertSucceeds(getDoc(doc(dbB2, profilePath(UID_B, PROFILE_ID_2))));
     await assertFails(getDoc(doc(dbB2, profilePath(UID_A))));
   });
 
@@ -464,7 +465,15 @@ async function runAuthTests() {
   });
 
   await test('auth: redefinição de senha anti-enumeração e exclusão de conta', async () => {
-    await sendPasswordResetEmail(auth, `inexistente-${unique}@example.com`);
+    // O Auth Emulator responde auth/user-not-found para conta inexistente; o app
+    // traduz esse código em sucesso (anti-enumeração). O teste aceita o sucesso do
+    // emulador ou exatamente esse código, nunca outro erro.
+    try {
+      await sendPasswordResetEmail(auth, `inexistente-${unique}@example.com`);
+    } catch (error) {
+      assert.strictEqual(error.code, 'auth/user-not-found');
+    }
+    await sendPasswordResetEmail(auth, email);
     // Reautenticação e exclusão do usuário atual (mesmo fluxo do app).
     const user = auth.currentUser;
     assert.ok(user);
