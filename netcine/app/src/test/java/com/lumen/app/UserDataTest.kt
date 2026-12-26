@@ -2,6 +2,7 @@ package com.lumen.app
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -120,6 +121,53 @@ class UserDataTest {
         val u3 = UserData(name = "Ana", history = mapOf("x" to c, "y" to newer)).canonicalized()
         assertEquals(5_000L, u3.history.values.single().pos)
         assertEquals(900L, u3.history.values.single().effectiveUpdatedAt())
+    }
+
+    @Test
+    fun watchForSeparatesEpisodesAndResumeDoesNotLeakAcrossEpisodes() {
+        val movieKey = "imdb:tt1234567"
+        val movie = WatchEntry(
+            key = movieKey, id = "tt1234567", type = "movie", name = "Filme",
+            poster = null, background = null, genres = emptyList(), season = 0, episode = 0,
+            epTitle = "", pos = 50_000L, dur = 100_000L, t = 10L, done = false,
+        )
+        val ep1 = WatchEntry(
+            key = "imdb:tt7654321|s1|e1", id = "tt7654321", type = "series", name = "Série",
+            poster = null, background = null, genres = emptyList(), season = 1, episode = 1,
+            epTitle = "Ep 1", pos = 10_000L, dur = 60_000L, t = 11L, done = false,
+            videoId = "v-s1e1", updatedAt = 11L,
+        )
+        val ep2 = ep1.copy(
+            key = "imdb:tt7654321|s1|e2", episode = 2, epTitle = "Ep 2",
+            pos = 30_000L, t = 20L, videoId = "v-s1e2", updatedAt = 20L,
+        )
+        val u = UserData(
+            name = "Ana",
+            history = mapOf(movieKey to movie, ep1.key to ep1, ep2.key to ep2),
+        ).canonicalized()
+        val mMeta = Meta("tt1234567", "movie", "Filme")
+        val sMeta = Meta("tt7654321", "series", "Série")
+
+        // Retomar filme e cada episódio usa a própria entrada, sem sobrescrever a outra.
+        assertEquals(50_000L, u.watchFor(movieKey, mMeta, 0, 0)?.pos)
+        assertEquals(10_000L, u.watchFor(ep1.key, sMeta, 1, 1)?.pos)
+        assertEquals(30_000L, u.watchFor("id-cru-do-addon", sMeta, 1, 2)?.pos)
+        assertNull(u.watchFor("id-inexistente", sMeta, 1, 3))
+        assertEquals(30_000L, u.watchEntry(ep2.key)?.pos)
+
+        // Concluir o episódio 1 (completedAt) não marca nem move o episódio 2.
+        val finished = u.copy(
+            history = u.history + (ep1.key to ep1.copy(
+                done = true, pos = 60_000L, dur = 60_000L, updatedAt = 99L, completedAt = 99L,
+            )),
+        ).canonicalized()
+        val e1 = finished.watchFor(ep1.key, sMeta, 1, 1)!!
+        val e2 = finished.watchFor("outro-id", sMeta, 1, 2)!!
+        assertTrue(e1.done)
+        assertEquals(99L, e1.completedAt)
+        assertFalse(e2.done)
+        assertEquals(30_000L, e2.pos)
+        assertNull(e2.completedAt)
     }
 
     @Test

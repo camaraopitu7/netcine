@@ -90,7 +90,7 @@ class ProfileStoreInstrumentedTest {
 
         // Os dados da Bia não foram misturados nem sobrescritos.
         val biaBack = store.loadById(bia.profileId)!!
-        assertEquals(mapOf("tt7654321" to -1), biaBack.ratings)
+        assertEquals(mapOf("imdb:tt7654321" to -1), biaBack.ratings)
         assertEquals(listOf("outro"), biaBack.searches)
         assertTrue(biaBack.list.isEmpty())
         assertTrue(biaBack.history.isEmpty())
@@ -118,10 +118,11 @@ class ProfileStoreInstrumentedTest {
             .putString("u_beto", "isto-não-é-json")
             .putBoolean("signed_out", false)
             .commit()
+        // Chaves legadas eram sempre normalizadas em minúsculas: <nome>|<campo>.
         profilePrefs().edit()
-            .putString("Ana|avatar", "p3")
-            .putString("Ana|parental", "12")
-            .putBoolean("Ana|autonext", false)
+            .putString("ana|avatar", "p3")
+            .putString("ana|parental", "12")
+            .putBoolean("ana|autonext", false)
             .commit()
 
         val store = UserStore(ctx)
@@ -164,7 +165,7 @@ class ProfileStoreInstrumentedTest {
         assertEquals("p3", pp.getString("$idAna|avatar", null))
         assertEquals("12", pp.getString("$idAna|parental", null))
         assertEquals(false, pp.getBoolean("$idAna|autonext", true))
-        assertEquals("p3", pp.getString("Ana|avatar", null))
+        assertEquals("p3", pp.getString("ana|avatar", null))
 
         // Idempotente: nova instância não muda IDs nem dados.
         val again = UserStore(ctx)
@@ -183,7 +184,7 @@ class ProfileStoreInstrumentedTest {
         val v2 = ana.copy(ratings = mapOf("tt1234567" to 2), searches = listOf("novo"))
         assertTrue(store.save(v1))
         assertTrue(store.save(v2))
-        assertEquals(mapOf("tt1234567" to 2), store.loadById(id)!!.ratings)
+        assertEquals(mapOf("imdb:tt1234567" to 2), store.loadById(id)!!.ratings)
         // O backup guarda a versão anterior (v1) antes de v2 sobrescrever.
         val bak = usersPrefs().getString("p_${id}_bak", null)
         assertNotNull(bak)
