@@ -82,7 +82,7 @@ object ProfileMigration {
         val rawByKey = HashMap<String, String>()
         val legacyStrings = java.util.TreeMap<String, String>()
         for ((k, v) in all) {
-            if (v is! String) continue
+            if (v !is String) continue
             when {
                 k == LEGACY_USERS || k == LEGACY_LAST -> legacyStrings[k] = v
                 k.startsWith(LEGACY_PROFILE_PREFIX) -> {
