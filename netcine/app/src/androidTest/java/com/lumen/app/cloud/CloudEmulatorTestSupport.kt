@@ -97,14 +97,23 @@ internal object CloudEmu {
 
     // ---------------------------------------------------------------- Firebase/App de teste
 
-    /** Cria um FirebaseApp isolado (nome único) apontando Auth e Firestore para os emuladores. */
+    /**
+     * Cria um FirebaseApp isolado (nome único) apontando Auth e Firestore para os emuladores.
+     *
+     * A apiKey também é única por app: o SDK do Firebase Auth mantém em cache estático a
+     * configuração de emulador por apiKey e, ao reutilizar a mesma chave, tentaria resetar
+     * a configuração de um FirebaseApp já deletado no teste anterior ("FirebaseApp was
+     * deleted"). O Auth Emulator não usa a apiKey para separar contas (o projeto demo é
+     * único), então dois apps do mesmo teste continuam vendo a mesma conta.
+     */
     fun newApp(tag: String): FirebaseApp {
         val cleanTag = tag.lowercase().filter { it.isLetterOrDigit() }.ifBlank { "test" }
-        val name = "netcine-cloud-$cleanTag-${UUID.randomUUID()}"
+        val suffix = UUID.randomUUID().toString()
+        val name = "netcine-cloud-$cleanTag-$suffix"
         val options = FirebaseOptions.Builder()
             .setProjectId(PROJECT_ID)
             .setApplicationId("$DEMO_APP_ID_BASE:$cleanTag")
-            .setApiKey(DEMO_API_KEY)
+            .setApiKey("$DEMO_API_KEY-$suffix")
             .build()
         val app = requireNotNull(FirebaseApp.initializeApp(context(), options, name)) {
             "Não foi possível inicializar o FirebaseApp de teste."

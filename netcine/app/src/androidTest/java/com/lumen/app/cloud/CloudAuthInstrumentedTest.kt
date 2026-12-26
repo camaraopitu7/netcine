@@ -35,7 +35,8 @@ class CloudAuthInstrumentedTest {
 
     @After
     fun tearDown() {
-        CloudEmu.closeApp(app)
+        // setUp pode falhar antes de inicializar app; não mascara o erro original.
+        if (::app.isInitialized) CloudEmu.closeApp(app)
     }
 
     @Test
