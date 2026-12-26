@@ -94,6 +94,8 @@ import com.lumen.app.Artwork
 import com.lumen.app.BuildConfig
 import com.lumen.app.HomeRow
 import com.lumen.app.Meta
+import com.lumen.app.ParentalPolicy
+import com.lumen.app.PinResult
 import com.lumen.app.SearchRank
 import com.lumen.app.genrePt
 import kotlinx.coroutines.Dispatchers
@@ -294,6 +296,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     var dialog by remember { mutableStateOf<PickerDialog?>(null) }
     var input by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf(false) }
+    var pinMessage by remember { mutableStateOf<String?>(null) }
     var editTarget by remember { mutableStateOf<String?>(null) }
     var editPin by remember { mutableStateOf<String?>(null) }
     var shownEdit by remember { mutableStateOf<String?>(null) }
@@ -306,6 +309,8 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         }
     }
     var createNew by remember { mutableStateOf(false) }
+    var createPin by remember { mutableStateOf<String?>(null) }
+    var guardianForCreate by remember { mutableStateOf(false) }
     // Criação de perfil: a pessoa escolhe o bonequinho ou uma foto da galeria
     // já na criação (bonequinho sorteado a cada abertura, para não ser sempre
     // o mesmo).
@@ -328,11 +333,21 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     val pinFocus = remember { FocusRequester() }
     val addFocus = remember { FocusRequester() }
 
+    fun beginCreate() {
+        if (!vm.profilesLoaded) { vm.toast("Carregando perfis..."); return }
+        createPin = null
+        when (vm.createGuard()) {
+            ParentalPolicy.CreateGuard.Open -> { createPin = null; createNew = true }
+            ParentalPolicy.CreateGuard.BlockedNoGuardian -> vm.toast(NEED_GUARDIAN_PIN_MSG)
+            ParentalPolicy.CreateGuard.RequireGuardianPin -> guardianForCreate = true
+        }
+    }
+
     // TV: o primeiro bloco (o primeiro perfil ou o botão Adicionar) já abre em foco,
     // com o contorno branco. Ao fechar um diálogo ou uma tela interna, o foco volta para ele.
     if (BuildConfig.TV) {
-        LaunchedEffect(start, vm.profiles.size, dialog, createNew, editTarget, chosen, editing) {
-            if (start && chosen == null && dialog == null && !createNew && editTarget == null) {
+        LaunchedEffect(start, vm.profiles.size, dialog, createNew, editTarget, chosen, editing, guardianForCreate) {
+            if (start && chosen == null && dialog == null && !createNew && editTarget == null && !guardianForCreate) {
                 delay(60)
                 runCatching {
                     if (editing) doneFocus.requestFocus() else firstTileFocus.requestFocus()
@@ -504,7 +519,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         Column(
             Modifier
                 .fillMaxSize()
-                .then(if (BuildConfig.TV) Modifier.tvFocusGate(editTarget != null || createNew) else Modifier)
+                .then(if (BuildConfig.TV) Modifier.tvFocusGate(editTarget != null || createNew || guardianForCreate) else Modifier)
                 .padding(bottom = with(density) { navInset.toDp() } + if (BuildConfig.TV) 18.dp else 8.dp),
             // Televisão: perfis no centro da tela, sobre o fundo preto.
             verticalArrangement = if (BuildConfig.TV) Arrangement.Center else Arrangement.Bottom,
@@ -611,9 +626,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                                         }
                                         else -> { chosenPin = null; chosen = t.name }
                                     }
-                                    Tile.Add -> {
-                                        createNew = true
-                                    }
+                                    Tile.Add -> beginCreate()
                                     Tile.Edit -> editing = !editing
                                 }
                             }
@@ -663,7 +676,10 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
             exit = slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } + fadeOut(tween(220)),
         ) {
             if (createNew) {
-                EditProfileScreen(vm, profileName = "", onBack = { createNew = false }, create = true, onCreated = { })
+                EditProfileScreen(
+                    vm, profileName = "", onBack = { createNew = false; createPin = null },
+                    create = true, onCreated = {}, guardianPin = createPin,
+                )
             }
         }
 
@@ -860,7 +876,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
             confirmButton = {
                 TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = {
                     val created = ProfilePrefs.normalizeName(input)
-                    if (created.isNotEmpty() && vm.createProfile(created)) {
+                    if (created.isNotEmpty() && vm.createProfile(created, createPin)) {
                         val uri = newPhoto
                         if (uri != null) {
                             createScope.launch {
@@ -869,6 +885,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                         } else {
                             ProfilePrefs.setAvatar(created, "p$newPreset")
                         }
+                        createPin = null
                         dialog = null
                     }
                 }) {
@@ -879,8 +896,13 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         )
     }
     if (dlg is PickerDialog.Pin) {
-        if (BuildConfig.TV) {
-            LaunchedEffect(dlg) {
+        val initialLock = remember(dlg) {
+            vm.pinLockedMs(dlg.name).takeIf { it > 0L }?.let { vm.pinLockedText(it) }
+        }
+        LaunchedEffect(dlg) {
+            pinError = initialLock != null
+            pinMessage = initialLock
+            if (BuildConfig.TV) {
                 delay(80)
                 runCatching { pinFocus.requestFocus() }
             }
@@ -895,7 +917,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                 Column {
                     OutlinedTextField(
                         value = input,
-                        onValueChange = { input = it.filter(Char::isDigit).take(4); pinError = false },
+                        onValueChange = { input = it.filter(Char::isDigit).take(4); pinError = false; pinMessage = null },
                         singleLine = true,
                         isError = pinError,
                         label = { Text("PIN de 4 dígitos") },
@@ -907,22 +929,38 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                             focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Gold,
                         ),
                     )
-                    if (pinError) Text("PIN incorreto.", color = Color(0xFFFF6B6B), fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                    if (pinError) Text(pinMessage ?: "PIN incorreto.", color = Color(0xFFFF6B6B), fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
                 }
             },
             confirmButton = {
                 TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = {
-                    if (vm.profileUnlocked(dlg.name, input)) {
-                        dialog = null
-                        if (dlg.edit) { editPin = input; editTarget = dlg.name }
-                        else { chosenPin = input; chosen = dlg.name }
-                    } else {
-                        pinError = true
-                        input = ""
+                    when (val r = vm.verifyProfilePin(dlg.name, input)) {
+                        is PinResult.Ok -> {
+                            dialog = null
+                            if (dlg.edit) { editPin = input; editTarget = dlg.name }
+                            else { chosenPin = input; chosen = dlg.name }
+                        }
+                        is PinResult.Locked -> {
+                            pinError = true; pinMessage = vm.pinLockedText(r.remainingMs); input = ""
+                        }
+                        is PinResult.Wrong -> {
+                            pinError = true; pinMessage = null; input = ""
+                        }
                     }
                 }) { Text(if (dlg.edit) "Continuar" else "Entrar", color = Gold, fontWeight = FontWeight.Bold) }
             },
             dismissButton = { TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = { dialog = null }) { Text("Cancelar", color = Color.White) } },
+        )
+    }
+    if (guardianForCreate) {
+        GuardianPinDialog(
+            vm = vm,
+            onDismiss = { guardianForCreate = false },
+            onOk = { pin ->
+                guardianForCreate = false
+                createPin = pin
+                createNew = true
+            },
         )
     }
 }

@@ -62,6 +62,8 @@ data class DlItem(
     val smart: Boolean = false,
     /** Classificação indicativa, para o controle parental filtrar downloads e reprodução. */
     val ageRating: String? = null,
+    /** UUID do perfil dono do download (vazio em itens legados, tratados como do aparelho). */
+    val profileId: String = "",
 ) {
     val isEpisode: Boolean get() = season > 0 || episode > 0
     val label: String get() = if (isEpisode) "$name T$season:E$episode" else name
@@ -144,6 +146,7 @@ class Downloads(private val context: Context) {
                 updatedAt = o.optLong("updatedAt", 0L),
                 smart = o.optBoolean("smart", false),
                 ageRating = o.optString("ageRating").takeIf { it.isNotBlank() && it != "null" },
+                profileId = o.optString("profileId").takeIf { it.isNotBlank() && it != "null" } ?: "",
             )
             store[key] = item
             state[key] = item
@@ -174,7 +177,8 @@ class Downloads(private val context: Context) {
                     .put("genres", JSONArray(d.genres)).put("season", d.season).put("episode", d.episode)
                     .put("epTitle", d.epTitle).put("status", d.status).put("file", d.file ?: JSONObject.NULL)
                     .put("message", d.message ?: JSONObject.NULL).put("updatedAt", d.updatedAt)
-                    .put("smart", d.smart).put("ageRating", d.ageRating ?: JSONObject.NULL),
+                    .put("smart", d.smart).put("ageRating", d.ageRating ?: JSONObject.NULL)
+                    .put("profileId", d.profileId),
             )
         }
         prefs.edit().putString("items", arr.toString()).apply()
@@ -270,12 +274,23 @@ class Downloads(private val context: Context) {
     /** Espaço ocupado por todos os downloads automáticos ("Downloads para você"). */
     fun smartBytes(): Long = store.values.filter { it.smart }.sumOf { sizeBytes(it.key) }
 
+    /** Espaço ocupado pelos downloads automáticos de um perfil específico. */
+    fun smartBytesFor(profileId: String): Long =
+        if (profileId.isBlank()) 0L
+        else store.values.filter { it.smart && it.profileId == profileId }.sumOf { sizeBytes(it.key) }
+
+    /** Apaga os downloads (arquivos e registros) pertencentes a um perfil excluído. */
+    fun deleteOwnedBy(profileId: String) {
+        if (profileId.isBlank()) return
+        items().filter { it.profileId == profileId }.forEach { delete(it.key) }
+    }
+
     /** Itens que estão esperando o Wi-Fi para começar. */
     fun waiting(): List<DlItem> =
         state.values.filter { it.status == "waiting" }.sortedBy { it.updatedAt }
 
     /** Marca um pedido como "Aguardando Wi-Fi": começa sozinho quando o Wi-Fi conectar. */
-    fun markWaiting(key: String, m: Meta, video: Video?) {
+    fun markWaiting(key: String, m: Meta, video: Video?, profileId: String = "") {
         synchronized(lifecycleLock) {
             val cur = store[key]
             if (cur?.status == "downloading" || cur?.status == "done") return
@@ -301,6 +316,7 @@ class Downloads(private val context: Context) {
                 updatedAt = System.currentTimeMillis(),
                 smart = cur?.smart == true,
                 ageRating = m.ageRating,
+                profileId = profileId.ifBlank { cur?.profileId ?: "" },
             )
             store[key] = item
             persist()
@@ -329,7 +345,7 @@ class Downloads(private val context: Context) {
      */
     fun start(
         key: String, m: Meta, video: Video?, sources: List<StreamItem>,
-        force: Boolean = false, smart: Boolean = false,
+        force: Boolean = false, smart: Boolean = false, profileId: String = "",
     ): Boolean {
         val list = sources.filter { usableSource(it) }
         if (list.isEmpty()) return false
@@ -358,6 +374,7 @@ class Downloads(private val context: Context) {
                 updatedAt = now,
                 smart = smart || prev?.smart == true,
                 ageRating = m.ageRating ?: prev?.ageRating,
+                profileId = profileId.ifBlank { prev?.profileId ?: "" },
             )
             attempts[key] = token
             jobs.remove(key)?.cancel()

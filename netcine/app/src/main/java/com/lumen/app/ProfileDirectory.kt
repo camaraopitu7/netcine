@@ -72,6 +72,10 @@ class ProfileDirectory(initial: List<ProfileMigration.ProfileRef> = emptyList())
     @Synchronized
     fun size(): Int = nameById.size
 
+    /** Nomes na ordem de criação (ordem estável do índice em memória). */
+    @Synchronized
+    fun names(): List<String> = nameById.values.toList()
+
     /** Retrato ordenado por nome (determinístico) para gravar o índice `profiles`. */
     @Synchronized
     fun snapshot(): List<ProfileMigration.ProfileRef> =

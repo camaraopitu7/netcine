@@ -332,11 +332,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshParental() { parentalVersion++ }
 
-    /** Classificação máxima permitida no perfil atual (null = sem restrição). */
-    fun parentalSetting(): String = ProfilePrefs.parental(user?.name)
+    /**
+     * Classificação máxima permitida no perfil atual (null = sem restrição).
+     * Sem perfil autenticado, fail-closed: teto máximo ("18") e [allowsMeta] nega tudo.
+     */
+    fun parentalSetting(): String =
+        user?.let { ProfilePrefs.parental(it.name) } ?: ParentalPolicy.NO_PROFILE
 
-    /** O título respeita o controle parental do perfil atual? */
-    fun allowsMeta(m: Meta): Boolean = ParentalPolicy.allows(parentalSetting(), m.ageRating)
+    /** O título respeita o controle parental do perfil atual? Sem perfil, nunca. */
+    fun allowsMeta(m: Meta): Boolean =
+        user != null && ParentalPolicy.allows(parentalSetting(), m.ageRating)
 
     /** Filtra fileiras da Home pelo controle parental do perfil atual. */
     fun allowedRows(rows: List<HomeRow>): List<HomeRow> {
@@ -356,6 +361,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // Perfis deste aparelho (até 5), como na Netflix.
     var profiles by mutableStateOf<List<String>>(emptyList()); private set
+    /** true depois que o armazenamento foi lido/migrado e o índice de perfis está confiável. */
+    var profilesLoaded by mutableStateOf(false); private set
     var signedOut by mutableStateOf(false); private set
     var showProfileSheet by mutableStateOf(false)
     /** Abre o menu de perfil sem animação (usado ao voltar de Configurações, Conta ou Ajuda). */
@@ -589,26 +596,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         TrailerSources.init(app)
         TrailerMediaCache.init(app)
         ProfilePrefs.init(app)
+        ProfilePrefs.bindDirectory(users.directory)
         IconCast.init(app)
         TrailerSound.init(app)
+        // O armazenamento v2 é lido/migrado fora da thread principal. Nenhum perfil é
+        // carregado automaticamente: a escolha (e o PIN, se houver) vem sempre primeiro.
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    users.prepare()
+                    migrateSmartQuotas()
+                }
+            }
+            profiles = users.knownUsers()
+            profilesLoaded = true
+        }
         reload()
         watchNetwork()
         startSmartLoop()
-        profiles = users.knownUsers()
-        // Mantém os dados de versões antigas; na primeira vez, a tela pede para criar um perfil.
-        var start = if (users.signedOut) null else
-            users.lastUser?.let { users.load(it) } ?: users.load(LOCAL_PROFILE)
-        // O perfil único das versões antigas ganha um nome apresentável (sem atropelar um "Perfil" já existente).
-        if (start != null && start.name.equals(LOCAL_PROFILE, true) && !start.name.equals("Perfil", true) &&
-            users.load("Perfil") == null
-        ) {
-            users.rename(start.name, "Perfil")
-            start = users.load("Perfil") ?: start.copy(name = "Perfil")
-        }
-        profiles = users.knownUsers()
-        signedOut = start == null
-        user = start
-        if (start != null && users.knownUsers().none { it.equals(start.name, true) }) users.save(start, addToKnown = true)
     }
 
     fun toast(msg: String) {
@@ -1928,9 +1933,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(safeHandler) { loadTrailer(m) }
     }
 
-    // ---------------------------------------------------------------- login e sincronização
+    // ---------------------------------------------------------------- login, perfis e persistência local
 
-    /** Salva tudo o que mudou, localmente na hora e no servidor logo depois. */
+    /** Salva tudo o que mudou, localmente na hora (em fila de I/O). */
     private fun update(block: (UserData) -> UserData) {
         val u = user ?: return
         val n = block(u).copy(ts = System.currentTimeMillis())
@@ -1939,18 +1944,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // Gravar o perfil (histórico, lista, notas) em JSON na thread principal travava a tela
-    // a cada progresso salvo. Agora a gravação roda em segundo plano, em fila por perfil,
-    // com geração para que uma gravação antiga não recrie um perfil renomeado/excluído.
+    // a cada progresso salvo. A gravação roda em segundo plano, em fila por UUID do perfil,
+    // com geração para que uma gravação antiga não atropele uma mais nova, uma renomeação
+    // ou a exclusão do perfil. Cada gravação é um commit atômico no arquivo de prefs.
     private val saveLock = Any()
+    private val diskLock = Any()
     private val saveQueued = HashMap<String, UserData>()
     private val saveGen = HashMap<String, Long>()
     private var saveRunning = false
     private val saveScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
-    private fun profileKey(name: String): String = ProfilePrefs.normalizeName(name).lowercase()
+
+    /** Chave da fila de gravação: UUID estável (nunca o nome exibido). */
+    private fun profileKey(name: String): String =
+        users.idFor(name) ?: ("nome:" + ProfilePrefs.normalizeName(name).lowercase())
+
+    private fun profileKey(u: UserData): String =
+        u.profileId.takeIf { ProfileIdentity.isValidId(it) } ?: profileKey(u.name)
 
     /** Tira da fila o que estava pendente do perfil. A gravação em disco fica fora do lock. */
-    private fun flushLocked(name: String, write: Boolean): UserData? {
-        val key = profileKey(name)
+    private fun flushLocked(key: String, write: Boolean): UserData? {
         val pending = saveQueued.remove(key)
         saveGen[key] = (saveGen[key] ?: 0L) + 1L
         return if (write) pending else null
@@ -1959,17 +1971,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Grava já o que estava pendente do perfil antes de trocar/renomear/sair. */
     private fun flushProfile(name: String?) {
         if (name.isNullOrBlank()) return
-        val pending = synchronized(saveLock) { flushLocked(name, write = true) }
-        if (pending != null) runCatching { users.save(pending) }
+        val key = profileKey(name)
+        synchronized(diskLock) {
+            val pending = synchronized(saveLock) { flushLocked(key, write = true) }
+            if (pending != null) runCatching { users.save(pending) }
+        }
     }
 
     /** Descarta gravações pendentes do perfil (usado ao excluir). */
     private fun cancelProfileSaves(name: String) {
-        synchronized(saveLock) { flushLocked(name, write = false) }
+        val key = profileKey(name)
+        synchronized(saveLock) { flushLocked(key, write = false) }
     }
 
     private fun persist(n: UserData) {
-        val key = profileKey(n.name)
+        val key = profileKey(n)
         synchronized(saveLock) {
             saveQueued[key] = n
             if (saveRunning) return
@@ -1977,7 +1993,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         saveScope.launch {
             while (true) {
-                var next: Pair<String, UserData>? = null
+                var job: Pair<String, UserData>? = null
                 var gen = 0L
                 synchronized(saveLock) {
                     val it = saveQueued.entries.iterator()
@@ -1987,39 +2003,84 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     val e = it.next()
                     it.remove()
-                    next = e.key to e.value
+                    job = e.key to e.value
                     gen = saveGen[e.key] ?: 0L
                 }
-                val job = next ?: continue
-                val current = synchronized(saveLock) { (saveGen[job.first] ?: 0L) == gen }
-                // A serialização do JSON e a escrita rodam fora do lock para não travar
-                // troca/renomeação de perfil enquanto o progresso é salvo.
-                if (current) runCatching { users.save(job.second) }
+                val next = job ?: continue
+                // Serialização + commit fora do saveLock (não travam troca/renomeação),
+                // mas sob diskLock e revalidando a geração para não sobrescrever algo mais novo.
+                synchronized(diskLock) {
+                    val current = synchronized(saveLock) { (saveGen[next.first] ?: 0L) == gen }
+                    if (current) runCatching { users.save(next.second) }
+                }
             }
         }
     }
 
-    fun flushPush() { /* sem sincronização por enquanto */ }
+    /**
+     * Grava agora tudo o que está pendente (chamado ao sair para segundo plano/fechar).
+     * Roda em thread própria para não segurar a thread principal; espera no máximo um
+     * tempo curto para o commit terminar. Cada perfil pendente é gravado uma única vez.
+     */
+    fun flushPush() {
+        val worker = Thread({
+            synchronized(diskLock) {
+                val pending = synchronized(saveLock) {
+                    val entries = saveQueued.map { it.key to it.value }
+                    saveQueued.clear()
+                    entries.forEach { (k, _) -> saveGen[k] = (saveGen[k] ?: 0L) + 1L }
+                    entries
+                }
+                for ((_, u) in pending) runCatching { users.save(u) }
+            }
+        }, "netcine-flush")
+        worker.isDaemon = true
+        worker.start()
+        runCatching { worker.join(1500L) }
+    }
 
-    // ---------------------------------------------------------------- perfis
+    override fun onCleared() {
+        flushPush()
+        super.onCleared()
+    }
+
+    // ---------------------------------------------------------------- perfis (identidade por UUID)
 
     /** PIN necessário para entrar/editar/excluir este perfil? */
     fun profileNeedsPin(name: String): Boolean = ProfilePrefs.hasPin(name)
 
-    /** Autorização central de PIN: qualquer ação protegida passa por aqui. */
-    fun profileUnlocked(name: String, pin: String?): Boolean =
-        !ProfilePrefs.hasPin(name) || (pin != null && ProfilePrefs.checkPin(name, pin))
+    /**
+     * Autorização central de PIN (bloqueio de perfil, não é conta). Aplica o bloqueio
+     * progressivo persistente por UUID e devolve o resultado tipado.
+     */
+    fun verifyProfilePin(name: String, pin: String?): PinResult {
+        if (!ProfilePrefs.hasPin(name)) return PinResult.Ok
+        if (pin == null) return PinResult.Wrong
+        return ProfilePrefs.checkPinResult(name, pin)
+    }
+
+    fun profileUnlocked(name: String, pin: String?): Boolean = verifyProfilePin(name, pin) == PinResult.Ok
+
+    /** Milissegundos restantes de bloqueio do PIN (0 = pode tentar). */
+    fun pinLockedMs(name: String): Long = ProfilePrefs.pinLockedRemainingMs(name)
+
+    private fun pinLockedMessage(ms: Long): String {
+        val sec = ((ms + 999L) / 1000L).coerceAtLeast(1L)
+        return if (sec >= 60L) "Muitas tentativas. Tente novamente em ${(sec + 59L) / 60L} min."
+        else "Muitas tentativas. Tente novamente em $sec s."
+    }
+
+    /** Mensagem amigável de bloqueio de PIN (para os diálogos de PIN). */
+    fun pinLockedText(ms: Long): String = pinLockedMessage(ms)
 
     /**
-     * Dados de um perfil específico, mesmo quando ele não é o perfil ativo. É o que
-     * deixa o seletor de ícones de qualquer perfil usar o gosto e o histórico dele.
+     * Dados do perfil ativo (usado pelos seletores de ícone). Não expõe dados de
+     * outros perfis bloqueados/não autenticados; quem chama trata null como "sem sugestões".
      */
     suspend fun userDataOf(name: String): UserData? {
-        val current = user
-        if (current != null && current.name.equals(name.trim(), ignoreCase = true)) return current
-        return withContext(Dispatchers.IO) {
-            runCatching { users.load(ProfilePrefs.normalizeName(name)) }.getOrNull()
-        }
+        val current = user ?: return null
+        if (!current.name.equals(ProfilePrefs.normalizeName(name), ignoreCase = true)) return null
+        return current
     }
 
     /** Mais títulos de séries dos catálogos dos add-ons, para o seletor de ícones continuar rolando. */
@@ -2040,9 +2101,66 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun requirePin(name: String, pin: String?): Boolean {
-        if (profileUnlocked(name, pin)) return true
-        toast("PIN incorreto.")
-        return false
+        return when (val r = verifyProfilePin(name, pin)) {
+            is PinResult.Ok -> true
+            is PinResult.Locked -> { toast(pinLockedMessage(r.remainingMs)); false }
+            is PinResult.Wrong -> { toast("PIN incorreto."); false }
+        }
+    }
+
+    // ---------------------------------------------------------------- proteção de criação de perfil
+
+    /** O que é exigido para criar um perfil conforme PIN/controle parental dos perfis atuais. */
+    fun createGuard(): ParentalPolicy.CreateGuard = ParentalPolicy.creationGuard(
+        profiles.map { ProfilePrefs.hasPin(it) },
+        profiles.map { ProfilePrefs.parental(it) },
+    )
+
+    /**
+     * Autorização de responsável para criar perfil: aceita o PIN de qualquer perfil
+     * com PIN (com bloqueio progressivo). Sem PIN configurado e com parental ativo,
+     * a criação fica bloqueada até configurar um responsável.
+     */
+    fun verifyGuardianPin(pin: String?): PinResult = when (createGuard()) {
+        ParentalPolicy.CreateGuard.Open -> PinResult.Ok
+        ParentalPolicy.CreateGuard.BlockedNoGuardian -> PinResult.Wrong
+        ParentalPolicy.CreateGuard.RequireGuardianPin -> {
+            if (pin == null) PinResult.Wrong else ProfilePrefs.checkGuardianPin(profiles, pin)
+        }
+    }
+
+    private fun requireCreateGuard(guardianPin: String?): Boolean {
+        return when (createGuard()) {
+            ParentalPolicy.CreateGuard.Open -> true
+            ParentalPolicy.CreateGuard.BlockedNoGuardian -> {
+                toast("Configure um PIN em um perfil responsável antes de adicionar perfis.")
+                false
+            }
+            ParentalPolicy.CreateGuard.RequireGuardianPin -> when (val r = verifyGuardianPin(guardianPin)) {
+                is PinResult.Ok -> true
+                is PinResult.Locked -> { toast(pinLockedMessage(r.remainingMs)); false }
+                is PinResult.Wrong -> { toast("PIN do responsável incorreto."); false }
+            }
+        }
+    }
+
+    /** Limpa caches em memória que pertenciam ao perfil anterior (troca/saída). */
+    private fun clearProfileScopedCaches() {
+        savedSources.clear()
+    }
+
+    /** Apaga dados locais ligados ao UUID de um perfil excluído (última fonte, quotas Smart, downloads). */
+    private fun clearProfileScopedData(name: String) {
+        val id = users.idFor(name) ?: return
+        val prefix = ProfileIdentity.namespacedKey("lastsrc", id, "")
+        val e = prefs.edit()
+        prefs.all.keys.filter { it.startsWith(prefix) }.forEach { e.remove(it) }
+        e.apply()
+        val legacySmart = "gb|" + ProfilePrefs.normalizeName(name).lowercase()
+        smartP.edit().remove("gb|$id").remove(legacySmart).apply()
+        smartGbMap.remove(id)
+        smartGbMap.remove(ProfilePrefs.normalizeName(name).lowercase())
+        runCatching { downloads.deleteOwnedBy(id) }
     }
 
     private fun resetProfilePlayback() {
@@ -2086,6 +2204,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pageStack.clear()
         detailStack.clear()
         clearStreamCaches()
+        clearProfileScopedCaches()
         recsJob?.cancel()
         homeFeedJob?.cancel()
         homeFeedJob = null
@@ -2107,11 +2226,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         metaMergeJob?.cancel()
         metaMergeJob = null
         synchronized(pendingTr) { pendingTr.clear() }
+        smartSkip.clear()
         smartKick?.cancel()
+        downloadsOpen = false
     }
 
     /** Entra em um perfil já existente (usado na tela "Quem está assistindo?"). */
     fun enterProfile(name: String, pin: String? = null): Boolean {
+        if (!profilesLoaded) {
+            toast("Carregando perfis...")
+            return false
+        }
         val n = ProfilePrefs.normalizeName(name)
         val u = users.load(n) ?: run {
             toast("Não encontrei esse perfil.")
@@ -2130,6 +2255,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         reload()
         consumePendingStremio()
         consumePendingClip()
+        consumePendingOpenDownloads()
+        refreshBackground()
+        kickSmart()
         return true
     }
 
@@ -2144,8 +2272,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return enterProfile(n, pin)
     }
 
-    /** Cria um perfil novo (até 5). Devolve false quando o nome é inválido ou repetido. */
-    fun createProfile(name: String): Boolean {
+    /**
+     * Cria um perfil novo (até 5) com UUID estável. Exige autorização de responsável
+     * (PIN) quando há proteção; devolve false quando inválido/repetido/sem autorização.
+     */
+    fun createProfile(name: String, guardianPin: String? = null): Boolean {
+        if (!profilesLoaded) {
+            toast("Carregando perfis...")
+            return false
+        }
         val n = ProfilePrefs.normalizeName(name)
         when {
             n.isEmpty() -> { toast("Digite um nome para o perfil."); return false }
@@ -2153,7 +2288,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             profiles.size >= 5 -> { toast("O limite é de 5 perfis neste aparelho."); return false }
             profiles.any { it.equals(n, true) } -> { toast("Já existe um perfil com esse nome."); return false }
         }
-        users.save(UserData(name = n, ts = System.currentTimeMillis()), addToKnown = true)
+        if (!requireCreateGuard(guardianPin)) return false
+        val created = users.create(n) ?: run {
+            toast("Não consegui criar o perfil.")
+            return false
+        }
         profiles = users.knownUsers()
         return true
     }
@@ -2169,23 +2308,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 toast("Já existe um perfil com esse nome."); return false
             }
         }
+        if (n == from) return true
         val active = user?.name.equals(from, true)
-        val oldKey = profileKey(from)
-        val pending = synchronized(saveLock) {
-            val p = saveQueued.remove(oldKey)
-            saveGen[oldKey] = (saveGen[oldKey] ?: 0L) + 1L
-            p
-        }
-        if (pending != null) runCatching { users.save(pending) }
+        flushProfile(from)
         if (!users.rename(from, n)) {
             toast("Não consegui renomear o perfil.")
             return false
         }
-        synchronized(saveLock) {
-            saveGen[profileKey(n)] = (saveGen[profileKey(n)] ?: 0L) + 1L
-        }
         profiles = users.knownUsers()
-        ProfilePrefs.rename(from, n)
         if (active) {
             user = users.load(n)
             users.lastUser = n
@@ -2201,13 +2331,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val n = ProfilePrefs.normalizeName(name)
         if (!requirePin(n, pin)) return false
         val wasActive = user?.name.equals(n, true)
-        val key = profileKey(n)
-        synchronized(saveLock) {
-            saveQueued.remove(key)
-            saveGen[key] = (saveGen[key] ?: 0L) + 1L
-        }
-        users.delete(n)
+        cancelProfileSaves(n)
+        // Limpa preferências/foto/última fonte/quotas ainda com o nome→UUID válido.
         ProfilePrefs.clear(n)
+        clearProfileScopedData(n)
+        users.delete(n)
         profiles = users.knownUsers()
         if (wasActive) {
             val next = profiles.firstOrNull()
@@ -2218,6 +2346,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         return true
+    }
+
+    private var pendingOpenDownloads = false
+
+    /**
+     * Pedido vindo de aviso/link para abrir Downloads. Sem perfil autenticado fica
+     * pendente até a escolha (e o PIN, se houver); nunca abre atrás do seletor.
+     */
+    fun requestOpenDownloads() {
+        if (user == null) { pendingOpenDownloads = true; return }
+        pendingOpenDownloads = false
+        if (playing == null && !preparing && !playerOpening) openDownloads()
+        else toast("Download concluído. Abra Downloads quando quiser assistir.")
+    }
+
+    private fun consumePendingOpenDownloads() {
+        if (!pendingOpenDownloads) return
+        if (user == null) return
+        pendingOpenDownloads = false
+        if (playing == null && !preparing && !playerOpening) openDownloads()
     }
 
     /** Sai do perfil atual e volta para a escolha de perfis. */
@@ -2231,6 +2379,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         (getApplication<Application>() as? NetcineApp)?.clearImageCaches()
         user = null
         signedOut = true
+        refreshBackground()
     }
 
     fun openPrefs() = openProfileSection("prefs")
@@ -2404,14 +2553,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return u.watchEntry(key) ?: u.history.values.firstOrNull { it.id == key }
     }
 
+    /**
+     * Temporada/episódio de um vídeo. Se o add-on entregar season/episode zerados numa
+     * série, deriva do id do vídeo (ex.: "tt123:1:2", "tmdb:10:1:2", "...|s1|e2").
+     * Devolve null quando não dá para identificar o episódio (nunca colapsa na chave do título).
+     */
+    private fun episodeOf(type: String, season: Int, episode: Int, videoId: String): Pair<Int, Int>? {
+        if (season > 0 && episode > 0) return season to episode
+        if (type != "series") return 0 to 0
+        val match = Regex("""(?:^|[|:])(?:s)?(\d+)[|:](?:e)?(\d+)$""").find(videoId) ?: return null
+        val s = match.groupValues[1].toIntOrNull() ?: return null
+        val e = match.groupValues[2].toIntOrNull() ?: return null
+        return if (s > 0 && e > 0) s to e else null
+    }
+
     /** Registro do episódio mesmo se o título foi aberto por outro add-on (id diferente). */
     fun entryFor(v: Video, m: Meta): WatchEntry? {
         val u = user ?: return null
         u.history[v.id]?.let { return it }
+        u.history.values.firstOrNull { it.videoId == v.id }?.let { return it }
+        val ep = episodeOf(m.type, v.season, v.episode, v.id) ?: return null
         val key = metaStateKey(m)
         return u.history.values.filter { e ->
             (metaStateKey(e.toMeta()) == key || sameTitle(e.toMeta(), m)) &&
-                if (v.season > 0 && v.episode > 0) e.season == v.season && e.episode == v.episode else true
+                e.season == ep.first && e.episode == ep.second
         }.maxByOrNull { it.t }
     }
 
@@ -2439,14 +2604,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun historyFor(m: Meta, video: Video?): WatchEntry? {
         val u = user ?: return null
-        val direct = if (video != null) u.watchEntry(video.id) else u.watchEntry(m.id)
-        if (direct != null) return direct
+        if (video == null) {
+            return u.history[m.id]
+                ?: u.history.values.filter { metaStateKey(it.toMeta()) == metaStateKey(m) || sameTitle(it.toMeta(), m) }
+                    .maxByOrNull { it.t }
+        }
+        // Episódio: primeiro pelo id exato do vídeo; nunca casa um episódio qualquer pelo título.
+        u.history[video.id]?.let { return it }
+        u.history.values.firstOrNull { it.videoId == video.id }?.let { return it }
+        val ep = episodeOf(m.type, video.season, video.episode, video.id) ?: return null
         val key = metaStateKey(m)
         return u.history.values.filter { e ->
-            val same = metaStateKey(e.toMeta()) == key || sameTitle(e.toMeta(), m)
-            same && if (video != null && video.season > 0 && video.episode > 0) {
-                e.season == video.season && e.episode == video.episode
-            } else true
+            (metaStateKey(e.toMeta()) == key || sameTitle(e.toMeta(), m)) &&
+                e.season == ep.first && e.episode == ep.second
         }.maxByOrNull { it.t }
     }
 
@@ -2484,22 +2654,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return out
     }
 
-    /** Títulos já baixados neste aparelho, para a página Downloads. */
-    fun downloadsList(): List<DlItem> = downloads.completed().filter { allowsMeta(it.toMeta()) }
-    fun visibleDownloadItems(): List<DlItem> = downloads.items().filter { allowsMeta(it.toMeta()) }
+    /** O download pertence ao perfil atual (itens legados sem dono aparecem para o perfil autenticado)? */
+    private fun ownDownload(d: DlItem): Boolean {
+        val id = user?.profileId ?: return false
+        return d.profileId.isBlank() || d.profileId == id
+    }
 
-    /** Itens de download observáveis pela tela: baixando, baixados e falhos. */
-    fun downloadItems(): List<DlItem> = downloads.items()
+    /** Títulos já baixados neste aparelho, para a página Downloads. */
+    fun downloadsList(): List<DlItem> = downloads.completed().filter { ownDownload(it) && allowsMeta(it.toMeta()) }
+    fun visibleDownloadItems(): List<DlItem> = downloads.items().filter { ownDownload(it) && allowsMeta(it.toMeta()) }
+
+    /** Itens de download observáveis pela tela: baixando, baixados e falhos do perfil atual. */
+    fun downloadItems(): List<DlItem> = downloads.items().filter { ownDownload(it) }
 
     /** Bytes já no aparelho para um download (pronto ou parcial). */
     fun dlBytes(key: String): Long = downloads.sizeBytes(key)
 
     fun deleteDownloads(keys: List<String>) {
-        keys.forEach { downloads.delete(it) }
-        toast(if (keys.size > 1) "Downloads removidos" else "Download removido")
+        val allowed = keys.filter { k -> downloads.items().any { it.key == k && ownDownload(it) } }
+        allowed.forEach { downloads.delete(it) }
+        if (allowed.isNotEmpty()) toast(if (allowed.size > 1) "Downloads removidos" else "Download removido")
     }
 
     fun deleteDownload(key: String) {
+        if (downloads.items().none { it.key == key && ownDownload(it) }) return
         downloads.delete(key)
         toast("Download removido")
     }
@@ -2507,7 +2685,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Toca na hora o arquivo guardado no armazenamento interno, sem precisar de internet. */
     fun playDownloaded(item: DlItem) {
         val base = item.toMeta()
-        if (!allowsMeta(base)) { toast(parentalBlockedMessage()); return }
+        if (!ownDownload(item) || !allowsMeta(base)) { toast(parentalBlockedMessage()); return }
         if (item.isEpisode) {
             val v = Video(
                 id = item.key,
@@ -3885,8 +4063,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = AppPrefs.open(app, "netcine")
     private val savedSources = HashSet<String>()
 
+    /** Chave da última fonte namespaced pelo UUID do perfil autenticado (nunca global). */
+    private fun lastSrcKey(key: String): String? {
+        val id = user?.profileId?.takeIf { ProfileIdentity.isValidId(it) } ?: return null
+        return ProfileIdentity.namespacedKey("lastsrc", id, key)
+    }
+
     private fun lastSource(key: String): StreamItem? {
-        val raw = prefs.getString("lastsrc::$key", null) ?: return null
+        val storeKey = lastSrcKey(key) ?: return null
+        val raw = prefs.getString(storeKey, null) ?: return null
         val o = runCatching { JSONObject(raw) }.getOrNull() ?: return null
         // Links diretos (como os do FenixFlix) expiram; guardar por horas faria a
         // próxima abertura tentar uma URL morta e cair em failover à toa.
@@ -3917,12 +4102,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun forgetRemembered(key: String) {
-        if (prefs.contains("lastsrc::$key")) prefs.edit().remove("lastsrc::$key").apply()
+        val storeKey = lastSrcKey(key) ?: return
+        if (prefs.contains(storeKey)) prefs.edit().remove(storeKey).apply()
     }
 
     private fun rememberSource(key: String, s: StreamItem) {
         if (s.source == "local") return
-        val mark = "$key|${s.url}"
+        val id = user?.profileId?.takeIf { ProfileIdentity.isValidId(it) } ?: return
+        val storeKey = ProfileIdentity.namespacedKey("lastsrc", id, key)
+        val mark = "$id|$key|${s.url}"
         if (!savedSources.add(mark)) return
         val o = JSONObject()
             .put("url", s.url)
@@ -3943,7 +4131,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .put("seeders", s.seeders)
             .put("t", System.currentTimeMillis())
             .put("headers", JSONObject(s.headers as Map<*, *>))
-        prefs.edit().putString("lastsrc::$key", o.toString()).apply()
+        prefs.edit().putString(storeKey, o.toString()).apply()
     }
 
     /**
@@ -4075,9 +4263,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (p.season > 0) {
             sortedVideos(p.m).filter { it.season == p.season }
                 .filter { downloads.localUri(it.id) == null && !downloads.isStarted(it.id) }
-                .forEach { downloads.markWaiting(it.id, p.m, it) }
+                .forEach { downloads.markWaiting(it.id, p.m, it, user?.profileId.orEmpty()) }
         } else {
-            downloads.markWaiting(p.video?.id ?: p.m.id, p.m, p.video)
+            downloads.markWaiting(p.video?.id ?: p.m.id, p.m, p.video, user?.profileId.orEmpty())
         }
         refreshBackground()
     }
@@ -4130,8 +4318,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun resumeWaiting(force: Boolean = false) {
         if (!canResumeWaiting(force)) return
+        val owner = user?.profileId?.takeIf { it.isNotBlank() } ?: return
         val busy = playbackBusy()
         for (d in downloads.waiting()) {
+            // Só retoma downloads do perfil autenticado (ou legados sem dono, que passam a ser dele).
+            if (d.profileId.isNotBlank() && d.profileId != owner) continue
             if (!allowsMeta(d.toMeta())) {
                 withContext(Dispatchers.IO) { downloads.fail(d.key, parentalBlockedMessage()) }
                 continue
@@ -4144,7 +4335,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ) else null
             val list = runCatching { firstStreams(d.toMeta(), d.key) }.getOrDefault(emptyList())
             val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-            val started = withContext(Dispatchers.IO) { downloads.start(d.key, d.toMeta(), v, ordered, force = force, smart = d.smart) }
+            val started = withContext(Dispatchers.IO) {
+                downloads.start(d.key, d.toMeta(), v, ordered, force = force, smart = d.smart, profileId = owner)
+            }
             if (started) keepAlive()
             else withContext(Dispatchers.IO) { downloads.fail(d.key, "Sem fonte de download agora. Baixe de novo pelo título.") }
         }
@@ -4173,7 +4366,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val list = runCatching { firstStreams(m, key) }.getOrDefault(emptyList())
             // Com "Economizar espaço" ligado, começa pela versão mais leve da fonte.
             val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-            val ok = withContext(Dispatchers.IO) { downloads.start(key, m, video, ordered, force = force) }
+            val ok = withContext(Dispatchers.IO) { downloads.start(key, m, video, ordered, force = force, profileId = user?.profileId.orEmpty()) }
             if (ok) keepAlive()
             toast(
                 when {
@@ -4216,9 +4409,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             var started = 0
             var failed = 0
+            val ownerId = user?.profileId.orEmpty()
             for ((v, list) in ready) {
                 val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-                val ok = withContext(Dispatchers.IO) { downloads.start(v.id, m, v, ordered, force = force) }
+                val ok = withContext(Dispatchers.IO) { downloads.start(v.id, m, v, ordered, force = force, profileId = ownerId) }
                 if (ok) { started++; keepAlive() } else failed++
             }
             toast(
@@ -4247,10 +4441,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val smartGbMap = mutableStateMapOf<String, Float>()
     private var smartBusy = false
 
+    /** Chave estável da quota Smart: UUID do perfil (nunca o nome exibido). */
+    private fun smartQuotaKey(name: String): String? = users.idFor(name)
+
+    /** Um perfil só tem quota Smart associada ao próprio UUID; legado por nome é migrado. */
+    private fun migrateSmartQuotas() {
+        val all: Map<String, Any?> = smartP.all
+        val e = smartP.edit()
+        var changed = false
+        for (ref in users.directory.snapshot()) {
+            val legacyKey = "gb|" + ProfileIdentity.nameKey(ref.name)
+            val legacy = all[legacyKey] as? Float ?: continue
+            val target = "gb|${ref.id}"
+            if (!all.containsKey(target)) {
+                e.putFloat(target, legacy)
+                changed = true
+            }
+            e.remove(legacyKey)
+            changed = true
+        }
+        // Quotas antigas de perfis que não existem mais (ou já excluídos) não valem para ninguém.
+        for (k in all.keys) {
+            if (k.startsWith("gb|") && !ProfileIdentity.isValidId(k.removePrefix("gb|"))) {
+                e.remove(k)
+                changed = true
+            }
+        }
+        if (changed) e.commit()
+        smartGbMap.clear()
+    }
+
     /** Espaço (GB) reservado a um perfil. */
     fun smartGb(name: String): Float {
-        val k = name.trim().lowercase()
-        return smartGbMap[k] ?: smartP.getFloat("gb|$k", 0f)
+        val id = smartQuotaKey(name) ?: return 0f
+        return smartGbMap[id] ?: smartP.getFloat("gb|$id", 0f)
     }
 
     /** Soma reservada por todos os perfis, em GB (0 quando o recurso está desligado). */
@@ -4261,10 +4485,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun smartSetGb(name: String, gb: Float) {
-        val k = name.trim().lowercase()
+        val id = smartQuotaKey(name) ?: return
         val v = gb.coerceAtLeast(0f)
-        smartGbMap[k] = v
-        smartP.edit().putFloat("gb|$k", v).apply()
+        smartGbMap[id] = v
+        smartP.edit().putFloat("gb|$id", v).apply()
         kickSmart()
     }
 
@@ -4332,7 +4556,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun smartMarkConfigured() { smartP.edit().putBoolean("configured", true).apply() }
 
-    /** Itens baixados pelo "Downloads para você". */
+    /** Itens baixados pelo "Downloads para você" pertencentes ao perfil atual. */
     fun smartItems(): List<DlItem> = visibleDownloadItems().filter { it.smart }
 
     /** Espaço ocupado pelos downloads automáticos, em bytes. */
@@ -4393,13 +4617,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Baixa um item pedido pelo Smart Downloads (só no Wi-Fi). Devolve true se começou. */
     private suspend fun smartFetch(m: Meta, v: Video?, smart: Boolean): Boolean {
-        if (!allowsMeta(m)) return false
+        if (user == null || !allowsMeta(m)) return false
         val key = v?.id ?: m.id
         if (downloads.isStarted(key) || downloads.stateItem(key)?.status == "waiting") return false
         val list = runCatching { firstStreams(m, key) }.getOrDefault(emptyList())
         if (list.isEmpty()) return false
         val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-        return withContext(Dispatchers.IO) { downloads.start(key, m, v, ordered, smart = smart) }.also { if (it) keepAlive() }
+        return withContext(Dispatchers.IO) {
+            downloads.start(key, m, v, ordered, smart = smart, profileId = user?.profileId.orEmpty())
+        }.also { if (it) keepAlive() }
     }
 
     /** Serviço em primeiro plano: o sistema não encerra o app no meio de um download. */
@@ -4414,13 +4640,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Liga/desliga as verificações em segundo plano conforme o que está ativo. */
     private fun refreshBackground() {
         val ctx = getApplication<Application>()
-        if (smartActive()) SmartBackground.schedulePeriodic(ctx) else SmartBackground.cancelPeriodic(ctx)
-        if (downloads.waiting().isNotEmpty()) SmartBackground.scheduleSoon(ctx)
+        val owner = user?.profileId?.takeIf { it.isNotBlank() }
+        // Sem perfil autenticado o trabalho automático fica pausado (fail-closed).
+        if (owner != null && smartActive()) SmartBackground.schedulePeriodic(ctx) else SmartBackground.cancelPeriodic(ctx)
+        val mineWaiting = owner != null && downloads.waiting().any { it.profileId.isBlank() || it.profileId == owner }
+        if (mineWaiting) SmartBackground.scheduleSoon(ctx)
     }
 
     /** Chamado pelo agendador do sistema com o app fechado: retoma esperas, roda o Smart e aguarda terminar. */
     suspend fun smartBackgroundRun() {
-        if (playbackBusy()) return
+        if (user == null || playbackBusy()) return
         val end = System.currentTimeMillis() + 8 * 60_000L
         while (System.currentTimeMillis() < end && canResumeWaiting()) {
             if (!playbackBusy()) {
@@ -4457,8 +4686,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Regra "Baixe o próximo episódio": episódio baixado já visto → baixa o seguinte e apaga o visto. */
     private suspend fun smartNextEpisode(u: UserData) {
+        if (u.profileId.isBlank()) return
+        // Só mexe em downloads do próprio perfil; nunca apaga itens de outro dono.
+        val mine = { d: DlItem -> d.profileId == u.profileId }
         val seen = downloads.completed().filter { d ->
-            d.isEpisode && d.type == "series" && u.watchFor(d.key, d.toMeta(), d.season, d.episode)?.done == true
+            mine(d) && d.isEpisode && d.type == "series" && u.watchFor(d.key, d.toMeta(), d.season, d.episode)?.done == true
         }
         for (d in seen) {
             val meta = metaWithVideos(d.type, d.id, d.toMeta())
@@ -4472,11 +4704,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 smartTouch()
                 continue
             }
-            val nextState = downloads.stateItem(next.id)
+            val rawNext = downloads.stateItem(next.id)
+            // Se o próximo episódio já pertence a outro perfil, não mexe nele.
+            if (rawNext != null && rawNext.profileId != u.profileId) continue
+            val nextState = rawNext
             when {
                 nextState?.status == "done" -> { withContext(Dispatchers.IO) { downloads.delete(d.key) }; smartTouch() }
                 nextState?.status == "downloading" || nextState?.status == "waiting" -> {
-                    withContext(Dispatchers.IO) { downloads.delete(d.key) }; smartTouch()
+                    if (nextState.profileId == u.profileId) withContext(Dispatchers.IO) { downloads.delete(d.key) }
+                    smartTouch()
                 }
                 nextState?.status == "failed" || next.id in smartSkip -> smartSkip.add(next.id)
                 else -> {
@@ -4491,20 +4727,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Regra "Downloads para você": mantém, dentro do espaço reservado, o que a pessoa vai querer ver. */
     private suspend fun smartForYouStep(u: UserData) {
-        val budget = (smartAllocatedGb() * GB).toLong()
+        if (u.profileId.isBlank()) return
+        // O orçamento é o reservado para ESTE perfil (nunca a soma dos outros).
+        val budget = (smartGb(u.name) * GB).toLong()
         if (budget <= 0L) return
+        val mine = { d: DlItem -> d.smart && d.profileId == u.profileId }
         // 0) Tentativas que falharam saem da lista e não são repetidas nesta sessão.
-        for (d in downloads.items().filter { it.smart && it.status == "failed" }) {
+        for (d in downloads.items().filter { mine(it) && it.status == "failed" }) {
             smartSkip.add(d.key); withContext(Dispatchers.IO) { downloads.delete(d.key) }
         }
         // 1) Episódios/filmes já vistos até o fim saem para dar lugar a novos.
-        for (d in downloads.completed().filter { it.smart && u.watchFor(it.key, it.toMeta(), it.season, it.episode)?.done == true }) {
+        for (d in downloads.completed().filter { mine(it) && u.watchFor(it.key, it.toMeta(), it.season, it.episode)?.done == true }) {
             withContext(Dispatchers.IO) { downloads.delete(d.key) }; smartTouch()
         }
-        // 2) Se passou do espaço reservado, tira os mais antigos.
-        var used = withContext(Dispatchers.IO) { downloads.smartBytes() }
+        // 2) Se passou do espaço reservado, tira os mais antigos do próprio perfil.
+        var used = withContext(Dispatchers.IO) { downloads.smartBytesFor(u.profileId) }
         if (used > budget) {
-            val order = downloads.items().filter { it.smart }.sortedBy { it.updatedAt }
+            val order = downloads.items().filter { mine(it) }.sortedBy { it.updatedAt }
             for (d in order) {
                 if (used <= budget) break
                 if (d.status == "downloading") smartSkip.add(d.key)
@@ -4514,8 +4753,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         // 3) Um download por vez, e só se ainda sobra espaço.
-        if (downloads.items().any { it.smart && it.status == "downloading" }) return
-        if (withContext(Dispatchers.IO) { downloads.smartBytes() } >= budget - 20L * 1024 * 1024) return
+        if (downloads.items().any { mine(it) && it.status == "downloading" }) return
+        if (withContext(Dispatchers.IO) { downloads.smartBytesFor(u.profileId) } >= budget - 20L * 1024 * 1024) return
 
         for ((m, v) in smartCandidates(u)) {
             val key = v?.id ?: m.id
@@ -4577,7 +4816,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Existe alguma novidade para mostrar no sino? Sem ordenar listas inteiras a cada recomposição. */
     fun hasNotifications(): Boolean {
-        if (downloads.hasCompleted()) return true
+        if (downloads.completed().any { ownDownload(it) }) return true
         val u = user ?: return false
         return u.history.values.any { !it.done && it.dur > 0 && it.pos > 15_000 && !Artwork.isLive(it.id, it.type) }
     }
@@ -4586,7 +4825,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun notificationList(): List<NotifItem> {
         val u = user ?: return emptyList()
         val out = ArrayList<NotifItem>()
-        downloads.completed().forEach { d ->
+        downloads.completed().filter { ownDownload(it) }.forEach { d ->
             out += NotifItem(
                 title = "Download concluído",
                 text = if (d.isEpisode) "${title(d.name)} · T${d.season}:E${d.episode}" else title(d.name),
@@ -4639,6 +4878,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val source: StreamItem,
         val releaseInfo: String? = null,
         val ageRating: String? = null,
+        /** UUID do perfil que iniciou a reprodução (progresso nunca vai para outro perfil). */
+        val profileId: String = "",
+        /** Id do vídeo/episódio no add-on (estável para sincronização futura). */
+        val videoId: String = "",
+        /** true quando é um recorte (link de momento): não grava progresso no histórico real. */
+        val clip: Boolean = false,
     )
     private val playInfos = HashMap<String, PlayInfo>()
 
@@ -5164,7 +5409,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 id = m.id, type = m.type, name = m.name, poster = m.poster, background = m.background,
                 genres = m.genres, season = video?.season ?: 0, episode = video?.episode ?: 0,
                 epTitle = officialEp ?: (video?.title ?: ""), live = live, source = s, releaseInfo = m.releaseInfo,
-                ageRating = m.ageRating,
+                ageRating = m.ageRating, profileId = user?.profileId.orEmpty(),
+                videoId = video?.id ?: "", clip = clip != null,
             )
             val clip = activeClip?.takeIf { !live && it.second > it.first }
             val localName = TitleLocalizer.localizeName(m.name, m.id, m.releaseInfo, m.genres)
@@ -5243,36 +5489,52 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * pessoa volta para o começo). A chave vem do próprio player: assim o aviso
      * final, que chega depois de fechar o player ou trocar de episódio, nunca
      * cai no título errado nem é descartado.
+     *
+     * Garantias: o progresso pertence ao UUID do perfil que iniciou a reprodução;
+     * clipes (links de momento) não sujam o histórico; cada episódio tem a própria
+     * chave (série sem temporada/episódio resolvível não é gravada, para não
+     * colapsar todos os episódios na chave do título).
      */
     fun saveProgress(key: String, pos: Long, dur: Long, force: Boolean = true) {
         val info = playInfos[key] ?: return
         if (info.live || dur <= 0L) return
+        if (info.clip) return
         val at = pos.coerceIn(0L, dur)
         // Se a fonte realmente andou, deixa de ser considerada problemática.
         if (at > 1_000L) markProviderGood(info.source)
         val done = at > dur * 0.95
         val u = user ?: return
+        if (info.profileId.isNotBlank() && info.profileId != u.profileId) return
+        val ep = episodeOf(info.type, info.season, info.episode, info.videoId.ifBlank { key }) ?: return
+        val season = ep.first
+        val episode = ep.second
+        val now = System.currentTimeMillis()
         val infoMeta = Titles.localizeMeta(Meta(id = info.id, type = info.type, name = info.name, genres = info.genres, releaseInfo = info.releaseInfo))
         val infoKey = metaStateKey(infoMeta)
-        val historyKey = canonicalHistoryKey(infoMeta, info.season, info.episode)
+        val historyKey = canonicalHistoryKey(infoMeta, season, episode)
         fun sameTitleAsInfo(e: WatchEntry): Boolean {
             if (e.id == info.id) return true
             val m = e.toMeta()
             return metaStateKey(m) == infoKey || sameTitle(m, infoMeta)
         }
         fun sameEpisodeAsInfo(e: WatchEntry): Boolean =
-            sameTitleAsInfo(e) && (info.season <= 0 || (e.season == info.season && e.episode == info.episode))
-        val existing = u.history[historyKey] ?: u.history[key] ?: u.history.values.firstOrNull { sameEpisodeAsInfo(it) }
+            sameTitleAsInfo(e) && e.season == season && e.episode == episode
+        val existing = u.history[historyKey] ?: u.history[key]
+            ?: u.history.values.firstOrNull { sameEpisodeAsInfo(it) || (info.videoId.isNotBlank() && it.videoId == info.videoId) }
         if (at < 15_000L && !done) {
             // Voltou para o começo (ou saiu antes de andar): o progresso antigo
             // precisa sumir, senão o título continuaria "no meio" e retomaria lá.
             if (existing == null || existing.done || existing.pos == 0L) return
             update { x ->
-                val now = System.currentTimeMillis()
                 val changed = LinkedHashMap<String, WatchEntry>()
                 x.history.forEach { (k, cur) ->
-                    if ((k == key || k == historyKey || sameEpisodeAsInfo(cur)) && !cur.done && cur.pos > 0L) {
-                        changed[k] = cur.copy(pos = 0L, dur = dur, t = now, done = false)
+                    if ((k == key || k == historyKey || sameEpisodeAsInfo(cur) || (info.videoId.isNotBlank() && cur.videoId == info.videoId)) &&
+                        !cur.done && cur.pos > 0L
+                    ) {
+                        changed[k] = cur.copy(
+                            pos = 0L, dur = dur, t = now, done = false,
+                            updatedAt = now, completedAt = null,
+                        )
                     }
                 }
                 if (changed.isEmpty()) x else x.copy(history = x.history + changed)
@@ -5296,9 +5558,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 history = x.history + (historyKey to WatchEntry(
                     key = historyKey, id = info.id, type = info.type, name = info.name,
                     poster = info.poster, background = info.background, genres = info.genres,
-                    season = info.season, episode = info.episode, epTitle = info.epTitle,
-                    pos = if (done) dur else at, dur = dur, t = System.currentTimeMillis(), done = done,
+                    season = season, episode = episode, epTitle = info.epTitle,
+                    pos = if (done) dur else at, dur = dur, t = now, done = done,
                     releaseInfo = info.releaseInfo, ageRating = info.ageRating,
+                    videoId = info.videoId,
+                    updatedAt = now,
+                    completedAt = if (done) (existing?.completedAt?.takeIf { existing.done } ?: now) else null,
                 )),
             )
         }

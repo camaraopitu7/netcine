@@ -43,10 +43,47 @@ class ParentalPolicyTest {
     }
 
     @Test
-    fun unknownRatingIsNotBlocked() {
-        // Sem classificação informada pelo add-on não há como adivinhar.
-        assertTrue(ParentalPolicy.allows("10", null))
-        assertTrue(ParentalPolicy.allows("10", ""))
-        assertTrue(ParentalPolicy.allows("10", "desconhecida"))
+    fun unknownRatingIsBlockedWhenThereIsALimit() {
+        // Fail-closed: com limite configurado, classificação ausente/desconhecida bloqueia.
+        assertFalse(ParentalPolicy.allows("10", null))
+        assertFalse(ParentalPolicy.allows("10", ""))
+        assertFalse(ParentalPolicy.allows("10", "desconhecida"))
+        // Sem limite, nada é filtrado.
+        assertTrue(ParentalPolicy.allows("free", null))
+        assertTrue(ParentalPolicy.allows(null, "desconhecida"))
+    }
+
+    @Test
+    fun invalidLimitIsFailClosed() {
+        assertFalse(ParentalPolicy.allows("abc", "L"))
+        assertFalse(ParentalPolicy.allows("99", "L"))
+        assertFalse(ParentalPolicy.allows("-1", "L"))
+        assertEquals(18, ParentalPolicy.limitAge("abc"))
+        assertNull(ParentalPolicy.limitAge("free"))
+    }
+
+    @Test
+    fun profileCreationGuard() {
+        assertEquals(
+            ParentalPolicy.CreateGuard.Open,
+            ParentalPolicy.creationGuard(listOf(false, false), listOf("free", "free")),
+        )
+        assertEquals(
+            ParentalPolicy.CreateGuard.RequireGuardianPin,
+            ParentalPolicy.creationGuard(listOf(false, true), listOf("free", "free")),
+        )
+        // Controle parental configurado sem PIN bloqueia a criação até haver responsável.
+        assertEquals(
+            ParentalPolicy.CreateGuard.BlockedNoGuardian,
+            ParentalPolicy.creationGuard(listOf(false, false), listOf("free", "14")),
+        )
+        assertEquals(
+            ParentalPolicy.CreateGuard.RequireGuardianPin,
+            ParentalPolicy.creationGuard(listOf(true), listOf("12")),
+        )
+        assertEquals(
+            ParentalPolicy.CreateGuard.BlockedNoGuardian,
+            ParentalPolicy.creationGuard(listOf(false), listOf("inválido")),
+        )
     }
 }

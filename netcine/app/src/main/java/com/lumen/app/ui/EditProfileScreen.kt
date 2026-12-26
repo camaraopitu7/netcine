@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumen.app.AppViewModel
 import com.lumen.app.AvatarHistoryItem
+import com.lumen.app.PinResult
 import com.lumen.app.ProfilePrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -105,11 +106,12 @@ fun EditProfileScreen(
     onCreated: (String) -> Unit = {},
     pin: String? = null,
     onBack: () -> Unit,
+    guardianPin: String? = null,
 ) {
     // Todo o estado da tela pertence ao perfil aberto: trocar de perfil não reaproveita
     // nome/PIN/ajustes do perfil anterior.
     key(profileName, create) {
-        EditProfileScreenContent(vm, profileName, create, onCreated, pin, onBack)
+        EditProfileScreenContent(vm, profileName, create, onCreated, pin, onBack, guardianPin)
     }
 }
 
@@ -121,6 +123,7 @@ private fun EditProfileScreenContent(
     onCreated: (String) -> Unit,
     pin: String?,
     onBack: () -> Unit,
+    guardianPin: String? = null,
 ) {
     val name = profileName
     val ctx = LocalContext.current
@@ -151,6 +154,7 @@ private fun EditProfileScreenContent(
     var dlg by remember { mutableStateOf<String?>(null) } // "gameid", "parental", "display", "lang", "subs", "delete"
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf(false) }
+    var pinErrorMsg by remember { mutableStateOf<String?>(null) }
     var pinStep by remember { mutableStateOf("intro") } // intro, manage, new, confirm, verify_change, verify_remove
     var firstPin by remember { mutableStateOf("") }
 
@@ -158,7 +162,7 @@ private fun EditProfileScreenContent(
         val n = ProfilePrefs.normalizeName(nameInput)
         if (create) {
             if (n.isEmpty()) { vm.toast("Digite um nome para o perfil."); return }
-            if (!vm.createProfile(n)) return
+            if (!vm.createProfile(n, guardianPin)) return
             // salva ajustes do novo perfil
             ProfilePrefs.setAutoNext(n, autoNext)
             ProfilePrefs.setAutoPreview(n, autoPreview)
@@ -212,9 +216,12 @@ private fun EditProfileScreenContent(
     }
 
     fun pinHome() = if (hasPin) "manage" else "intro"
+    fun setPinError(msg: String? = null) {
+        pinError = true; pinErrorMsg = msg; pinInput = ""
+    }
     fun onPinDigits(d: String) {
         pinInput = d
-        pinError = false
+        pinError = false; pinErrorMsg = null
         if (d.length < 4) return
         when (pinStep) {
             "new" -> { firstPin = d; pinInput = ""; pinStep = "confirm" }
@@ -222,13 +229,21 @@ private fun EditProfileScreenContent(
                 ProfilePrefs.setPin(name, d); hasPin = true; authPin = d
                 vm.toast("Bloqueio de perfil criado.")
                 pinInput = ""; page = "main"
-            } else { pinError = true; pinInput = "" }
-            "verify_change" -> if (vm.profileUnlocked(name, d)) { pinInput = ""; pinStep = "new" } else { pinError = true; pinInput = "" }
-            "verify_remove" -> if (vm.profileUnlocked(name, d)) {
-                ProfilePrefs.setPin(name, null); hasPin = false; authPin = null
-                vm.toast("Bloqueio de perfil removido.")
-                pinInput = ""; page = "main"
-            } else { pinError = true; pinInput = "" }
+            } else { pinError = true; pinErrorMsg = null; pinInput = "" }
+            "verify_change" -> when (val r = vm.verifyProfilePin(name, d)) {
+                is PinResult.Ok -> { pinInput = ""; pinStep = "new" }
+                is PinResult.Locked -> setPinError(vm.pinLockedText(r.remainingMs))
+                is PinResult.Wrong -> setPinError()
+            }
+            "verify_remove" -> when (val r = vm.verifyProfilePin(name, d)) {
+                is PinResult.Ok -> {
+                    ProfilePrefs.setPin(name, null); hasPin = false; authPin = null
+                    vm.toast("Bloqueio de perfil removido.")
+                    pinInput = ""; page = "main"
+                }
+                is PinResult.Locked -> setPinError(vm.pinLockedText(r.remainingMs))
+                is PinResult.Wrong -> setPinError()
+            }
         }
     }
 
@@ -270,8 +285,9 @@ private fun EditProfileScreenContent(
                 step = pinStep,
                 value = pinInput,
                 error = pinError,
+                errorMessage = pinErrorMsg,
                 onBack = {
-                    if (pinStep != "intro" && pinStep != "manage") { pinInput = ""; pinError = false; pinStep = pinHome() } else page = "main"
+                    if (pinStep != "intro" && pinStep != "manage") { pinInput = ""; pinError = false; pinErrorMsg = null; pinStep = pinHome() } else page = "main"
                 },
                 onStart = { pinInput = ""; pinError = false; pinStep = "new" },
                 onChange = { pinInput = ""; pinError = false; pinStep = "verify_change" },
@@ -720,6 +736,7 @@ private fun PinPage(
     step: String,
     value: String,
     error: Boolean,
+    errorMessage: String? = null,
     onBack: () -> Unit,
     onStart: () -> Unit,
     onChange: () -> Unit,
@@ -797,7 +814,7 @@ private fun PinPage(
                     color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
                 )
                 Text(
-                    if (error) (if (step == "confirm") "Os PINs não são iguais. Tente de novo." else "PIN incorreto. Tente de novo.")
+                    if (error) (errorMessage ?: if (step == "confirm") "Os PINs não são iguais. Tente de novo." else "PIN incorreto. Tente de novo.")
                     else "Use 4 dígitos.",
                     color = if (error) Color(0xFFFF6B6B) else SubText, fontSize = 15.sp, modifier = Modifier.padding(top = 10.dp),
                 )

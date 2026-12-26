@@ -5,8 +5,8 @@ import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.net.Uri
 import android.media.ExifInterface
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -25,11 +25,19 @@ data class AvatarHistoryItem(
 
 /**
  * Ajustes de cada perfil, guardados neste aparelho (avatar, foto da galeria, PIN e opções de
- * reprodução). Fica separado dos dados do perfil para não mexer no que já está salvo.
+ * reprodução). Os dados ficam em `<uuid>|<campo>` (nunca pelo nome exibido): renomear o
+ * perfil mantém todas as preferências. A API pública continua aceitando o nome como fachada
+ * de compatibilidade e resolve o UUID pelo [ProfileDirectory] em memória.
+ *
+ * As chaves legadas `<nome>|<campo>` ficam inertes como backup após a migração
+ * (`migrated_v2=true`); nenhuma leitura pós-migração cai nelas.
  */
 object ProfilePrefs {
     private var p: SharedPreferences? = null
     private var dir: File? = null
+
+    @Volatile
+    private var directory: ProfileDirectory? = null
 
     /** Muda quando um avatar é trocado, para as telas redesenharem. */
     var version by mutableIntStateOf(0)
@@ -38,20 +46,45 @@ object ProfilePrefs {
     fun init(ctx: Context) {
         if (p != null) return
         val app = ctx.applicationContext
-        p = AppPrefs.open(app, "netcine_profile_prefs")
+        p = AppPrefs.open(app, UserStore.PROFILE_PREFS)
         dir = File(app.filesDir, "avatars").apply { mkdirs() }
+    }
+
+    /** Liga a fachada nome→UUID ao diretório mantido pelo [UserStore]. */
+    fun bindDirectory(d: ProfileDirectory) {
+        directory = d
+    }
+
+    /** UUID do perfil, ou null se o nome não pertence a nenhum perfil conhecido. */
+    fun idFor(name: String?): String? {
+        val n = name?.takeIf { it.isNotBlank() } ?: return null
+        return directory?.idFor(n)
     }
 
     private val SPACES_RE = Regex("\\s+")
     /** Nome de perfil normalizado: sem espaços nas pontas e sem espaços repetidos. */
     fun normalizeName(name: String): String = name.trim().replace(SPACES_RE, " ")
 
-    private fun k(name: String, key: String) = "${normalizeName(name).lowercase()}|$key"
-    private fun str(name: String, key: String): String? = p?.getString(k(name, key), null)
-    private fun put(name: String, key: String, v: String?) {
-        val e = p?.edit() ?: return
-        if (v == null) e.remove(k(name, key)) else e.putString(k(name, key), v)
+    private fun k(id: String, key: String) = ProfileIdentity.fieldKey(id, key)
+    private fun str(name: String?, key: String): String? {
+        val id = idFor(name) ?: return null
+        return p?.getString(k(id, key), null)
+    }
+    private fun put(name: String?, key: String, v: String?) {
+        val id = idFor(name) ?: return
+        val sp = p ?: return
+        val e = sp.edit()
+        val field = k(id, key)
+        if (v == null) e.remove(field) else e.putString(field, v)
         e.apply()
+    }
+    private fun bool(name: String?, key: String, def: Boolean): Boolean {
+        val id = idFor(name) ?: return def
+        return p?.getBoolean(k(id, key), def) ?: def
+    }
+    private fun setBool(name: String?, key: String, v: Boolean) {
+        val id = idFor(name) ?: return
+        p?.edit()?.putBoolean(k(id, key), v)?.apply()
     }
 
     // ---------------------------------------------------------------- histórico de ícones
@@ -142,36 +175,132 @@ object ProfilePrefs {
         }
     }
 
-    // ---------------------------------------------------------------- PIN
+    // ---------------------------------------------------------------- PIN (bloqueio de perfil, não é conta)
 
-    fun hasPin(name: String) = str(name, "pin") != null
+    fun hasPin(name: String): Boolean = str(name, "pin") != null
 
     fun setPin(name: String, pin: String?) {
-        if (pin == null) { put(name, "pin", null); put(name, "salt", null); return }
-        val salt = PinHasher.newSalt()
-        put(name, "salt", salt)
-        put(name, "pin", PinHasher.encode(pin, salt))
+        val id = idFor(name) ?: return
+        val sp = p ?: return
+        val e = sp.edit()
+        if (pin == null) {
+            e.remove(k(id, "pin"))
+            e.remove(k(id, "salt"))
+        } else {
+            val salt = PinHasher.newSalt()
+            e.putString(k(id, "salt"), salt)
+            e.putString(k(id, "pin"), PinHasher.encode(pin, salt))
+        }
+        // Redefinir/remover o PIN zera o bloqueio por tentativas.
+        e.remove(k(id, "pin_fails"))
+        e.remove(k(id, "pin_until"))
+        e.commit()
     }
 
-    fun checkPin(name: String, pin: String): Boolean {
-        // Sem PIN definido o perfil não está bloqueado; com PIN salvo, a falta de
-        // salt indica configuração corrompida e não pode liberar o acesso.
-        val stored = str(name, "pin") ?: return true
-        val salt = str(name, "salt") ?: return false
-        val check = PinHasher.verify(stored, salt, pin)
-        if (check.ok && check.needsUpgrade) setPin(name, pin)
-        return check.ok
+    private fun failures(id: String): Int = p?.getInt(k(id, "pin_fails"), 0) ?: 0
+    private fun lockedUntil(id: String): Long = p?.getLong(k(id, "pin_until"), 0L) ?: 0L
+
+    /** Milissegundos até o PIN deste perfil aceitar novas tentativas (0 = liberado). */
+    fun pinLockedRemainingMs(name: String, now: Long = System.currentTimeMillis()): Long {
+        val id = idFor(name) ?: return 0L
+        return PinLockout.remainingMs(lockedUntil(id), now)
+    }
+
+    /**
+     * Confere o PIN com bloqueio progressivo persistente por UUID. Sem PIN definido o
+     * perfil não está bloqueado; com PIN salvo, salt ausente/corrompido nega (fail-closed).
+     */
+    fun checkPinResult(name: String, pin: String, now: Long = System.currentTimeMillis()): PinResult {
+        val id = idFor(name) ?: return PinResult.Wrong
+        val sp = p ?: return PinResult.Wrong
+        val stored = sp.getString(k(id, "pin"), null) ?: return PinResult.Ok
+        val until = lockedUntil(id)
+        if (now < until) return PinResult.Locked(until - now)
+        val salt = sp.getString(k(id, "salt"), null)
+        val check = salt?.let { PinHasher.verify(stored, it, pin) } ?: PinHasher.Check(false, false)
+        if (check.ok) {
+            val e = sp.edit()
+            if (check.needsUpgrade) {
+                val ns = PinHasher.newSalt()
+                e.putString(k(id, "salt"), ns)
+                e.putString(k(id, "pin"), PinHasher.encode(pin, ns))
+            }
+            e.remove(k(id, "pin_fails"))
+            e.remove(k(id, "pin_until"))
+            e.commit()
+            return PinResult.Ok
+        }
+        val fails = failures(id).coerceAtLeast(0) + 1
+        val untilNext = PinLockout.lockUntil(fails, now)
+        val e = sp.edit().putInt(k(id, "pin_fails"), fails)
+        if (untilNext > now) e.putLong(k(id, "pin_until"), untilNext) else e.remove(k(id, "pin_until"))
+        e.commit()
+        return if (untilNext > now) PinResult.Locked(untilNext - now) else PinResult.Wrong
+    }
+
+    /** Mesma verificação de [checkPinResult], mas sem bloquear a resposta por corrida. */
+    fun checkPin(name: String, pin: String): Boolean = checkPinResult(name, pin) == PinResult.Ok
+
+    /**
+     * Autorização de responsável (criar perfil): aceita o PIN de qualquer perfil que
+     * tenha PIN. O bloqueio e a contagem de falhas valem para o conjunto de perfis com PIN.
+     */
+    fun checkGuardianPin(candidates: List<String>, pin: String, now: Long = System.currentTimeMillis()): PinResult {
+        val sp = p ?: return PinResult.Wrong
+        val ids = candidates.mapNotNull { idFor(it) }
+            .filter { sp.getString(k(it, "pin"), null) != null }
+            .distinct()
+        if (ids.isEmpty()) return PinResult.Wrong
+        var wait = 0L
+        for (id in ids) {
+            val until = lockedUntil(id)
+            if (now < until) wait = maxOf(wait, until - now)
+        }
+        if (wait > 0L) return PinResult.Locked(wait)
+        var matched: String? = null
+        var upgrade = false
+        for (id in ids) {
+            val stored = sp.getString(k(id, "pin"), null) ?: continue
+            val salt = sp.getString(k(id, "salt"), null) ?: continue
+            val chk = PinHasher.verify(stored, salt, pin)
+            if (chk.ok) {
+                matched = id
+                upgrade = chk.needsUpgrade
+                break
+            }
+        }
+        val e = sp.edit()
+        if (matched != null) {
+            if (upgrade) {
+                val ns = PinHasher.newSalt()
+                e.putString(k(matched, "salt"), ns)
+                e.putString(k(matched, "pin"), PinHasher.encode(pin, ns))
+            }
+            for (id in ids) {
+                e.remove(k(id, "pin_fails"))
+                e.remove(k(id, "pin_until"))
+            }
+            e.commit()
+            return PinResult.Ok
+        }
+        var lockedMs = 0L
+        for (id in ids) {
+            val fails = failures(id).coerceAtLeast(0) + 1
+            val untilNext = PinLockout.lockUntil(fails, now)
+            if (untilNext > now) lockedMs = maxOf(lockedMs, untilNext - now)
+            e.putInt(k(id, "pin_fails"), fails)
+            if (untilNext > now) e.putLong(k(id, "pin_until"), untilNext) else e.remove(k(id, "pin_until"))
+        }
+        e.commit()
+        return if (lockedMs > 0L) PinResult.Locked(lockedMs) else PinResult.Wrong
     }
 
     // ---------------------------------------------------------------- reprodução
 
-    private fun bool(name: String, key: String, def: Boolean) = p?.getBoolean(k(name, key), def) ?: def
-    private fun setBool(name: String, key: String, v: Boolean) { p?.edit()?.putBoolean(k(name, key), v)?.apply() }
-
-    fun autoNext(name: String?) = if (name == null) true else bool(name, "autonext", true)
+    fun autoNext(name: String?) = bool(name, "autonext", true)
     fun setAutoNext(name: String, v: Boolean) = setBool(name, "autonext", v)
 
-    fun autoPreview(name: String?) = if (name == null) true else bool(name, "autopreview", true)
+    fun autoPreview(name: String?) = bool(name, "autopreview", true)
     fun setAutoPreview(name: String, v: Boolean) = setBool(name, "autopreview", v)
 
     /** "pt", "en" ou "es". */
@@ -222,37 +351,21 @@ object ProfilePrefs {
 
     // ---------------------------------------------------------------- manutenção
 
-    /** Acompanha a troca de nome do perfil. */
+    /**
+     * Antes as chaves eram por nome e precisavam ser movidas ao renomear. Agora são por
+     * UUID, então renomear não move nada: mantido como no-op para compatibilidade.
+     */
     fun rename(old: String, new: String) {
-        val sp = p ?: return
-        val from = "${normalizeName(old).lowercase()}|"
-        val to = "${normalizeName(new).lowercase()}|"
-        if (from == to) return
-        val e = sp.edit()
-        sp.all.forEach { (key, value) ->
-            if (key.startsWith(from)) {
-                val nk = to + key.removePrefix(from)
-                when (value) {
-                    is String -> e.putString(nk, value)
-                    is Boolean -> e.putBoolean(nk, value)
-                    is Float -> e.putFloat(nk, value)
-                    is Int -> e.putInt(nk, value)
-                    is Long -> e.putLong(nk, value)
-                }
-                e.remove(key)
-            }
-        }
-        e.apply()
-        version++
     }
 
     fun clear(name: String) {
-        val sp = p ?: return
+        val id = idFor(name) ?: return
         str(name, "photo")?.let { File(it).delete() }
-        val from = "${normalizeName(name).lowercase()}|"
+        val sp = p ?: return
+        val prefix = "$id|"
         val e = sp.edit()
-        sp.all.keys.filter { it.startsWith(from) }.forEach { e.remove(it) }
-        e.apply()
+        sp.all.keys.filter { it.startsWith(prefix) }.forEach { e.remove(it) }
+        e.commit()
         version++
     }
 }

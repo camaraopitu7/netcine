@@ -24,3 +24,10 @@ object PinLockout {
 
     fun remainingMs(lockedUntil: Long, now: Long): Long = (lockedUntil - now).coerceAtLeast(0L)
 }
+
+/** Resultado de uma verificação de PIN (inclui o bloqueio progressivo por tentativas). */
+sealed interface PinResult {
+    data object Ok : PinResult
+    data object Wrong : PinResult
+    data class Locked(val remainingMs: Long) : PinResult
+}

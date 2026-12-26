@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumen.app.AppViewModel
 import com.lumen.app.BuildConfig
+import com.lumen.app.ParentalPolicy
 import com.lumen.app.ProfilePrefs
 import kotlinx.coroutines.delay
 
@@ -102,12 +103,23 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
         }
     }
     var createNew by remember { mutableStateOf(false) }
+    var createPin by remember { mutableStateOf<String?>(null) }
+    var guardianForCreate by remember { mutableStateOf(false) }
     // Mantém a tela de criar perfil montada durante a animação de saída.
     var shownCreate by remember { mutableStateOf(false) }
     LaunchedEffect(createNew) { if (createNew) shownCreate = true }
     var pinNeed by remember { mutableStateOf<ProfilePinNeed?>(null) }
     var dialogPin by remember { mutableStateOf<String?>(null) }
 
+    fun beginCreate() {
+        if (!vm.profilesLoaded) { vm.toast("Carregando perfis..."); return }
+        createPin = null
+        when (vm.createGuard()) {
+            ParentalPolicy.CreateGuard.Open -> { createPin = null; createNew = true }
+            ParentalPolicy.CreateGuard.BlockedNoGuardian -> vm.toast(NEED_GUARDIAN_PIN_MSG)
+            ParentalPolicy.CreateGuard.RequireGuardianPin -> guardianForCreate = true
+        }
+    }
     fun openEdit(name: String) {
         if (vm.profileNeedsPin(name)) pinNeed = ProfilePinNeed.OpenEdit(name)
         else {
@@ -138,8 +150,8 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     if (BuildConfig.TV) {
         // Abre com o botão de fechar em foco e volta para ele ao fechar diálogos ou
         // as telas internas de editar/criar perfil.
-        LaunchedEffect(dialog, createNew, editName) {
-            if (dialog == null && editName == null && !createNew) {
+        LaunchedEffect(dialog, createNew, editName, guardianForCreate) {
+            if (dialog == null && editName == null && !createNew && !guardianForCreate) {
                 delay(100)
                 runCatching { firstFocus.requestFocus() }
             }
@@ -167,7 +179,7 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .fillMaxHeight(0.952f)
-                .then(if (BuildConfig.TV) Modifier.tvFocusGate(editName != null || createNew) else Modifier)
+                .then(if (BuildConfig.TV) Modifier.tvFocusGate(editName != null || createNew || guardianForCreate) else Modifier)
                 .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
                 .background(SheetBg)
                 .navigationBarsPadding()
@@ -202,7 +214,7 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                 manage = manage,
                 onCloseMenus = onDismiss,
                 onManage = { manage = true },
-                onAdd = { createNew = true },
+                onAdd = { beginCreate() },
                 onRename = { name -> requestRename(name, name) },
                 onDelete = { name -> requestDelete(name) },
                 onDone = { manage = false },
@@ -220,8 +232,11 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
             exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it } + fadeOut(tween(220)),
         ) {
             if (shownCreate) {
-                key("create") {
-                    EditProfileScreen(vm, profileName = "", onBack = { createNew = false }, create = true, onCreated = { })
+                key("create", createPin) {
+                    EditProfileScreen(
+                        vm, profileName = "", onBack = { createNew = false; createPin = null },
+                        create = true, onCreated = {}, guardianPin = createPin,
+                    )
                 }
             }
         }
@@ -250,9 +265,10 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
         dialog = dialog,
         input = input,
         onInput = { input = it },
-        onDismiss = { dialog = null; dialogPin = null },
+        onDismiss = { dialog = null; dialogPin = null; createPin = null },
         renamePin = dialogPin,
         deletePin = dialogPin,
+        createPin = createPin,
     )
 
     pinNeed?.let { need ->
@@ -281,6 +297,18 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
             },
         )
     }
+
+    if (guardianForCreate) {
+        GuardianPinDialog(
+            vm = vm,
+            onDismiss = { guardianForCreate = false },
+            onOk = { pin ->
+                guardianForCreate = false
+                createPin = pin
+                createNew = true
+            },
+        )
+    }
 }
 
 /** Aba "Minha Netcine": o mesmo perfil da inspiração, ocupando a tela inteira. */
@@ -292,7 +320,18 @@ fun ProfileTab(vm: AppViewModel) {
     var input by remember { mutableStateOf("") }
     var dialogPin by remember { mutableStateOf<String?>(null) }
     var pinNeed by remember { mutableStateOf<ProfilePinNeed?>(null) }
+    var createPin by remember { mutableStateOf<String?>(null) }
+    var guardianForCreate by remember { mutableStateOf(false) }
 
+    fun beginCreate() {
+        if (!vm.profilesLoaded) { vm.toast("Carregando perfis..."); return }
+        createPin = null
+        when (vm.createGuard()) {
+            ParentalPolicy.CreateGuard.Open -> { createPin = null; input = ""; dialog = ProfileDialog.New }
+            ParentalPolicy.CreateGuard.BlockedNoGuardian -> vm.toast(NEED_GUARDIAN_PIN_MSG)
+            ParentalPolicy.CreateGuard.RequireGuardianPin -> guardianForCreate = true
+        }
+    }
     fun requestSwitch(name: String) {
         if (vm.profileNeedsPin(name)) pinNeed = ProfilePinNeed.Switch(name) else vm.switchProfile(name)
     }
@@ -335,7 +374,7 @@ fun ProfileTab(vm: AppViewModel) {
             manage = manage,
             onCloseMenus = {},
             onManage = { manage = true },
-            onAdd = { input = ""; dialog = ProfileDialog.New },
+            onAdd = { beginCreate() },
             onRename = { name -> requestRename(name, name) },
             onDelete = { name -> requestDelete(name) },
             onDone = { manage = false },
@@ -350,9 +389,10 @@ fun ProfileTab(vm: AppViewModel) {
         dialog = dialog,
         input = input,
         onInput = { input = it },
-        onDismiss = { dialog = null; dialogPin = null },
+        onDismiss = { dialog = null; dialogPin = null; createPin = null },
         renamePin = dialogPin,
         deletePin = dialogPin,
+        createPin = createPin,
     )
 
     pinNeed?.let { need ->
@@ -375,6 +415,19 @@ fun ProfileTab(vm: AppViewModel) {
                     }
                     is ProfilePinNeed.OpenEdit -> {}
                 }
+            },
+        )
+    }
+
+    if (guardianForCreate) {
+        GuardianPinDialog(
+            vm = vm,
+            onDismiss = { guardianForCreate = false },
+            onOk = { pin ->
+                guardianForCreate = false
+                createPin = pin
+                input = ""
+                dialog = ProfileDialog.New
             },
         )
     }
@@ -500,6 +553,7 @@ private fun ProfileDialogs(
     onDismiss: () -> Unit,
     renamePin: String? = null,
     deletePin: String? = null,
+    createPin: String? = null,
 ) {
     when (val d = dialog) {
         ProfileDialog.New -> NameDialog(
@@ -509,7 +563,7 @@ private fun ProfileDialogs(
             onCancel = onDismiss,
             onConfirm = {
                 val name = ProfilePrefs.normalizeName(input)
-                if (vm.createProfile(name)) {
+                if (vm.createProfile(name, createPin)) {
                     onDismiss()
                     vm.enterProfile(name)
                 }
@@ -755,6 +809,18 @@ fun ProfileGate(vm: AppViewModel) {
     var dialog by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
     var pinName by remember { mutableStateOf<String?>(null) }
+    var createPin by remember { mutableStateOf<String?>(null) }
+    var guardianForCreate by remember { mutableStateOf(false) }
+
+    fun beginCreate() {
+        if (!vm.profilesLoaded) { vm.toast("Carregando perfis..."); return }
+        createPin = null
+        when (vm.createGuard()) {
+            ParentalPolicy.CreateGuard.Open -> { createPin = null; input = ""; dialog = true }
+            ParentalPolicy.CreateGuard.BlockedNoGuardian -> vm.toast(NEED_GUARDIAN_PIN_MSG)
+            ParentalPolicy.CreateGuard.RequireGuardianPin -> guardianForCreate = true
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black).navigationBarsPadding()) {
         Column(
@@ -794,7 +860,7 @@ fun ProfileGate(vm: AppViewModel) {
             }
             if (vm.profiles.size < 5) {
                 Column(
-                    Modifier.clickable { input = ""; dialog = true },
+                    Modifier.clickable { beginCreate() },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
@@ -815,7 +881,7 @@ fun ProfileGate(vm: AppViewModel) {
             onCancel = { dialog = false },
             onConfirm = {
                 val name = ProfilePrefs.normalizeName(input)
-                if (vm.createProfile(name)) {
+                if (vm.createProfile(name, createPin)) {
                     dialog = false
                     vm.enterProfile(name)
                 }
@@ -831,6 +897,19 @@ fun ProfileGate(vm: AppViewModel) {
             onOk = { pin ->
                 pinName = null
                 vm.enterProfile(n, pin)
+            },
+        )
+    }
+
+    if (guardianForCreate) {
+        GuardianPinDialog(
+            vm = vm,
+            onDismiss = { guardianForCreate = false },
+            onOk = { pin ->
+                guardianForCreate = false
+                createPin = pin
+                input = ""
+                dialog = true
             },
         )
     }

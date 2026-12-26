@@ -194,8 +194,8 @@ class MainActivity : ComponentActivity() {
         // para aparecer sozinho quando o player fechar.
         if (intent.getBooleanExtra("open_downloads", false)) {
             intent.removeExtra("open_downloads")
-            if (vm.playing == null && !vm.preparing && !vm.playerOpening) vm.openDownloads()
-            else vm.toast("Download concluído. Abra Downloads quando quiser assistir.")
+            // Sem perfil autenticado fica pendente até a escolha (e PIN); nunca abre atrás do seletor.
+            vm.requestOpenDownloads()
         }
         val data = intent.data ?: return
         if (data.scheme.equals("stremio", ignoreCase = true)) {
@@ -227,7 +227,9 @@ fun NetcineRoot(vm: AppViewModel) {
             // montar outra tela de perfis escondida atrás da escolha).
             // Na TV, enquanto a escolha está aberta, nada do fundo é montado: o controle remoto
             // não consegue escapar para botões escondidos atrás dela.
-            if (vm.user != null && (!BuildConfig.TV || !picker)) {
+            // Em celular e TV, nada do conteúdo é montado enquanto a escolha de perfil
+            // está aberta: o PIN e a escolha vêm sempre antes da tela principal.
+            if (vm.user != null && !picker) {
                 MainContent(vm)
             } else {
                 Box(Modifier.fillMaxSize().background(Color.Black))
