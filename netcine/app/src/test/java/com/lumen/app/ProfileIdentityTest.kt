@@ -16,6 +16,9 @@ class ProfileIdentityTest {
         assertTrue(ProfileIdentity.isValidId(b))
         assertEquals(36, a.length)
         assertFalse(a == b)
+        val parsed = java.util.UUID.fromString(a)
+        assertEquals(4, parsed.version())
+        assertEquals(2, parsed.variant())
     }
 
     @Test
