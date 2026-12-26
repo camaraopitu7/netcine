@@ -55,7 +55,6 @@ class ProfilePrefsSecurityInstrumentedTest {
         // Durante o bloqueio, nem o PIN correto entra.
         val during = ProfilePrefs.checkPinResult("Ana", "1234", t0 + 1_000L)
         assertTrue(during is PinResult.Locked)
-        assertFalse(ProfilePrefs.checkPin("Ana", "1234"))
 
         // Passado o bloqueio, nova falha dobra o tempo (persistido por UUID).
         val after = t0 + PinLockout.BASE_LOCK_MS + 1

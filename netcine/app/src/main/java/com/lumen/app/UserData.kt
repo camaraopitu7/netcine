@@ -120,7 +120,9 @@ data class UserData(
             if (ContentFilter.isGame(e.id, e.name)) return@forEach
             val k = e.canonicalHistoryKey()
             val cur = nextHist[k]
-            if (cur == null || laterWatch(e, cur)) nextHist[k] = e.copy(key = k)
+            // Compara sempre com a chave canônica nos dois lados (o mapa pode vir em
+            // qualquer ordem), senão o desempate dependeria da ordem de inserção.
+            if (cur == null || laterWatch(e.copy(key = k), cur)) nextHist[k] = e.copy(key = k)
         }
         val nextAd = LinkedHashSet<String>()
         adTitles.forEach { raw ->

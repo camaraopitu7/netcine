@@ -55,6 +55,13 @@ class ClipsUiTest {
         fake = FakeDailymotion { emptyList() }
         fake.start()
         instrumentation.runOnMainSync { vm = AppViewModel(ctx as android.app.Application) }
+        // A partir da Etapa 3 nenhum perfil é carregado sozinho no init: o teste
+        // autentica explicitamente o perfil criado acima antes de usar o player.
+        val end = android.os.SystemClock.uptimeMillis() + 10_000L
+        while (!vm.profilesLoaded && android.os.SystemClock.uptimeMillis() < end) {
+            android.os.SystemClock.sleep(20)
+        }
+        instrumentation.runOnMainSync { assertTrue(vm.enterProfile("Teste")) }
     }
 
     @After

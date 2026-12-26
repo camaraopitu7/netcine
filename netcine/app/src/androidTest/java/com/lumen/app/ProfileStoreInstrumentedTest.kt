@@ -62,17 +62,17 @@ class ProfileStoreInstrumentedTest {
         assertNull(store.create("BIA"))
 
         val anaI = ana.copy(
-            list = listOf(SavedTitle("tt1", "movie", "Filme", "p", "b", listOf("Ação"), "2020", "12")),
+            list = listOf(SavedTitle("tt1234567", "movie", "Filme", "p", "b", listOf("Ação"), "2020", "12")),
             history = mapOf(
-                "imdb:tt1" to WatchEntry(
-                    "imdb:tt1", "tt1", "movie", "Filme", null, null, emptyList(), 0, 0, "",
-                    10_000L, 100_000L, 55L, false, videoId = "v-tt1", updatedAt = 55L,
+                "imdb:tt1234567" to WatchEntry(
+                    "imdb:tt1234567", "tt1234567", "movie", "Filme", null, null, emptyList(), 0, 0, "",
+                    10_000L, 100_000L, 55L, false, videoId = "v-tt1234567", updatedAt = 55L,
                 ),
             ),
-            ratings = mapOf("imdb:tt1" to 2),
+            ratings = mapOf("imdb:tt1234567" to 2),
         )
         assertTrue(store.save(anaI))
-        val biaI = bia.copy(ratings = mapOf("tt2" to -1), searches = listOf("outro"))
+        val biaI = bia.copy(ratings = mapOf("tt7654321" to -1), searches = listOf("outro"))
         assertTrue(store.save(biaI))
 
         val idAna = ana.profileId
@@ -86,11 +86,11 @@ class ProfileStoreInstrumentedTest {
         assertEquals("Carla", carla.name)
         assertEquals(1, carla.list.size)
         assertEquals(10_000L, carla.history.values.single().pos)
-        assertEquals(2, carla.ratings["imdb:tt1"])
+        assertEquals(2, carla.ratings["imdb:tt1234567"])
 
         // Os dados da Bia não foram misturados nem sobrescritos.
         val biaBack = store.loadById(bia.profileId)!!
-        assertEquals(mapOf("tt2" to -1), biaBack.ratings)
+        assertEquals(mapOf("tt7654321" to -1), biaBack.ratings)
         assertEquals(listOf("outro"), biaBack.searches)
         assertTrue(biaBack.list.isEmpty())
         assertTrue(biaBack.history.isEmpty())
@@ -109,7 +109,7 @@ class ProfileStoreInstrumentedTest {
     @Test
     fun legacyStoreMigratesOncePreservingDataBackupAndCorruption() {
         val legacyAna = """
-            {"name":"Ana","ts":123,"list":[{"id":"tt1","type":"movie","name":"Filme","poster":null,"background":null,"genres":[],"releaseInfo":"2020","ageRating":"12"}],"history":[{"key":"imdb:tt1","id":"tt1","type":"movie","name":"Filme","poster":null,"background":null,"genres":[],"season":0,"episode":0,"epTitle":"","pos":70000,"dur":100000,"t":10,"done":false,"releaseInfo":null,"ageRating":null}],"searches":["filme"],"adTitles":[],"adOffTitles":[],"ratings":{"imdb:tt1":1},"trailers":[],"ratedTitles":[],"campoDesconhecido":{"ok":true}}
+            {"name":"Ana","ts":123,"list":[{"id":"tt1234567","type":"movie","name":"Filme","poster":null,"background":null,"genres":[],"releaseInfo":"2020","ageRating":"12"}],"history":[{"key":"imdb:tt1234567","id":"tt1234567","type":"movie","name":"Filme","poster":null,"background":null,"genres":[],"season":0,"episode":0,"epTitle":"","pos":70000,"dur":100000,"t":10,"done":false,"releaseInfo":null,"ageRating":null}],"searches":["filme"],"adTitles":[],"adOffTitles":[],"ratings":{"imdb:tt1234567":1},"trailers":[],"ratedTitles":[],"campoDesconhecido":{"ok":true}}
         """.trimIndent()
         usersPrefs().edit()
             .putString("users", """["Ana","Beto"]""")
@@ -137,7 +137,7 @@ class ProfileStoreInstrumentedTest {
         assertEquals(idAna, ana.profileId)
         assertEquals(123L, ana.ts)
         assertEquals(70_000L, ana.history.values.single().pos)
-        assertEquals(1, ana.ratings["imdb:tt1"])
+        assertEquals(1, ana.ratings["imdb:tt1234567"])
         assertEquals("Ana", store.lastUser)
         assertEquals(false, store.signedOut)
 
@@ -179,22 +179,22 @@ class ProfileStoreInstrumentedTest {
         val store = UserStore(ctx)
         val ana = store.create("Ana")!!
         val id = ana.profileId
-        val v1 = ana.copy(ratings = mapOf("tt1" to 1))
-        val v2 = ana.copy(ratings = mapOf("tt1" to 2), searches = listOf("novo"))
+        val v1 = ana.copy(ratings = mapOf("tt1234567" to 1))
+        val v2 = ana.copy(ratings = mapOf("tt1234567" to 2), searches = listOf("novo"))
         assertTrue(store.save(v1))
         assertTrue(store.save(v2))
-        assertEquals(mapOf("tt1" to 2), store.loadById(id)!!.ratings)
+        assertEquals(mapOf("tt1234567" to 2), store.loadById(id)!!.ratings)
         // O backup guarda a versão anterior (v1) antes de v2 sobrescrever.
         val bak = usersPrefs().getString("p_${id}_bak", null)
         assertNotNull(bak)
-        assertEquals(1, UserData.fromJson(JSONObject(bak!!), "Ana").ratings["tt1"])
+        assertEquals(1, UserData.fromJson(JSONObject(bak!!), "Ana").ratings["tt1234567"])
 
         // Simula gravação corrompida do registro primário.
         usersPrefs().edit().putString("p_$id", "{corrompido").commit()
         val recovered = store.loadById(id)!!
         assertEquals(id, recovered.profileId)
         assertEquals("Ana", recovered.name)
-        assertEquals(mapOf("tt1" to 1), recovered.ratings)
+        assertEquals(mapOf("tt1234567" to 1), recovered.ratings)
         assertTrue(recovered.searches.isEmpty())
         // Bruto inválido vai para _corrupt e o primário é restaurado do backup.
         val up = usersPrefs()
@@ -227,7 +227,7 @@ class ProfileStoreInstrumentedTest {
         val ana = store.create("Ana")!!
         store.delete("Ana")
         assertEquals(emptyList<String>(), store.knownUsers())
-        val late = ana.copy(ratings = mapOf("tt1" to 2))
+        val late = ana.copy(ratings = mapOf("tt1234567" to 2))
         assertFalse(store.save(late))
         assertNull(store.idFor("Ana"))
         assertNull(store.load("Ana"))
