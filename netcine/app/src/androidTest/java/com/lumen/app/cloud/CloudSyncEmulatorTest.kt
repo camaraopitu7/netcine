@@ -43,6 +43,7 @@ class CloudSyncEmulatorTest {
     private var scopeA: CoroutineScope? = null
     @Volatile
     private var activeProfileId: String? = null
+    private var accountReady = false
 
     private val email = CloudEmu.uniqueEmail("sync")
     private val password = CloudEmu.defaultPassword()
@@ -51,6 +52,7 @@ class CloudSyncEmulatorTest {
     fun setUp() {
         users = CloudEmu.resetLocalState()
         activeProfileId = null
+        accountReady = false
         manager = null
         scopeA = null
     }
@@ -108,7 +110,20 @@ class CloudSyncEmulatorTest {
         return users.save(transform(current))
     }
 
+    /**
+     * Cria a conta principal do teste (e-mail aleatório) no Auth Emulator por um FirebaseApp
+     * próprio, sem misturar a sessão com o aparelho A. Sem isso o primeiro login falharia
+     * com `user-not-found` porque o e-mail é novo em cada teste.
+     */
+    private fun ensureAccountRegistered() {
+        if (accountReady) return
+        val seed = newApp("seed")
+        runBlocking { CloudEmu.cloudFor(seed).auth.register(email, password) }
+        accountReady = true
+    }
+
     private fun signIn(m: CloudManager, mail: String = email, pass: String = password) {
+        if (mail == email) ensureAccountRegistered()
         CloudEmu.onMain { m.signIn(mail, pass) }
         CloudEmu.awaitUntil("sessão da conta $mail", 30_000) {
             CloudEmu.onMain { m.session?.email == mail && !m.busy }
@@ -194,6 +209,7 @@ class CloudSyncEmulatorTest {
                 CloudEmu.ownerDocExists(uid, "profiles/$pid/preferences/parental") &&
                 CloudEmu.ownerDocExists(uid, "profiles/$pid/preferences/audio")
         }
+        awaitSyncIdle(m)
 
         val dump = CloudEmu.ownerProfileDump(uid, pid)
         assertTrue("título salvo deve chegar à nuvem", dump.contains("Filme Sincronizado"))
@@ -296,6 +312,7 @@ class CloudSyncEmulatorTest {
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
         awaitRemoteProfile(uid, pid)
+        awaitSyncIdle(m)
 
         // Simula falta de rede: o gateway real lança CloudException("network").
         flaky.offline = true
@@ -342,6 +359,7 @@ class CloudSyncEmulatorTest {
         CloudEmu.awaitUntil("histórico base sincronizado", 30_000) {
             CloudEmu.ownerDocumentCount(uid, "profiles/$pid/history") >= 1
         }
+        awaitSyncIdle(m)
 
         // Aparelho B puxa o estado base e conclui o filme.
         val (_, cloudB) = newCloud("devB")
@@ -414,6 +432,7 @@ class CloudSyncEmulatorTest {
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
         awaitRemoteProfile(uid, anaId)
+        awaitSyncIdle(m)
 
         // Só o perfil ativo (Ana) é vinculado automaticamente; Bia (PIN) fica local.
         assertFalse("Bia não pode ir para a nuvem sem ser desbloqueada", CloudEmu.ownerDocExists(uid, "profiles/$biaId"))
@@ -477,6 +496,7 @@ class CloudSyncEmulatorTest {
         signIn(m)
         val uidA = CloudEmu.onMain { m.session!!.uid }
         awaitRemoteProfile(uidA, anaId)
+        awaitSyncIdle(m)
 
         // Cria a conta B em outro FirebaseApp, mas não mistura os dados.
         val emailB = CloudEmu.uniqueEmail("contab")
@@ -514,11 +534,14 @@ class CloudSyncEmulatorTest {
         val m = startManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
+        awaitSyncIdle(m)
         assertTrue(saveData(pid) { it.copy(list = listOf(CloudEmu.savedTitle("tt-del-001", "Excluir"))) })
+        requestSync(m)
         awaitRemoteProfile(uid, pid)
         CloudEmu.awaitUntil("item remoto antes da exclusão", 30_000) {
             CloudEmu.ownerDocumentCount(uid, "profiles/$pid/saved") >= 1
         }
+        awaitSyncIdle(m)
 
         // Senha errada: reautenticação falha, sessão e dados remotos permanecem.
         CloudEmu.onMain { m.deleteAccount("SenhaErrada!123") }
@@ -561,6 +584,7 @@ class CloudSyncEmulatorTest {
             val id = CloudEmu.onMain { m.localDeviceId }
             id.isNotBlank() && CloudEmu.ownerDocExists(uid, "devices/$id")
         }
+        awaitSyncIdle(m)
         val deviceA = CloudEmu.onMain { m.localDeviceId }
         assertTrue(deviceA.isNotBlank())
 
@@ -596,6 +620,7 @@ class CloudSyncEmulatorTest {
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
         awaitRemoteProfile(uid, pid)
+        awaitSyncIdle(m)
 
         val db: FirebaseFirestore = CloudEmu.firestoreFor(appA)
         val ref = db.collection("users").document(uid)

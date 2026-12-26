@@ -1072,22 +1072,26 @@ class CloudManager(
     }
 
     private suspend fun signedOutByRevocation() {
-        cancelBackgroundSync()
+        // Pode ser chamado de dentro do próprio job de debounce (sync incremental):
+        // não podemos cancelar o job corrente antes de publicar estado/aviso, sob pena
+        // de a CancellationException interromper refreshCounts e pular errorMessage.
+        val currentJob = currentCoroutineContext()[Job]
+        cancelBackgroundSync(except = currentJob)
         session = null
         linkedCache = emptySet()
         remoteProfiles = emptyList()
         devices = emptyList()
-        refreshCounts(null)
         errorMessage = REVOKED_MESSAGE
         statusMessage = null
+        refreshCounts(null)
         onNotice(REVOKED_MESSAGE)
     }
 
-    private fun cancelBackgroundSync() {
+    private fun cancelBackgroundSync(except: Job? = null) {
         retryJob?.cancel()
         retryJob = null
         synchronized(debounceLock) {
-            debounceJobs.values.forEach { it.cancel() }
+            debounceJobs.values.forEach { if (it !== except) it.cancel() }
             debounceJobs.clear()
         }
     }
