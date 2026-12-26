@@ -188,14 +188,14 @@ class ProfileStoreInstrumentedTest {
         // O backup guarda a versão anterior (v1) antes de v2 sobrescrever.
         val bak = usersPrefs().getString("p_${id}_bak", null)
         assertNotNull(bak)
-        assertEquals(1, UserData.fromJson(JSONObject(bak!!), "Ana").ratings["tt1234567"])
+        assertEquals(1, UserData.fromJson(JSONObject(bak!!), "Ana").ratings["imdb:tt1234567"])
 
         // Simula gravação corrompida do registro primário.
         usersPrefs().edit().putString("p_$id", "{corrompido").commit()
         val recovered = store.loadById(id)!!
         assertEquals(id, recovered.profileId)
         assertEquals("Ana", recovered.name)
-        assertEquals(mapOf("tt1234567" to 1), recovered.ratings)
+        assertEquals(mapOf("imdb:tt1234567" to 1), recovered.ratings)
         assertTrue(recovered.searches.isEmpty())
         // Bruto inválido vai para _corrupt e o primário é restaurado do backup.
         val up = usersPrefs()
