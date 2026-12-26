@@ -35,6 +35,7 @@ import okhttp3.Request
 object LanProxy {
     private const val FLAGS = Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING
     private const val MAX_ALLOWED_URLS = 8192
+    private const val SESSION_TTL_MS = 6 * 60 * 60 * 1000L
 
     private var server: ServerSocket? = null
     private var port = 0
@@ -52,6 +53,8 @@ object LanProxy {
         .build()
 
     @Volatile private var token: String = ""
+    @Volatile private var originHost: String = ""
+    @Volatile private var sessionStartedAt: Long = 0L
 
     @Volatile private var extra: Map<String, String> = emptyMap()
 
@@ -90,7 +93,10 @@ object LanProxy {
     }
 
     @Synchronized
-    private fun isAllowed(url: String): Boolean = allowed.contains(url)
+    private fun isAllowed(url: String): Boolean {
+        if (sessionStartedAt == 0L || System.currentTimeMillis() - sessionStartedAt > SESSION_TTL_MS) return false
+        return allowed.contains(url)
+    }
 
     private fun isWebUrl(url: String): Boolean = try {
         val u = URI(url)
@@ -115,6 +121,8 @@ object LanProxy {
                 val fresh = newToken()
                 token = fresh
                 extra = headers.toMap()
+                originHost = (runCatching { URI(target).host }.getOrNull() ?: "").lowercase(java.util.Locale.ROOT)
+                sessionStartedAt = System.currentTimeMillis()
                 allowed.clear()
                 allowedOrder.clear()
                 authorize(target)
@@ -132,6 +140,8 @@ object LanProxy {
             port = 0
             token = ""
             extra = emptyMap()
+            originHost = ""
+            sessionStartedAt = 0L
             allowed.clear()
             allowedOrder.clear()
         }
@@ -208,7 +218,11 @@ object LanProxy {
                 return
             }
             val sessionToken = token
-            val guard = HashMap(extra)
+            // Cabeçalhos sensíveis (Cookie, Authorization, Referer, Origin) só
+            // seguem para o host original do vídeo. Segmentos/chaves HLS em
+            // outros hosts recebem apenas cabeçalhos inofensivos (UA, Accept).
+            val targetHost = (runCatching { URI(target).host }.getOrNull() ?: "").lowercase(java.util.Locale.ROOT)
+            val guard = CastHeaderPolicy.filter(extra, targetHost, originHost)
             val call = Request.Builder().url(target).get()
             guard.forEach { (k, v) -> runCatching { call.header(k, v) } }
             if (guard.keys.none { it.equals("User-Agent", true) }) call.header("User-Agent", Http.PLAYER_UA)

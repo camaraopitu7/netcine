@@ -10,6 +10,7 @@ import okhttp3.Callback
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -18,7 +19,6 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -35,43 +35,112 @@ object Http {
         "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
     // Alguns add-ons guardam sessão em cookie. Sem isso, a segunda chamada falha.
-    private val cookies = ConcurrentHashMap<String, List<Cookie>>()
+    // O jar guarda os cookies por host, mas a escolha de quais enviar é feita por
+    // Cookie.matches(url), que respeita path, Secure, domínio e expiração: um
+    // cookie de um add-on nunca vaza para outro add-on no mesmo host fora do path.
+    private val cookies = HashMap<String, MutableList<Cookie>>()
     private val cookieJar = object : CookieJar {
         override fun saveFromResponse(url: HttpUrl, cookieList: List<Cookie>) {
-            if (cookieList.isNotEmpty()) cookies[url.host] = cookieList
+            if (cookieList.isEmpty()) return
+            synchronized(cookies) {
+                val key = url.host.lowercase()
+                val list = cookies.getOrPut(key) { ArrayList() }
+                for (cookie in cookieList) {
+                    list.removeAll {
+                        it.name == cookie.name && it.path == cookie.path && it.domain == cookie.domain
+                    }
+                    if (cookie.expiresAt > System.currentTimeMillis()) list.add(cookie)
+                }
+            }
         }
 
-        override fun loadForRequest(url: HttpUrl): List<Cookie> = cookies[url.host].orEmpty()
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            val now = System.currentTimeMillis()
+            synchronized(cookies) {
+                val list = cookies[url.host.lowercase()] ?: return emptyList()
+                list.removeAll { it.expiresAt <= now }
+                return list.filter { it.matches(url) }
+            }
+        }
+    }
+
+    private const val MAX_REDIRECT_HOPS = 8
+
+    /**
+     * Barreira de destino para add-ons: cada requisição (inclusive cada salto
+     * de um 30x) só segue para HTTPS em host público, nunca para localhost, IP
+     * privado ou HTTP em texto claro. Os redirecionamentos são seguidos aqui,
+     * um a um, porque o followRedirects do OkHttp pularia esta checagem.
+     */
+    private val destinationGuard = Interceptor { chain ->
+        var request = chain.request()
+        var hops = 0
+        while (true) {
+            try {
+                AddonUrlPolicy.requirePublicHttpUrl(request.url.toString())
+            } catch (e: IllegalArgumentException) {
+                throw IOException(e.message ?: "Destino não permitido", e)
+            }
+            val response = chain.proceed(request)
+            val code = response.code
+            val isRedirect = code == 301 || code == 302 || code == 303 || code == 307 || code == 308
+            val location = if (isRedirect) response.header("Location") else null
+            if (!isRedirect || location == null) return@Interceptor response
+            if (hops >= MAX_REDIRECT_HOPS) {
+                response.close()
+                throw IOException("Muitos redirecionamentos")
+            }
+            val nextUrl = request.url.resolve(location)
+            if (nextUrl == null) return@Interceptor response
+            val builder = request.newBuilder().url(nextUrl)
+            // Cabeçalhos manuais de sessão não seguem para outro host.
+            if (nextUrl.host != request.url.host) {
+                builder.removeHeader("Authorization")
+                builder.removeHeader("Cookie")
+            }
+            if (code == 303 || ((code == 301 || code == 302) && request.method == "POST")) {
+                builder.method("GET", null)
+                builder.removeHeader("Content-Type")
+                builder.removeHeader("Content-Length")
+                builder.removeHeader("Transfer-Encoding")
+            }
+            response.close()
+            request = builder.build()
+            hops++
+        }
+        throw IOException("Redirecionamento inválido")
     }
 
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .callTimeout(65, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
+        // O guard faz o acompanhamento manual dos 30x com validação de cada destino.
+        .followRedirects(false)
+        .followSslRedirects(false)
         .retryOnConnectionFailure(true)
         .cookieJar(cookieJar)
+        .addInterceptor(destinationGuard)
         .build()
 
     /**
      * Cliente do player: sem `callTimeout`, que encerraria a conexão no meio do
      * filme (o callTimeout vale para a chamada inteira, não para cada leitura).
      * Conexão e leitura mais curtas evitam ficar preso num servidor morto.
+     * Não leva o guard de destinos públicos: o vídeo pode vir de CDN ou de um
+     * servidor local escolhido pelo add-on; por isso os redirects automáticos
+     * continuam ligados aqui.
      */
     val mediaClient: OkHttpClient = client.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(0, TimeUnit.MILLISECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .apply { interceptors().remove(destinationGuard) }
         .build()
 
     private class HttpStatusException(val code: Int) : IOException("HTTP $code")
-
-    private fun schemeFallback(url: String): String? = when {
-        url.startsWith("https://", true) -> "http://" + url.substring(8)
-        url.startsWith("http://", true) -> "https://" + url.substring(7)
-        else -> null
-    }
 
     /**
      * Chamada assíncrona de verdade: se o tempo limite da busca estourar, a
@@ -104,33 +173,30 @@ object Http {
     }
 
     /**
-     * GET com novas tentativas em falha de rede e uma última tentativa no outro
-     * esquema (https -> http). Erros HTTP (4xx/5xx) não são repetidos: se o add-on
-     * respondeu 404, insistir não resolve. `retries = 1` é usado quando o tempo
-     * importa mais que a insistência (fontes e detalhes).
+     * GET com novas tentativas em falha de rede. Erros HTTP (4xx/5xx) não são
+     * repetidos: se o add-on respondeu 404, insistir não resolve. `retries = 1`
+     * é usado quando o tempo importa mais que a insistência (fontes e detalhes).
+     *
+     * Não há mais queda automática de HTTPS para HTTP: uma falha de TLS jamais
+     * pode rebaixar a conexão para texto claro.
      */
     suspend fun get(url: String, retries: Int = 3): String {
-        val targets = listOfNotNull(url, schemeFallback(url))
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
+            .header("Cache-Control", "no-cache")
+            .build()
         var lastError: IOException? = null
-
-        for (target in targets) {
-            val req = Request.Builder()
-                .url(target)
-                .header("User-Agent", BROWSER_UA)
-                .header("Accept", "application/json, text/plain, */*")
-                .header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.8")
-                .header("Cache-Control", "no-cache")
-                .build()
-
-            for (attempt in 0 until retries) {
-                try {
-                    return callOnce(req)
-                } catch (e: HttpStatusException) {
-                    throw e
-                } catch (e: IOException) {
-                    lastError = e
-                    if (attempt < retries - 1) delay(450L * (attempt + 1))
-                }
+        for (attempt in 0 until retries.coerceAtLeast(1)) {
+            try {
+                return callOnce(req)
+            } catch (e: HttpStatusException) {
+                throw e
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < retries - 1) delay(450L * (attempt + 1))
             }
         }
         throw lastError ?: IOException("Falha de conexão")
@@ -238,16 +304,17 @@ object AddonApi {
      * do add-on no navegador. Nesse último caso procura o manifest real no HTML.
      */
     suspend fun fetchManifestWithRaw(rawInput: String): Pair<Addon, String> {
-        val directUrl = normalizeUrl(rawInput)
+        // Só HTTPS público: o link pode vir de fora (stremio://) ou de um HTML salvo.
+        val directUrl = AddonUrlPolicy.validateForFetch(normalizeUrl(rawInput))
         val direct = runCatching { Http.get(directUrl) }.getOrNull()
         if (direct != null && looksLikeManifest(direct)) return parseManifest(directUrl, direct) to direct
 
-        val pageUrl = toPageUrl(rawInput)
+        val pageUrl = AddonUrlPolicy.validateForFetch(toPageUrl(rawInput))
         val page = runCatching { Http.get(pageUrl) }.getOrNull()
         if (page != null) {
             if (looksLikeManifest(page)) return parseManifest(pageUrl, page) to page
             for (candidate in manifestCandidates(page)) {
-                val url = runCatching { normalizeUrl(candidate) }.getOrNull() ?: continue
+                val url = runCatching { AddonUrlPolicy.validateForFetch(normalizeUrl(candidate)) }.getOrNull() ?: continue
                 val raw = runCatching { Http.get(url) }.getOrNull() ?: continue
                 if (looksLikeManifest(raw)) return parseManifest(url, raw) to raw
             }

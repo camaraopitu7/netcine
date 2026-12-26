@@ -264,7 +264,7 @@ internal object TorrentEngine {
             sp.setEnableLsd(true)
             sp.setMaxMetadataSize(4 * 1024 * 1024)
             sp.setDhtBootstrapNodes(DHT_NODES)
-            sp.setString(settings_pack.string_types.user_agent.swigValue(), "Netcine/1.1.13")
+            sp.setString(settings_pack.string_types.user_agent.swigValue(), "Netcine/${BuildConfig.VERSION_NAME}")
             sp.uploadRateLimit(64 * 1024)
             sp.downloadRateLimit(0)
             val m = SessionManager()
@@ -416,7 +416,14 @@ internal object TorrentEngine {
         val firstPiece = fs.pieceIndexAtFile(pick)
         val lastPiece = fs.lastPieceIndexAtFile(pick)
         val pieceLen = fs.pieceLength()
-        val path = File(fs.filePath(pick, dir.absolutePath))
+        // O nome/caminho vem de metadados não confiáveis do torrent: o arquivo
+        // final precisa ficar dentro da pasta de download do app (sem `..` ou
+        // symlink apontando para fora).
+        val baseDir = runCatching { dir.canonicalFile }.getOrElse { dir.absoluteFile }
+        val path = runCatching { File(fs.filePath(pick, dir.absolutePath)).canonicalFile }.getOrNull()
+        if (path == null || !path.path.startsWith(baseDir.path + File.separator)) {
+            throw IOException("O torrent tentou usar um arquivo fora da pasta permitida.")
+        }
         if (pieceLen <= 0 || lastPiece < firstPiece) {
             throw IOException("O torrent não tem peças válidas para este arquivo.")
         }

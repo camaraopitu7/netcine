@@ -11,7 +11,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
-import java.security.MessageDigest
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
@@ -147,19 +146,21 @@ object ProfilePrefs {
 
     fun hasPin(name: String) = str(name, "pin") != null
 
-    private fun hash(salt: String, pin: String): String =
-        MessageDigest.getInstance("SHA-256").digest((salt + pin).toByteArray()).joinToString("") { "%02x".format(it) }
-
     fun setPin(name: String, pin: String?) {
         if (pin == null) { put(name, "pin", null); put(name, "salt", null); return }
-        val salt = UUID.randomUUID().toString()
+        val salt = PinHasher.newSalt()
         put(name, "salt", salt)
-        put(name, "pin", hash(salt, pin))
+        put(name, "pin", PinHasher.encode(pin, salt))
     }
 
     fun checkPin(name: String, pin: String): Boolean {
-        val salt = str(name, "salt") ?: return true
-        return str(name, "pin") == hash(salt, pin)
+        // Sem PIN definido o perfil não está bloqueado; com PIN salvo, a falta de
+        // salt indica configuração corrompida e não pode liberar o acesso.
+        val stored = str(name, "pin") ?: return true
+        val salt = str(name, "salt") ?: return false
+        val check = PinHasher.verify(stored, salt, pin)
+        if (check.ok && check.needsUpgrade) setPin(name, pin)
+        return check.ok
     }
 
     // ---------------------------------------------------------------- reprodução
