@@ -31,27 +31,48 @@ on:
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
+# Menor privilégio por padrão; apenas o job de publicação pode escrever.
+permissions:
+  contents: read
+
 jobs:
   rust:
     name: Núcleo Rust
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: netcine
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
+      - name: Cache do Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            netcine/core/target
+          key: ${{ runner.os }}-cargo-1.100.1-${{ hashFiles('netcine/core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-1.100.1-
+      - name: Cache do cargo-ndk
+        id: cache-cargo-ndk
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: ${{ runner.os }}-cargo-ndk-4.1.2
       # Núcleo Rust é obrigatório: se os testes ou a compilação falharem, o
       # pipeline para aqui e NENHUM APK é gerado (sem fallback silencioso).
       - name: Instalar cargo-ndk
-        run: cargo install cargo-ndk --locked
+        if: steps.cache-cargo-ndk.outputs.cache-hit != 'true'
+        run: cargo install cargo-ndk --locked --version 4.1.2
       - name: Testar e compilar o núcleo
         working-directory: netcine/core
         run: |
-          cargo test
-          cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs build --release
+          cargo test --locked
+          cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs build --release --locked
       - name: Guardar bibliotecas
         uses: actions/upload-artifact@v4
         with:
@@ -62,7 +83,7 @@ jobs:
   build:
     name: Netcine - celular e TV
     needs: rust
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: netcine
@@ -93,14 +114,27 @@ jobs:
           test -s app/src/main/jniLibs/arm64-v8a/libnetcine_core.so
           test -s app/src/main/jniLibs/armeabi-v7a/libnetcine_core.so
           ls -lh app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
-      - name: Instalar Android SDK 37 (se existir)
-        continue-on-error: true
+      # O compileSdk do projeto é 37; o pacote oficial dessa API é
+      # "platforms;android-37.0" (não existe "platforms;android-37").
+      - name: Preparar Android SDK (compileSdk 37 e build-tools 37.0.0)
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;37.0.0" || true
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ] && [ ! -d "$ANDROID_HOME/platforms/android-37" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-37.0"
+          fi
+          if [ ! -d "$ANDROID_HOME/build-tools/37.0.0" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "build-tools;37.0.0"
+          fi
+          test -d "$ANDROID_HOME/platforms/android-37.0" -o -d "$ANDROID_HOME/platforms/android-37"
+          test -d "$ANDROID_HOME/build-tools/37.0.0"
+          ls -d "$ANDROID_HOME"/platforms/android-37* "$ANDROID_HOME/build-tools/37.0.0"
+      # Sem gradle-version: o setup-gradle usa e cacheia o Gradle Wrapper
+      # (gradle-wrapper.properties fixa 9.6.0 com SHA-256).
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "9.6.0"
       - name: Compilar APK
         env:
           NETCINE_STORE_PASSWORD: ${{ secrets.NETCINE_STORE_PASSWORD }}
@@ -124,10 +158,12 @@ jobs:
         with:
           name: netcine-apk
           path: netcine/netcine.apk
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: netcine-apk-tv
           path: netcine/netcine-tv.apk
+          if-no-files-found: error
       - name: Enviar o log
         if: always()
         uses: actions/upload-artifact@v4
@@ -137,8 +173,8 @@ jobs:
           if-no-files-found: ignore
 
   emulator-tests:
-    name: Testes no emulador Android
-    runs-on: ubuntu-latest
+    name: Testes unitários e no emulador Android
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: netcine
@@ -148,21 +184,30 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Instalar Android SDK 37 (se existir)
-        continue-on-error: true
+      - name: Preparar Android SDK (compileSdk 37 e build-tools 37.0.0)
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;37.0.0" || true
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ] && [ ! -d "$ANDROID_HOME/platforms/android-37" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-37.0"
+          fi
+          if [ ! -d "$ANDROID_HOME/build-tools/37.0.0" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "build-tools;37.0.0"
+          fi
+          test -d "$ANDROID_HOME/platforms/android-37.0" -o -d "$ANDROID_HOME/platforms/android-37"
+          test -d "$ANDROID_HOME/build-tools/37.0.0"
+          ls -d "$ANDROID_HOME"/platforms/android-37* "$ANDROID_HOME/build-tools/37.0.0"
       - name: Habilitar KVM para o emulador
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "9.6.0"
-      - name: Testes unitários JVM das regras de trailer
-        run: ./gradlew :app:testPhoneDebugUnitTest --no-daemon --stacktrace
+      - name: Testes unitários JVM (celular e TV)
+        run: ./gradlew :app:testPhoneDebugUnitTest :app:testTvDebugUnitTest --no-daemon --stacktrace
       - name: Gerar vídeo HLS de teste
         run: |
           if ! command -v ffmpeg >/dev/null 2>&1; then
@@ -207,7 +252,7 @@ jobs:
     name: Publicar lançamento
     needs: [rust, build, emulator-tests]
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
