@@ -38,8 +38,8 @@ function loadDmCache(): void {
     if (!raw) return
     const obj = JSON.parse(raw) as Record<string, QueryCacheEntry>
     const now = Date.now()
-    for (const [k, v] of Object.entries(obj)) {
-      if (v && typeof v.at === 'number' && Array.isArray(v.list) && now - v.at < 6 * 3600_000) {
+    for (const [k, v] of Object.entries(obj).slice(0, 200)) {
+      if (v && typeof v.at === 'number' && Array.isArray(v.list) && v.list.length <= 80 && now - v.at < 6 * 3600_000) {
         queryCache.set(k, v)
       }
     }
@@ -457,6 +457,16 @@ export async function titleAliases(m: Pick<Meta, 'name'>): Promise<string[]> {
   const list = [...out].slice(0, 5)
   try {
     localStorage.setItem(key, JSON.stringify(list))
+    // Cache por título cresce sem limite: mantém no máximo ~350 chaves antigas.
+    const prefix = TITLES_KEY
+    const keys: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && k.startsWith(prefix) && k !== key) keys.push(k)
+    }
+    if (keys.length > 350) {
+      for (const k of keys.slice(0, keys.length - 350)) localStorage.removeItem(k)
+    }
   } catch {
     /* sem espaço */
   }
@@ -689,7 +699,7 @@ export function readClipFeedCache(): CachedClipFeed | null {
     if (age < 0 || age > FEED_MAX_AGE_MS) return null
     const items = obj.items.filter(
       (it) => it && it.meta && typeof it.meta.id === 'string' && typeof it.meta.name === 'string' && it.clip && typeof it.clip.id === 'string' && typeof it.clip.title === 'string',
-    )
+    ).slice(0, 40)
     if (!items.length) return null
     return { items, fresh: age < FEED_FRESH_MS }
   } catch {

@@ -52,13 +52,32 @@ function decodeStremio(input: string): string {
   return u
 }
 
+const PRIVATE_HOST = /^(localhost|.*\.(local|localhost|internal|lan|home|home\.arpa|localdomain)|0\.|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|198\.(1[89])\.|\[?::1\]?$)/i
+
+/** Só HTTPS público: bloqueia HTTP, localhost, IPs privados e nomes internos. */
+export function assertSafeAddonUrl(url: string): string {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    throw new Error('Link de add-on inválido.')
+  }
+  if (u.protocol !== 'https:') throw new Error('Por segurança, o add-on precisa usar https://.')
+  const host = u.hostname.toLowerCase()
+  if (!host || PRIVATE_HOST.test(host) || host.includes(':')) {
+    throw new Error('Este endereço de add-on não é permitido.')
+  }
+  return u.toString()
+}
+
 /** Aceita link de manifest, stremio:// ou endereço do site e devolve a URL do manifest.json. */
 export function normalizeUrl(input: string): string {
   let u = decodeStremio(input).split('#')[0]
   const qi = u.indexOf('?')
   const path = (qi >= 0 ? u.slice(0, qi) : u).replace(/\/+$/, '')
   const query = qi >= 0 ? u.slice(qi) : ''
-  return /manifest\.json$/i.test(path) ? path + query : `${path}/manifest.json${query}`
+  const full = /manifest\.json$/i.test(path) ? path + query : `${path}/manifest.json${query}`
+  return assertSafeAddonUrl(full)
 }
 
 /** URL base do add-on (sem manifest.json, preservando a configuração depois de "?"). */
@@ -173,7 +192,7 @@ export async function fetchManifestWithRaw(rawInput: string): Promise<{ addon: A
   }
   let pageUrl: string
   try {
-    pageUrl = decodeStremio(rawInput).split('#')[0]
+    pageUrl = assertSafeAddonUrl(decodeStremio(rawInput).split('#')[0])
   } catch {
     pageUrl = directUrl
   }

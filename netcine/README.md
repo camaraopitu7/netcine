@@ -27,9 +27,9 @@ Desenvolvido por [@camaraopitu7](https://github.com/camaraopitu7) **RN®**.
 - A escolha dos trailers prioriza clipes oficiais, dublados e em alta qualidade (HD/4K), descartando cartelas e chamadas de estreia ("em breve", "dia X no streaming"), anúncios e vídeos de canal/criador com pedidos de inscrição, like, análise, reação e top 10.
 - O som dos trailers fica ligado entre um título e outro durante o uso, mas volta desativado ao sair e abrir o aplicativo de novo.
 - As atualizações verificam a versão mais recente pelo feed oficial de releases, mostram sempre a última disponível e atualizam direto de qualquer versão antiga; a verificação manual força uma consulta nova.
-- A atualização automática roda em segundo plano, baixa o APK, abre o instalador assim que o download termina e mostra a versão pronta para instalar quando o app está fechado.
+- A atualização automática verifica em segundo plano e avisa quando há nova versão; o download acontece no app (Configurações → Atualizações ou pelo aviso), com conferência de SHA-256 e assinatura antes de abrir o instalador do Android.
 - Na edição de TV, a navegação pelo controle remoto mantém o foco na tela ativa, sem escapar para telas escondidas atrás de detalhes, player, downloads ou pop-ups.
-- Os downloads ficam no armazenamento interno do aplicativo, longe da galeria e dos arquivos do sistema, e tocam na hora sem internet. A tela Downloads mostra os títulos baixando com progresso, os baixados e os que falharam, com opção de apagar o arquivo.
+- Os downloads ficam no armazenamento interno do aplicativo, longe da galeria e dos arquivos do sistema, e tocam na hora sem internet. A tela Downloads mostra os títulos baixando com progresso, os baixados e os que falharam, com opção de apagar o arquivo. Fluxos HLS (inclusive com AES-128) viram uma playlist local, downloads progressivos retomam de onde pararam (Range) e o Wi-Fi obrigatório é respeitado do início ao fim.
 - Os clipes agora são curados: trailers dublados em pt-BR vêm primeiro (outros idiomas só no final), títulos famosos e lançamentos ganham destaque e as sugestões seguem o que você está assistindo agora, sem repetir o que já foi assistido.
 - Títulos, sinopses e episódios aparecem direto em português quando existe versão em pt-BR, sem piscar em inglês enquanto a tradução carrega.
 - A coleção de um título mostra apenas obras da mesma franquia, universo ou continuação real, sem sugestões que só têm nome parecido.
@@ -42,10 +42,16 @@ Desenvolvido por [@camaraopitu7](https://github.com/camaraopitu7) **RN®**.
 
 O build oficial é feito pelo workflow em `.github/workflows/build.yml`.
 
-A cada push na `main` que altere `netcine/` ou `release-notes/`, o workflow compila os APKs e, se a compilação passar, publica sozinho o lançamento no GitHub Releases:
+A cada push na `main` que altere código, recursos, dependências ou `release-notes/` (o catálogo diário não dispara build), o workflow compila os APKs e, se TODAS as etapas passarem, publica sozinho o lançamento no GitHub Releases. O build usa o Gradle Wrapper incluído no repositório (`./gradlew`) e o núcleo Rust é obrigatório: se `cargo test`/`cargo ndk` falhar, nenhum APK é publicado.
 
 1. As versões ficam em `netcine/gradle.properties` (`netcine.phone.versionName` e `netcine.tv.versionName`) e viram a tag `v<celular>-tv<tv>`.
 2. As notas do lançamento ficam em `release-notes/<tag>.md` (ex.: `release-notes/v1.0.15-tv0.1.19.md`).
-3. Os APKs são anexados com os nomes oficiais `Netcine-Android-<versão>.apk` e `Netcine-TV-<versão>.apk`.
+3. Os APKs são anexados com os nomes oficiais `Netcine-Android-<versão>.apk` e `Netcine-TV-<versão>.apk`, junto com `SHA256SUMS.txt` (conferido pelo app ao baixar a atualização).
+4. Se a tag da versão já existir, o workflow não sobrescreve o release nem os APKs.
 
 Para lançar uma nova versão, basta subir as versões em `gradle.properties`, adicionar o arquivo de notas e fazer push na `main`.
+
+## Testes
+
+- Testes JVM (políticas de add-on, PIN, proxy de Cast, controle parental, trailer e qualidade): `./gradlew :app:testPhoneDebugUnitTest`.
+- O workflow também gera um HLS de teste e roda os testes instrumentados no emulador antes de publicar.

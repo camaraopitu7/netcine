@@ -82,7 +82,7 @@ Não. O conteúdo vem dos add-ons que você instala.
 A disponibilidade depende dos add-ons. Tente outra fonte na tela de detalhes ou instale mais add-ons.
 
 **Como o aplicativo é atualizado?**
-Ao abrir, o Netcine consulta a versão mais recente e baixa a atualização em segundo plano. Quando o APK termina de baixar, o instalador abre sozinho e o Android pede a confirmação final. Também dá para verificar manualmente em Configurações → Atualizações.
+Ao abrir (e periodicamente em segundo plano), o Netcine consulta a versão mais recente e avisa quando há uma atualização. O download só acontece com o app aberto, em Configurações → Atualizações ou no aviso; antes de instalar, o app confere o SHA-256 publicado no release (`SHA256SUMS.txt`) e a assinatura do APK. O instalador do Android sempre pede a confirmação final.
 
 ## Apoie o Netcine
 
@@ -90,12 +90,17 @@ Ao abrir, o Netcine consulta a versão mais recente e baixa a atualização em s
   <a href="https://camaraopitu7.github.io/netcine/apoie.html"><img src="https://img.shields.io/badge/%E2%9D%A4%20Apoie%20o%20Netcine-E50914?style=flat-square" alt="Apoie o Netcine"></a>
 </p>
 
-## Privacidade
+## Privacidade e segurança
 
 - Sem conta, cadastro ou servidor próprio.
 - Perfis, listas, histórico e downloads ficam apenas no aparelho.
 - Nenhum dado é enviado ao desenvolvedor.
 - As conexões vão somente para os add-ons instalados por você.
+- O app só aceita add-ons e atualizações por **HTTPS**; endereços locais (`localhost`, rede interna, IPs privados) são recusados.
+- Nenhum add-on é instalado sozinho: links `stremio://`, páginas de add-on e URLs coladas mostram o endereço e pedem confirmação.
+- O bloqueio de perfil usa PBKDF2-HMAC-SHA256 com sal e 120 mil iterações (hashes antigos são atualizados no próximo login).
+- A ponte de Cast para a TV só repassa cookies/autorização ao host original do vídeo, nunca a CDNs de terceiros.
+- O APK é verificado por SHA-256 e assinatura antes de abrir o instalador; não há instalação silenciosa com root.
 
 ## Desenvolvedor
 

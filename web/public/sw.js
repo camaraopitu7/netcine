@@ -1,7 +1,8 @@
 /* Service worker do Netcine: guarda a interface para abrir offline e mantém
  * capas em cache. Os vídeos baixados ficam no IndexedDB, não aqui. */
-const VERSION = 'netcine-shell-v3'
+const VERSION = 'netcine-shell-v4'
 const IMG_CACHE = 'netcine-img-v1'
+const IMG_CACHE_MAX = 300
 const SHELL = [
   './',
   './index.html',
@@ -18,6 +19,15 @@ self.addEventListener('install', (event) => {
   )
   self.skipWaiting()
 })
+
+// Mantém o cache de capas limitado: descarta as entradas mais antigas.
+function trimImageCache(cache) {
+  cache.keys().then((keys) => {
+    if (keys.length <= IMG_CACHE_MAX) return
+    const excess = keys.slice(0, keys.length - IMG_CACHE_MAX)
+    return Promise.all(excess.map((k) => cache.delete(k)))
+  }).catch(() => {})
+}
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
@@ -73,7 +83,7 @@ self.addEventListener('fetch', (event) => {
         return fetch(req).then((res) => {
           if (res && (res.ok || res.type === 'opaque')) {
             const copy = res.clone()
-            caches.open(IMG_CACHE).then((c) => c.put(req, copy)).catch(() => {})
+            caches.open(IMG_CACHE).then((c) => c.put(req, copy).then(() => trimImageCache(c))).catch(() => {})
           }
           return res
         }).catch(() => cached || Response.error())

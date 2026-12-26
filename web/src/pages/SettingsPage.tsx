@@ -79,10 +79,16 @@ export function SettingsPage() {
   const wipeAll = async () => {
     if (!window.confirm('Apagar TUDO deste aparelho: perfis, add-ons instalados, cache e downloads? Esta ação não pode ser desfeita.')) return
     try {
-      localStorage.clear()
+      // O Netcine divide a origem (usuário.github.io) com outros sites: apaga só o que é dele.
+      const appKeys: string[] = []
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i)
+        if (k && k.startsWith('netcine_')) appKeys.push(k)
+      }
+      for (const k of appKeys) localStorage.removeItem(k)
       if ('caches' in window) {
         const keys = await caches.keys()
-        await Promise.all(keys.map((k) => caches.delete(k)))
+        await Promise.all(keys.filter((k) => k.startsWith('netcine-')).map((k) => caches.delete(k)))
       }
       await new Promise<void>((resolve) => {
         const req = indexedDB.deleteDatabase('netcine_web')
