@@ -627,7 +627,7 @@ class CloudMigrationEngine(
     }
 
     /** Remove o estado persistido apenas quando não há itens PENDING. */
-    fun dismiss(uid: String): Boolean {
+    suspend fun dismiss(uid: String): Boolean {
         val state = local.loadState(uid) ?: return true
         if (state.hasPending) return false
         return local.clearState(uid)
