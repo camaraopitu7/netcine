@@ -105,8 +105,8 @@ fun EditProfileScreen(
     create: Boolean = false,
     onCreated: (String) -> Unit = {},
     pin: String? = null,
-    onBack: () -> Unit,
     guardianPin: String? = null,
+    onBack: () -> Unit,
 ) {
     // Todo o estado da tela pertence ao perfil aberto: trocar de perfil não reaproveita
     // nome/PIN/ajustes do perfil anterior.

@@ -93,15 +93,20 @@ jobs:
         working-directory: .
         env:
           KEYSTORE_B64: ${{ secrets.NETCINE_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.NETCINE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.NETCINE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.NETCINE_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            mkdir -p netcine/keystore
-            umask 077
-            printf '%s' "$KEYSTORE_B64" | base64 -d > netcine/keystore/netcine.p12
-            echo "Chave de assinatura preparada."
-          else
-            echo "Sem chave de assinatura; usando a assinatura de depuração."
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Segredos de assinatura de producao ausentes (NETCINE_KEYSTORE_B64, NETCINE_STORE_PASSWORD, NETCINE_KEY_ALIAS, NETCINE_KEY_PASSWORD)." >&2
+            exit 1
           fi
+          mkdir -p netcine/keystore
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 -d > netcine/keystore/netcine.p12
+          test -s netcine/keystore/netcine.p12
+          echo "Chave de assinatura preparada."
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -143,6 +148,9 @@ jobs:
           NETCINE_STORE_PASSWORD: ${{ secrets.NETCINE_STORE_PASSWORD }}
           NETCINE_KEY_ALIAS: ${{ secrets.NETCINE_KEY_ALIAS }}
           NETCINE_KEY_PASSWORD: ${{ secrets.NETCINE_KEY_PASSWORD }}
+          NETCINE_MOVIEBOX_KEY_HEX: ${{ secrets.NETCINE_MOVIEBOX_KEY_HEX }}
+          NETCINE_MOVIEBOX_CERT: ${{ secrets.NETCINE_MOVIEBOX_CERT }}
+          NETCINE_MOVIEBOX_SALT: ${{ secrets.NETCINE_MOVIEBOX_SALT }}
         run: |
           mkdir -p logs
           set -o pipefail
@@ -152,11 +160,12 @@ jobs:
           cp app/build/outputs/apk/phone/release/app-phone-release.apk netcine.apk
           cp app/build/outputs/apk/tv/release/app-tv-release.apk netcine-tv.apk
       - name: Conferir assinatura
-        continue-on-error: true
         run: |
+          set -euo pipefail
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | tail -1)
-          [ -n "$APKSIGNER" ] && "$APKSIGNER" verify --print-certs netcine.apk | head -15
-          [ -n "$APKSIGNER" ] && "$APKSIGNER" verify --print-certs netcine-tv.apk | head -15
+          test -n "$APKSIGNER"
+          "$APKSIGNER" verify --print-certs netcine.apk | head -15
+          "$APKSIGNER" verify --print-certs netcine-tv.apk | head -15
       - uses: actions/upload-artifact@v4
         with:
           name: netcine-apk
@@ -175,9 +184,39 @@ jobs:
           path: netcine/logs/
           if-no-files-found: ignore
 
-  emulator-tests:
-    name: Testes unitários e no emulador Android
+  jvm-tests:
+    name: Testes unitários JVM (celular e TV)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: netcine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Testes unitários JVM (celular e TV)
+        run: |
+          mkdir -p logs
+          set -o pipefail
+          ./gradlew :app:testPhoneDebugUnitTest :app:testTvDebugUnitTest --continue --no-daemon --stacktrace 2>&1 | tee logs/testes-jvm.log
+      - name: Enviar log dos testes JVM
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-jvm
+          path: |
+            netcine/logs/testes-jvm.log
+            netcine/app/build/test-results
+          if-no-files-found: ignore
+
+  emulator-tests:
+    name: Testes instrumentados no emulador Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: netcine
@@ -209,20 +248,6 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - uses: gradle/actions/setup-gradle@v4
-      - name: Testes unitários JVM (celular e TV)
-        run: |
-          mkdir -p logs
-          set -o pipefail
-          ./gradlew :app:testPhoneDebugUnitTest :app:testTvDebugUnitTest --no-daemon --stacktrace 2>&1 | tee logs/testes-jvm.log
-      - name: Enviar log dos testes JVM
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: log-jvm
-          path: |
-            netcine/logs/testes-jvm.log
-            netcine/app/build/test-results
-          if-no-files-found: ignore
       - name: Gerar vídeo HLS de teste
         run: |
           if ! command -v ffmpeg >/dev/null 2>&1; then
@@ -260,12 +285,99 @@ jobs:
             netcine/app/build/reports/tests
           if-no-files-found: ignore
 
+  r8-build:
+    name: Build R8 (teste de compatibilidade)
+    needs: rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: netcine
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparar assinatura
+        working-directory: .
+        env:
+          KEYSTORE_B64: ${{ secrets.NETCINE_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.NETCINE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.NETCINE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.NETCINE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Segredos de assinatura de producao ausentes para o build R8." >&2
+            exit 1
+          fi
+          mkdir -p netcine/keystore
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 -d > netcine/keystore/netcine.p12
+          test -s netcine/keystore/netcine.p12
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Baixar núcleo Rust
+        uses: actions/download-artifact@v4
+        with:
+          name: jnilibs
+          path: netcine/app/src/main/jniLibs
+      - name: Preparar Android SDK (compileSdk 37 e build-tools 37.0.0)
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ] && [ ! -d "$ANDROID_HOME/platforms/android-37" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-37.0"
+          fi
+          if [ ! -d "$ANDROID_HOME/build-tools/37.0.0" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "build-tools;37.0.0"
+          fi
+          test -d "$ANDROID_HOME/platforms/android-37.0" -o -d "$ANDROID_HOME/platforms/android-37"
+          test -d "$ANDROID_HOME/build-tools/37.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compilar APK release com R8 (propriedade opcional, desligada por padrão)
+        env:
+          NETCINE_STORE_PASSWORD: ${{ secrets.NETCINE_STORE_PASSWORD }}
+          NETCINE_KEY_ALIAS: ${{ secrets.NETCINE_KEY_ALIAS }}
+          NETCINE_KEY_PASSWORD: ${{ secrets.NETCINE_KEY_PASSWORD }}
+          NETCINE_MOVIEBOX_KEY_HEX: ${{ secrets.NETCINE_MOVIEBOX_KEY_HEX }}
+          NETCINE_MOVIEBOX_CERT: ${{ secrets.NETCINE_MOVIEBOX_CERT }}
+          NETCINE_MOVIEBOX_SALT: ${{ secrets.NETCINE_MOVIEBOX_SALT }}
+        run: |
+          mkdir -p logs
+          set -o pipefail
+          ./gradlew :app:assemblePhoneRelease :app:assembleTvRelease -Pnetcine.r8=true --no-daemon --stacktrace 2>&1 | tee logs/r8.log
+      - name: Conferir assinatura dos APKs R8
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | tail -1)
+          test -n "$APKSIGNER"
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/phone/release/app-phone-release.apk | head -5
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/tv/release/app-tv-release.apk | head -5
+      - name: Guardar APKs R8 para teste manual
+        uses: actions/upload-artifact@v4
+        with:
+          name: netcine-apk-r8
+          path: |
+            netcine/app/build/outputs/apk/phone/release/app-phone-release.apk
+            netcine/app/build/outputs/apk/tv/release/app-tv-release.apk
+          if-no-files-found: error
+      - name: Enviar log do R8
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-r8
+          path: netcine/logs/r8.log
+          if-no-files-found: ignore
+
   # Publica sozinho: assim que a compilação termina com sucesso na branch main,
   # os APKs viram um lançamento no GitHub Releases com o nome oficial.
   # As versões vêm de netcine/gradle.properties e as notas de release-notes/<tag>.md.
   publish:
     name: Publicar lançamento
-    needs: [rust, build, emulator-tests]
+    needs: [rust, build, jvm-tests, emulator-tests, r8-build]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:

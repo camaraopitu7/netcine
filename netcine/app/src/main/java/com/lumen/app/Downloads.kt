@@ -768,7 +768,8 @@ class Downloads(private val context: Context) {
     private suspend fun fetchHlsKey(item: DlItem, token: Long, url: String, s: StreamItem): ByteArray =
         withCall(item, token, sourceRequest(url, s)) { resp ->
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-            val bytes = resp.body?.bytes() ?: throw IOException("Resposta vazia")
+            // Chave AES-128 tem 16 bytes; teto curto evita carregar resposta abusiva.
+            val bytes = resp.body?.boundedBytes(4L * 1024L) ?: throw IOException("Resposta vazia")
             if (bytes.size != 16) throw IOException("Chave HLS inválida")
             bytes
         }

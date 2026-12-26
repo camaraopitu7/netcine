@@ -31,4 +31,11 @@ class InputLimitsTest {
     fun emptyStreamReturnsEmpty() {
         assertEquals("", BoundedIo.readUtf8(ByteArrayInputStream(ByteArray(0)), 10))
     }
+
+    @Test
+    fun nativeCoreRejectsOversizeBeforeAnyParsing() {
+        val huge = "x".repeat(InputLimits.MAX_JNI_JSON_CHARS + 1)
+        assertEquals("[]", NativeCore.rankStreams(huge))
+        assertEquals("[]", NativeCore.dedupeMetas(huge))
+    }
 }

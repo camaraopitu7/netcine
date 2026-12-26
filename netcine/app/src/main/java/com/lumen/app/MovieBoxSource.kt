@@ -87,10 +87,18 @@ object MovieBoxSource {
     private const val MATCH_TTL_MS = 14L * 24 * 3600_000L
     private const val STREAM_TTL_MS = 8L * 60_000L
 
-    private const val KEY_HEX =
-        "efa891974eecd3148df63aa611602defd101259ba521022c57ae0566bd8e"
-    private const val CERT = "03d4b741632d136bc23e2de4c6adcdb7712f1980b619c183221801730bbd0410"
-    private const val SALT = "oneroom"
+    // Credenciais de terceiros NÃO ficam no código-fonte: vêm do BuildConfig
+    // (variáveis de ambiente NETCINE_MOVIEBOX_* no build). Sem elas, o provedor
+    // embutido fica desabilitado e o app funciona só com os demais add-ons.
+    private val KEY_HEX: String get() = BuildConfig.MOVIEBOX_KEY_HEX
+    private val CERT: String get() = BuildConfig.MOVIEBOX_CERT
+    private val SALT: String get() = BuildConfig.MOVIEBOX_SALT
+
+    /** Só habilita o provedor quando as três credenciais foram configuradas no build. */
+    val isConfigured: Boolean
+        get() = KEY_HEX.length >= 32 && KEY_HEX.length % 2 == 0 &&
+            KEY_HEX.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' } &&
+            CERT.isNotBlank() && SALT.isNotBlank()
     private const val APP_VERSION = 50020132
     private const val APP_UA =
         "com.community.oneroom/$APP_VERSION (Linux; U; Android 13; en_US; 22101316G; " +
@@ -183,6 +191,7 @@ object MovieBoxSource {
     // ------------------------------------------------------------ API pública
 
     suspend fun streams(type: String, id: String): List<JSONObject> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext emptyList()
         val ref = EpisodeRef.parse(id)
         val cacheKey = "$type|$id"
         streamCache[cacheKey]?.let { c ->
@@ -295,7 +304,7 @@ object MovieBoxSource {
                 .build()
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
-                val meta = JSONObject(resp.body?.string().orEmpty()).optJSONObject("meta") ?: return null
+                val meta = JSONObject(resp.body?.boundedText().orEmpty()).optJSONObject("meta") ?: return null
                 val name = meta.str("name") ?: return null
                 val year = Regex("\\d{4}")
                     .find(meta.optString("releaseInfo") + " " + meta.optString("year"))
@@ -310,6 +319,7 @@ object MovieBoxSource {
     }
 
     private fun searchSubjects(keyword: String): List<JSONObject> {
+        if (!isConfigured) return emptyList()
         val body = JSONObject()
             .put("keyword", keyword)
             .put("page", 1)
@@ -327,7 +337,8 @@ object MovieBoxSource {
     }
 
     private fun getSubject(subjectId: String): JSONObject? =
-        apiJson("GET", "/wefeed-mobile-bff/subject-api/get?subjectId=$subjectId")?.optJSONObject("data")
+        if (!isConfigured) null
+        else apiJson("GET", "/wefeed-mobile-bff/subject-api/get?subjectId=$subjectId")?.optJSONObject("data")
 
     private fun idOf(o: JSONObject): String? =
         o.opt("subjectId")?.toString()?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
@@ -634,6 +645,7 @@ object MovieBoxSource {
     // ------------------------------------------------------------ fallback API mobile
 
     private fun mobilePlay(subjectId: String, se: Int, ep: Int): JSONObject? {
+        if (!isConfigured) return null
         val path = "/wefeed-mobile-bff/subject-api/play-info?subjectId=$subjectId&se=$se&ep=$ep"
         return apiJson("GET", path)?.optJSONObject("data")
     }
@@ -747,7 +759,7 @@ object MovieBoxSource {
                 }
                 val code = resp.code
                 if (code == 200) {
-                    val text = resp.body?.string().orEmpty()
+                    val text = resp.body?.boundedText().orEmpty()
                     val json = runCatching { JSONObject(text) }.getOrNull()
                     if (json != null) {
                         preferredHost = host

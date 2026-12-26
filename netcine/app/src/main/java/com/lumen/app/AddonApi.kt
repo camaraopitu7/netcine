@@ -173,7 +173,8 @@ object Http {
                         if (!resp.isSuccessful) {
                             cont.resumeWithException(HttpStatusException(resp.code))
                         } else {
-                            val body = resp.body?.string() ?: throw IOException("Resposta vazia")
+                            // Teto de 8 MiB: um add-on malicioso não consegue derrubar o app por memória.
+                            val body = resp.body?.boundedText() ?: throw IOException("Resposta vazia")
                             cont.resume(body.trimStart('\uFEFF', '\u200B'))
                         }
                     } catch (e: Exception) {

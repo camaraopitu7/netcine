@@ -182,7 +182,7 @@ object AppUpdateChecker {
             .build()
         client.newCall(req).execute().use { r ->
             if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-            return parseAtom(r.body?.string().orEmpty())
+            return parseAtom(r.body?.boundedText().orEmpty())
         }
     }
 
@@ -194,7 +194,7 @@ object AppUpdateChecker {
             .build()
         client.newCall(req).execute().use { r ->
             if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-            return parseApi(r.body?.string().orEmpty())
+            return parseApi(r.body?.boundedText().orEmpty())
         }
     }
 
@@ -238,7 +238,7 @@ object AppUpdateChecker {
                 .build()
             client.newCall(req).execute().use { r ->
                 if (!r.isSuccessful) return null
-                val text = r.body?.string().orEmpty().take(64 * 1024)
+                val text = r.body?.boundedText(64L * 1024L).orEmpty()
                 val lineRe = Regex("""^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$""")
                 text.lineSequence().mapNotNull { lineRe.find(it.trim()) }.firstOrNull { m ->
                     m.groupValues[2].trim() == assetName

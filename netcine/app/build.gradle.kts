@@ -21,6 +21,13 @@ val torrentJniRoot = layout.buildDirectory.dir("generated/torrentJniLibs")
 // Só o job do emulador passa esta propriedade: o APK de debug de teste fica sem
 // bibliotecas nativas arm (o emulador é x86_64) e o release não é afetado.
 val emulatorTestAbi = (project.findProperty("netcine.testAbi") as String?) == "x86_64"
+
+// Credenciais de provedores de terceiros (MovieBox) vêm do ambiente/secrets no build.
+// Nunca ficam no repositório; se ausentes, o provedor fica desabilitado com aviso.
+fun envString(name: String): String {
+    val raw = System.getenv(name).orEmpty()
+    return "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+}
 val extractTorrentNative = tasks.register<Copy>("extractTorrentNative") {
     if (!emulatorTestAbi) {
         // Provider resolvido só na execução, depois das dependências declaradas.
@@ -50,6 +57,9 @@ android {
         versionCode = phoneVersionCode
         versionName = phoneVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "MOVIEBOX_KEY_HEX", envString("NETCINE_MOVIEBOX_KEY_HEX"))
+        buildConfigField("String", "MOVIEBOX_CERT", envString("NETCINE_MOVIEBOX_CERT"))
+        buildConfigField("String", "MOVIEBOX_SALT", envString("NETCINE_MOVIEBOX_SALT"))
 
         ndk {
             abiFilters += if (emulatorTestAbi) listOf("x86_64")
@@ -108,8 +118,9 @@ android {
                 proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             }
             isDebuggable = false
-            // Mesma chave de sempre; sem ela, assina com a chave de depuração (instala igual).
-            signingConfig = if (chave.exists()) signingConfigs.getByName("netcine") else signingConfigs.getByName("debug")
+            // Produção NUNCA usa a chave de depuração: assinatura é obrigatória e a
+            // ausência do keystore/segredos falha a tarefa de release (ver taskGraph).
+            if (chave.exists()) signingConfig = signingConfigs.getByName("netcine")
         }
         debug {
             if (chave.exists()) signingConfig = signingConfigs.getByName("netcine")
@@ -132,9 +143,35 @@ android {
         }
     }
 
+    testOptions {
+        // Testes instrumentados de UI não dependem de animações do sistema.
+        animationsDisabled = true
+    }
+
     sourceSets {
         getByName("main") {
             jniLibs.srcDir(torrentJniRoot.get().asFile.resolve("lib"))
+        }
+    }
+}
+
+// Garante que nenhuma variante release seja empacotada sem a chave e os segredos
+// oficiais: sem fallback silencioso para debug nem APK não assinado.
+gradle.taskGraph.whenReady {
+    val pedeRelease = allTasks.any { t ->
+        val n = t.name
+        (n.startsWith("assemble") || n.startsWith("bundle") || n.startsWith("package")) && n.contains("Release")
+    }
+    if (pedeRelease) {
+        if (!chave.exists()) {
+            throw GradleException(
+                "Build de produção exige o keystore de assinatura (netcine/keystore/netcine.p12 ou NETCINE_KEYSTORE).",
+            )
+        }
+        val faltando = listOf("NETCINE_STORE_PASSWORD", "NETCINE_KEY_ALIAS", "NETCINE_KEY_PASSWORD")
+            .filter { System.getenv(it).isNullOrBlank() }
+        if (faltando.isNotEmpty()) {
+            throw GradleException("Segredos de assinatura ausentes no ambiente: ${faltando.joinToString()}")
         }
     }
 }

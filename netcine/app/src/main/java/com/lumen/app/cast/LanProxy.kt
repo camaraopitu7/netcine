@@ -2,6 +2,7 @@ package com.lumen.app.cast
 
 import android.util.Base64
 import com.lumen.app.Http
+import com.lumen.app.boundedText
 import java.io.BufferedInputStream
 import java.io.OutputStream
 import java.net.Inet4Address
@@ -235,7 +236,7 @@ object LanProxy {
                         target.substringBefore('?').endsWith(".m3u8", true)
                     )
                 if (isPlaylist) {
-                    val text = response.body?.string().orEmpty()
+                    val text = response.body?.boundedText().orEmpty()
                     val data = rewrite(text, response.request.url.toString(), sessionToken).toByteArray()
                     val head = "HTTP/1.1 200 OK\r\n" +
                         "Content-Type: application/vnd.apple.mpegurl\r\n" +

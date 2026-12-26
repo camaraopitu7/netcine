@@ -146,7 +146,10 @@ class Repository(private val context: Context) {
     private val prefs = AppPrefs.open(context, "netcine")
 
     // Fontes embutidas no app (sempre presentes, não dá para remover).
-    private val builtinAddons = listOf(ArchiveSource.addon, MovieBoxSource.addon)
+    private val builtinAddons = listOfNotNull(
+        ArchiveSource.addon,
+        MovieBoxSource.addon.takeIf { MovieBoxSource.isConfigured },
+    )
 
     init {
         MovieBoxSource.init(context)

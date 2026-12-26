@@ -664,7 +664,7 @@ object TrailerSources {
                 p.headers.forEach { (k, v) -> b.header(k, v) }
                 mediaClient.newCall(b.build()).execute().use { r ->
                     if (!r.isSuccessful) return@use null
-                    val bytes = r.body?.bytes() ?: return@use null
+                    val bytes = r.body?.boundedBytes() ?: return@use null
                     val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
                     if (disk != null) runCatching {
                         disk.parentFile?.mkdirs()
@@ -728,7 +728,7 @@ object TrailerSources {
             override fun onResponse(call: Call, response: Response) {
                 response.use { r ->
                     val body = try {
-                        r.body?.string().orEmpty()
+                        r.body?.boundedText().orEmpty()
                     } catch (_: Throwable) {
                         null
                     }

@@ -284,8 +284,21 @@ pub fn dedupe_metas(input: &str) -> String {
 
 // ---------------------------------------------------------------- JNI
 
+/// Limite de entrada vinda do Kotlin pela fronteira JNI (4 MiB em bytes UTF-8).
+const MAX_JNI_INPUT_BYTES: usize = 4 * 1024 * 1024;
+
 fn read_arg(env: &mut JNIEnv, s: &JString) -> String {
-    env.get_string(s).map(|j| j.into()).unwrap_or_default()
+    // A checagem principal é feita no Kotlin antes do JNI; aqui é defesa em profundidade.
+    env.get_string(s)
+        .map(|j| {
+            let text: String = j.into();
+            if text.len() > MAX_JNI_INPUT_BYTES { String::new() } else { text }
+        })
+        .unwrap_or_default()
+}
+
+fn too_large(text: &str) -> bool {
+    text.len() > MAX_JNI_INPUT_BYTES
 }
 
 fn respond(env: &mut JNIEnv, out: String) -> jstring {
@@ -302,6 +315,9 @@ pub extern "system" fn Java_com_lumen_app_NativeCore_rankStreamsNative<'local>(
     input: JString<'local>,
 ) -> jstring {
     let text = read_arg(&mut env, &input);
+    if too_large(&text) {
+        return respond(&mut env, "[]".to_string());
+    }
     let out = catch_unwind(AssertUnwindSafe(|| rank_streams(&text)))
         .unwrap_or_else(|_| "[]".to_string());
     respond(&mut env, out)
@@ -314,6 +330,9 @@ pub extern "system" fn Java_com_lumen_app_NativeCore_dedupeMetasNative<'local>(
     input: JString<'local>,
 ) -> jstring {
     let text = read_arg(&mut env, &input);
+    if too_large(&text) {
+        return respond(&mut env, "[]".to_string());
+    }
     let out = catch_unwind(AssertUnwindSafe(|| dedupe_metas(&text)))
         .unwrap_or_else(|_| "[]".to_string());
     respond(&mut env, out)
@@ -471,5 +490,11 @@ mod tests {
     fn entrada_invalida_nao_quebra() {
         assert_eq!(rank_streams("não é json"), "[]");
         assert_eq!(dedupe_metas("{}"), "[]");
+    }
+
+    #[test]
+    fn payload_acima_de_4_mib_e_rejeitado() {
+        assert!(!too_large(&"a".repeat(MAX_JNI_INPUT_BYTES)));
+        assert!(too_large(&"a".repeat(MAX_JNI_INPUT_BYTES + 1)));
     }
 }

@@ -21,6 +21,8 @@ object NativeCore {
     private external fun dedupeMetasNative(input: String): String?
 
     fun rankStreams(json: String): String {
+        // Payload acima de 4 MiB é rejeitado antes de cruzar o JNI (memória/DoS).
+        if (InputLimits.isPayloadTooLarge(json)) return "[]"
         if (loaded) {
             val r = try { rankStreamsNative(json) } catch (e: Throwable) { null }
             if (r != null) return r
@@ -29,6 +31,7 @@ object NativeCore {
     }
 
     fun dedupeMetas(json: String): String {
+        if (InputLimits.isPayloadTooLarge(json)) return "[]"
         if (loaded) {
             val r = try { dedupeMetasNative(json) } catch (e: Throwable) { null }
             if (r != null) return r

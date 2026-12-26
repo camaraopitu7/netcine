@@ -77,6 +77,52 @@ class UserDataTest {
     }
 
     @Test
+    fun syncReadyFieldsSurviveJsonRoundTrip() {
+        val ep = WatchEntry(
+            key = "imdb:tt7654321|s2|e5", id = "tt7654321", type = "series", name = "Série",
+            poster = null, background = null, genres = emptyList(), season = 2, episode = 5,
+            epTitle = "Ep 5", pos = 42_000L, dur = 60_000L, t = 900L, done = true,
+            videoId = "vid-7654321-s2e5", updatedAt = 1500L, completedAt = 1400L,
+        )
+        val u = UserData(name = "Ana", profileId = "11111111-1111-4111-8111-111111111111", history = mapOf(ep.key to ep))
+        val raw = JSONObject(u.toJson().toString())
+        assertEquals("11111111-1111-4111-8111-111111111111", raw.getString("profileId"))
+        val back = UserData.fromJson(raw, "fallback")
+        assertEquals("11111111-1111-4111-8111-111111111111", back.profileId)
+        val e = back.history.values.single()
+        assertEquals("vid-7654321-s2e5", e.videoId)
+        assertEquals(1500L, e.updatedAt)
+        assertEquals(1500L, e.effectiveUpdatedAt())
+        assertEquals(1400L, e.completedAt)
+        assertEquals(2, e.season)
+        assertEquals(5, e.episode)
+    }
+
+    @Test
+    fun canonicalizedTieBreakIsDeterministicRegardlessOfOrder() {
+        val base = WatchEntry(
+            key = "tt1234567", id = "tt1234567", type = "movie", name = "Filme",
+            poster = null, background = null, genres = emptyList(), season = 0, episode = 0,
+            epTitle = "", pos = 10_000L, dur = 100_000L, t = 100L, done = false,
+        )
+        val a = base.copy(key = "imdb:tt1234567", pos = 20_000L, updatedAt = 500L, videoId = "a")
+        val b = base.copy(key = "tt1234567", pos = 20_000L, updatedAt = 500L, videoId = "b")
+        val c = base.copy(key = "ttl:tt1234567", pos = 30_000L, updatedAt = 500L, videoId = "c")
+        val u1 = UserData(name = "Ana", history = mapOf("1" to a, "2" to b, "3" to c)).canonicalized()
+        val u2 = UserData(name = "Ana", history = mapOf("3" to c, "2" to b, "1" to a)).canonicalized()
+        val e1 = u1.history.values.single()
+        val e2 = u2.history.values.single()
+        assertEquals(e1, e2)
+        // Maior updatedAt vence; no empate, maior posição vence.
+        assertEquals(30_000L, e1.pos)
+        assertEquals("c", e1.videoId)
+        val newer = base.copy(key = "imdb:tt1234567", pos = 5_000L, updatedAt = 900L)
+        val u3 = UserData(name = "Ana", history = mapOf("x" to c, "y" to newer)).canonicalized()
+        assertEquals(5_000L, u3.history.values.single().pos)
+        assertEquals(900L, u3.history.values.single().effectiveUpdatedAt())
+    }
+
+    @Test
     fun fromJsonIgnoresGamesAndUnknownFields() {
         val raw = """{"name":"Ana","history":[{"key":"tt26340796","id":"tt26340796","type":"movie","name":"La Casa de Papel: O Jogo","pos":10,"dur":20,"t":1}]}"""
         val u = UserData.fromJson(JSONObject(raw), "Ana")

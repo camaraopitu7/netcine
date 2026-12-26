@@ -141,7 +141,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var dlWifiOnly by mutableStateOf(downloads.wifiOnly); private set
     var dlSaver by mutableStateOf(downloads.saver); private set
 
-    var addons by mutableStateOf(listOf(ArchiveSource.addon, MovieBoxSource.addon)); private set
+    var addons by mutableStateOf(
+        listOfNotNull(ArchiveSource.addon, MovieBoxSource.addon.takeIf { MovieBoxSource.isConfigured }),
+    ); private set
     var homeRows by mutableStateOf<List<HomeRow>>(emptyList()); private set
     /**
      * Fileiras exibidas na Home: "Em alta" real (intacto) + editoriais
@@ -610,6 +612,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             profiles = users.knownUsers()
             profilesLoaded = true
+        }
+        if (!MovieBoxSource.isConfigured) {
+            // Sem credenciais configuradas no build, o provedor embutido fica desligado.
+            toast("Provedor MovieBox desabilitado: credenciais não configuradas neste build.")
         }
         reload()
         watchNetwork()
@@ -5405,6 +5411,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } else TitleLocalizer.localizeName(m.name, m.id, m.releaseInfo, m.genres)
             currentCoroutineContext().ensureActive()
             if (playInfos.size >= 24 && key !in playInfos) playInfos.clear()
+            val clip = activeClip?.takeIf { !live && it.second > it.first }
             playInfos[key] = PlayInfo(
                 id = m.id, type = m.type, name = m.name, poster = m.poster, background = m.background,
                 genres = m.genres, season = video?.season ?: 0, episode = video?.episode ?: 0,
@@ -5412,7 +5419,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 ageRating = m.ageRating, profileId = user?.profileId.orEmpty(),
                 videoId = video?.id ?: "", clip = clip != null,
             )
-            val clip = activeClip?.takeIf { !live && it.second > it.first }
             val localName = TitleLocalizer.localizeName(m.name, m.id, m.releaseInfo, m.genres)
             // Prepara o motor de torrent para a fonte nova: mantém só o torrent
             // que vai tocar (ou nenhum, quando a fonte é HTTP).
