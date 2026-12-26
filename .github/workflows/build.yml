@@ -210,7 +210,19 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - uses: gradle/actions/setup-gradle@v4
       - name: Testes unitários JVM (celular e TV)
-        run: ./gradlew :app:testPhoneDebugUnitTest :app:testTvDebugUnitTest --no-daemon --stacktrace
+        run: |
+          mkdir -p logs
+          set -o pipefail
+          ./gradlew :app:testPhoneDebugUnitTest :app:testTvDebugUnitTest --no-daemon --stacktrace 2>&1 | tee logs/testes-jvm.log
+      - name: Enviar log dos testes JVM
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-jvm
+          path: |
+            netcine/logs/testes-jvm.log
+            netcine/app/build/test-results
+          if-no-files-found: ignore
       - name: Gerar vídeo HLS de teste
         run: |
           if ! command -v ffmpeg >/dev/null 2>&1; then
