@@ -617,10 +617,10 @@ fun TvMyNetcine(vm: AppViewModel) {
     val list = remember(u.list, parentalKey) { vm.allowedMetas(dedupeMetas(u.list.reversed().map { it.toMeta() })) }
     val cont = remember(u.history, parentalKey) { vm.continueList() }
     val hist = remember(u.history, parentalKey) { vm.historyList().take(20) }
-    val liked = remember(u.ratedTitles, u.ratings, parentalKey) {
-        vm.allowedMetas(u.ratedTitles.filter { u.ratingFor(it.toMeta()) > 0 })
+    val liked = remember(u.ratedTitles, u.ratings) {
+        u.ratedTitles.filter { u.ratingFor(it.toMeta()) > 0 }
     }
-    val likedMetas = remember(liked) { dedupeMetas(liked.map { it.toMeta() }) }
+    val likedMetas = remember(liked, parentalKey) { dedupeMetas(vm.allowedMetas(liked.map { it.toMeta() })) }
     val contUnique = remember(cont) { cont.distinctBy { it.key } }
     val histUnique = remember(hist) { hist.distinctBy { it.key } }
     val first = remember { FocusRequester() }
