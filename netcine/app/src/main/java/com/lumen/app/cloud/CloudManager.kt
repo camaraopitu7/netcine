@@ -480,9 +480,10 @@ class CloudManager(
             try {
                 withContext(Dispatchers.IO) { c.gateway.revokeDevice(s.uid, deviceId) }
                 if (deviceId == ensureDeviceId()) {
-                    // Revogou o próprio aparelho: sai da conta com aviso.
-                    withContext(Dispatchers.IO) { runCatching { c.auth.signOut() } }
+                    // Revogou o próprio aparelho: sai da conta com aviso. Publica o estado
+                    // de revogação antes do signOut para o listener de sessão não competir.
                     signedOutByRevocation()
+                    withContext(Dispatchers.IO) { runCatching { c.auth.signOut() } }
                 } else {
                     statusMessage = "Dispositivo desconectado da conta."
                     tryRefreshDevices(c, s.uid)
@@ -1043,8 +1044,11 @@ class CloudManager(
         devices = devs.sortedBy { it.createdAt }
         val myId = ensureDeviceId()
         if (myId.isNotBlank() && devs.any { it.deviceId == myId && it.revoked }) {
-            withContext(Dispatchers.IO) { runCatching { c.auth.signOut() } }
+            // Publica sessão/aviso antes de chamar signOut(): o listener de sessão do
+            // CloudManager reage à queda da sessão cancelando jobs em segundo plano, o
+            // que cancelaria este próprio job de debounce antes de propagar REVOKED_MESSAGE.
             signedOutByRevocation()
+            withContext(Dispatchers.IO) { runCatching { c.auth.signOut() } }
             return false
         }
         if (myId.isBlank()) return true
@@ -1076,7 +1080,7 @@ class CloudManager(
         // não podemos cancelar o job corrente antes de publicar estado/aviso, sob pena
         // de a CancellationException interromper refreshCounts e pular errorMessage.
         val currentJob = currentCoroutineContext()[Job]
-        cancelBackgroundSync(except = currentJob)
+        cancelAllSyncJobs(except = currentJob)
         session = null
         linkedCache = emptySet()
         remoteProfiles = emptyList()
@@ -1088,7 +1092,10 @@ class CloudManager(
     }
 
     private fun cancelBackgroundSync(except: Job? = null) {
-        retryJob?.cancel()
+        // Se fomos chamados de dentro do próprio retry/debounce, não cancelamos o job
+        // corrente: ele precisa terminar de publicar o estado (ex.: revogação) sem
+        // CancellationException no próximo ponto de suspensão.
+        if (retryJob !== except) retryJob?.cancel()
         retryJob = null
         synchronized(debounceLock) {
             debounceJobs.values.forEach { if (it !== except) it.cancel() }
@@ -1096,10 +1103,12 @@ class CloudManager(
         }
     }
 
-    private fun cancelAllSyncJobs() {
-        cancelBackgroundSync()
-        foregroundJob?.cancel()
-        foregroundJob = null
+    private fun cancelAllSyncJobs(except: Job? = null) {
+        cancelBackgroundSync(except = except)
+        if (foregroundJob !== except) {
+            foregroundJob?.cancel()
+            foregroundJob = null
+        }
     }
 
     /** Libera listener de sessão, callback de rede e jobs pendentes (chamar em onCleared). */

@@ -83,7 +83,13 @@ internal object CloudEmu {
         assertTrue("Tempo esgotado: $message", runCatching(condition).getOrDefault(false))
     }
 
-    suspend fun <T> awaitTask(task: Task<T>): T = Tasks.await(task, 25, TimeUnit.SECONDS)
+    suspend fun <T> awaitTask(task: Task<T>): T = try {
+        Tasks.await(task, 25, TimeUnit.SECONDS)
+    } catch (e: java.util.concurrent.ExecutionException) {
+        // Tasks.await embrulha a falha da Task; devolvemos a causa real (ex.:
+        // FirebaseFirestoreException com o código das regras) para o teste inspecionar.
+        throw e.cause ?: e
+    }
 
     /** Executa e devolve a [CloudException] esperada (falha o teste se não houver erro). */
     fun expectCloudError(block: suspend () -> Unit): CloudException {
