@@ -575,7 +575,11 @@ class CloudSyncEmulatorTest {
 
         signOut(m)
         signIn(m, emailB, password)
-        CloudEmu.awaitUntil("conta B ativa", 20_000) { CloudEmu.onMain { m.session?.uid == uidB } }
+        CloudEmu.awaitUntil("conta B ativa", 20_000) {
+            CloudEmu.onMain {
+                m.session?.uid == uidB && !m.migrationLoading && !m.migrating && !m.migrationConfirming
+            }
+        }
         awaitSyncIdle(m)
 
         val linkedB = AndroidCloudStorage(CloudEmu.context()).linkedProfiles(uidB)
