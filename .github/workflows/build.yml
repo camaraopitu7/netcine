@@ -7,8 +7,26 @@ name: Build APK
 on:
   push:
     branches: [main, master]
+    # O catálogo diário (catalog/ e assets/canonical_catalog.json) é atualizado
+    # sozinho pelo workflow próprio e NÃO dispara compilação/release.
     paths:
-      - 'netcine/**'
+      - 'netcine/app/src/main/java/**'
+      - 'netcine/app/src/main/res/**'
+      - 'netcine/app/src/tv/**'
+      - 'netcine/app/src/main/AndroidManifest.xml'
+      - 'netcine/app/src/main/assets/addons_extra.json'
+      - 'netcine/app/src/main/assets/dm-sans-OFL.txt'
+      - 'netcine/app/src/test/**'
+      - 'netcine/app/src/androidTest/**'
+      - 'netcine/app/build.gradle.kts'
+      - 'netcine/app/proguard-rules.pro'
+      - 'netcine/build.gradle.kts'
+      - 'netcine/settings.gradle.kts'
+      - 'netcine/gradle.properties'
+      - 'netcine/gradle/**'
+      - 'netcine/gradlew'
+      - 'netcine/gradlew.bat'
+      - 'netcine/core/**'
       - 'release-notes/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
@@ -25,11 +43,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
+      # Núcleo Rust é obrigatório: se os testes ou a compilação falharem, o
+      # pipeline para aqui e NENHUM APK é gerado (sem fallback silencioso).
       - name: Instalar cargo-ndk
-        continue-on-error: true
         run: cargo install cargo-ndk --locked
       - name: Testar e compilar o núcleo
-        continue-on-error: true
         working-directory: netcine/core
         run: |
           cargo test
@@ -39,12 +57,11 @@ jobs:
         with:
           name: jnilibs
           path: netcine/app/src/main/jniLibs
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   build:
     name: Netcine - celular e TV
     needs: rust
-    if: ${{ always() }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -65,12 +82,17 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Baixar núcleo Rust (se foi compilado)
-        continue-on-error: true
+      - name: Baixar núcleo Rust
         uses: actions/download-artifact@v4
         with:
           name: jnilibs
           path: netcine/app/src/main/jniLibs
+      - name: Conferir bibliotecas nativas do núcleo
+        run: |
+          set -euo pipefail
+          test -s app/src/main/jniLibs/arm64-v8a/libnetcine_core.so
+          test -s app/src/main/jniLibs/armeabi-v7a/libnetcine_core.so
+          ls -lh app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
       - name: Instalar Android SDK 37 (se existir)
         continue-on-error: true
         run: |
@@ -87,7 +109,7 @@ jobs:
         run: |
           mkdir -p logs
           set -o pipefail
-          gradle :app:assemblePhoneRelease :app:assembleTvRelease --no-daemon --stacktrace 2>&1 | tee logs/build.log
+          ./gradlew :app:assemblePhoneRelease :app:assembleTvRelease --no-daemon --stacktrace 2>&1 | tee logs/build.log
       - name: Nomear os APKs (celular e televisão)
         run: |
           cp app/build/outputs/apk/phone/release/app-phone-release.apk netcine.apk
@@ -140,7 +162,7 @@ jobs:
         with:
           gradle-version: "9.6.0"
       - name: Testes unitários JVM das regras de trailer
-        run: gradle :app:testPhoneDebugUnitTest --no-daemon --stacktrace
+        run: ./gradlew :app:testPhoneDebugUnitTest --no-daemon --stacktrace
       - name: Gerar vídeo HLS de teste
         run: |
           if ! command -v ffmpeg >/dev/null 2>&1; then
@@ -166,7 +188,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none -camera-front none
-          script: cd netcine && gradle -Pnetcine.testAbi=x86_64 :app:connectedPhoneDebugAndroidTest --no-daemon --stacktrace
+          script: cd netcine && ./gradlew -Pnetcine.testAbi=x86_64 :app:connectedPhoneDebugAndroidTest --no-daemon --stacktrace
       - name: Enviar relatórios dos testes
         if: always()
         uses: actions/upload-artifact@v4
@@ -190,16 +212,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Baixar APK do celular
-        uses: actions/download-artifact@v4
-        with:
-          name: netcine-apk
-          path: dist/phone
-      - name: Baixar APK da TV
-        uses: actions/download-artifact@v4
-        with:
-          name: netcine-apk-tv
-          path: dist/tv
       - name: Ler versões
         id: version
         run: |
@@ -210,14 +222,44 @@ jobs:
           echo "tv=$t" >> "$GITHUB_OUTPUT"
           echo "tag=v$p-tv$t" >> "$GITHUB_OUTPUT"
           echo "name=Netcine Android V$p + TV V$t" >> "$GITHUB_OUTPUT"
+      # Nunca sobrescrever uma versão já publicada: se o release existe, sai sem
+      # tocar nos assets. Para lançar, suba a versão em gradle.properties.
+      - name: Verificar se a versão já foi publicada
+        id: existing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG já existe; nada a sobrescrever."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Baixar APK do celular
+        if: steps.existing.outputs.skip != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: netcine-apk
+          path: dist/phone
+      - name: Baixar APK da TV
+        if: steps.existing.outputs.skip != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: netcine-apk-tv
+          path: dist/tv
       - name: Preparar arquivos do lançamento
+        if: steps.existing.outputs.skip != 'true'
         run: |
           set -euo pipefail
           mkdir -p release
           cp dist/phone/netcine.apk "release/Netcine-Android-${{ steps.version.outputs.phone }}.apk"
           cp dist/tv/netcine-tv.apk "release/Netcine-TV-${{ steps.version.outputs.tv }}.apk"
-          ls -la release
+          (cd release && sha256sum *.apk > SHA256SUMS.txt)
+          cat release/SHA256SUMS.txt
       - name: Publicar no GitHub Releases
+        if: steps.existing.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -231,9 +273,9 @@ jobs:
             NOTES_ARG=(--generate-notes)
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "$NAME" "${NOTES_ARG[@]}"
-          else
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "$NAME" "${NOTES_ARG[@]}"
+            echo "Release $TAG apareceu durante o build; não vou sobrescrever."
+            exit 0
           fi
-          gh release upload "$TAG" release/*.apk --clobber
+          # Cria já com os anexos: se o envio falhar, o release não fica publicado pela metade.
+          gh release create "$TAG" release/*.apk release/SHA256SUMS.txt --target "$GITHUB_SHA" --title "$NAME" "${NOTES_ARG[@]}"
           gh release view "$TAG" --json url,assets --jq '"Publicado: " + .url + "\n" + ([.assets[].name] | join(", "))'
