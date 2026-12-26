@@ -204,12 +204,14 @@ class ProfileMigrationTest {
         assertTrue(repair.corrupt.isEmpty())
 
         val applied = ProfileMigration.applyValues(repair, now = 12345L, existing = migrated)
-        assertEquals(uuid(1), JSONObject(applied["p_${uuid(1)}"] as String).getString("profileId"))
-        assertEquals(555L, JSONObject(applied["p_${uuid(1)}"] as String).getLong("ts"))
+        val after = HashMap<String, Any?>(migrated).apply { putAll(applied) }
+        // Registro já válido não é reescrito; índice e versão são reparados.
+        assertFalse(applied.containsKey("p_${uuid(1)}"))
+        assertEquals(uuid(1), JSONObject(after["p_${uuid(1)}"] as String).getString("profileId"))
+        assertEquals(555L, JSONObject(after["p_${uuid(1)}"] as String).getLong("ts"))
         // Snapshot original e instante da primeira migração são preservados.
         assertFalse(applied.containsKey(ProfileMigration.KEY_MIGRATION_BACKUP))
         assertFalse(applied.containsKey(ProfileMigration.KEY_MIGRATION_AT))
-        val after = HashMap<String, Any?>(migrated).apply { putAll(applied) }
         assertEquals(999L, after[ProfileMigration.KEY_MIGRATION_AT])
         assertTrue(ProfileMigration.alreadyMigrated(after))
     }

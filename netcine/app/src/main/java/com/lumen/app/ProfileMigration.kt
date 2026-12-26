@@ -69,7 +69,11 @@ object ProfileMigration {
     fun alreadyMigrated(all: Map<String, Any?>): Boolean {
         if (schemaOf(all) < SCHEMA_VERSION) return false
         val refs = parseProfiles(all[KEY_PROFILES] as? String) ?: return false
-        return refs.all { all[profileKey(it.id)] is String }
+        return refs.all { ref ->
+            val raw = all[profileKey(ref.id)] as? String ?: return@all false
+            val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return@all false
+            obj.optString("profileId") == ref.id && obj.optString("name").trim().isNotEmpty()
+        }
     }
 
     /**
