@@ -1,0 +1,12 @@
+{
+  "name": "netcine-firebase-tests",
+  "private": true,
+  "description": "Testes das regras do Firestore e do fluxo Auth no Firebase Emulator Suite",
+  "scripts": {
+    "test": "node run.js"
+  },
+  "dependencies": {
+    "@firebase/rules-unit-testing": "6.0.0",
+    "firebase": "13.5.1"
+  }
+}

@@ -27,6 +27,10 @@ on:
       - 'netcine/gradlew'
       - 'netcine/gradlew.bat'
       - 'netcine/core/**'
+      - 'firestore.rules'
+      - 'firestore.indexes.json'
+      - 'firebase.json'
+      - 'firebase-tests/**'
       - 'release-notes/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
@@ -184,6 +188,36 @@ jobs:
           path: netcine/logs/
           if-no-files-found: ignore
 
+  firebase-tests:
+    name: Regras Firestore e Auth (Firebase Emulator Suite)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: firebase-tests/package-lock.json
+      - name: Instalar dependências dos testes Firebase
+        working-directory: firebase-tests
+        run: npm ci
+      - name: Executar testes das regras e do Auth nos emuladores
+        run: |
+          set -o pipefail
+          npx -y firebase-tools@latest emulators:exec --only auth,firestore --project demo-netcine "node firebase-tests/run.js" 2>&1 | tee firebase-tests.log
+      - name: Enviar log dos testes Firebase
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log-firebase
+          path: firebase-tests.log
+          if-no-files-found: ignore
+
   jvm-tests:
     name: Testes unitários JVM (celular e TV)
     runs-on: ubuntu-24.04
@@ -226,6 +260,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: firebase-tests/package-lock.json
       - name: Preparar Android SDK (compileSdk 37 e build-tools 37.0.0)
         run: |
           set -euo pipefail
@@ -264,7 +303,7 @@ jobs:
             -hls_segment_filename app/src/androidTest/assets/hls/seg%03d.ts \
             app/src/androidTest/assets/hls/index.m3u8
           ls -la app/src/androidTest/assets/hls
-      - name: Testes instrumentados no emulador Android
+      - name: Testes instrumentados no emulador Android (com emuladores Firebase)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -273,7 +312,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none -camera-front none
-          script: cd netcine && ./gradlew -Pnetcine.testAbi=x86_64 :app:connectedPhoneDebugAndroidTest --no-daemon --stacktrace
+          script: npx -y firebase-tools@latest emulators:exec --only auth,firestore --project demo-netcine "cd netcine && ./gradlew -Pnetcine.testAbi=x86_64 :app:connectedPhoneDebugAndroidTest --no-daemon --stacktrace"
       - name: Enviar relatórios dos testes
         if: always()
         uses: actions/upload-artifact@v4
@@ -377,7 +416,7 @@ jobs:
   # As versões vêm de netcine/gradle.properties e as notas de release-notes/<tag>.md.
   publish:
     name: Publicar lançamento
-    needs: [rust, build, jvm-tests, emulator-tests, r8-build]
+    needs: [rust, build, jvm-tests, firebase-tests, emulator-tests, r8-build]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:

@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import com.lumen.app.ui.DlLook
 import com.lumen.app.ui.dlLook
 import com.lumen.app.ui.dlLookOf
+import com.lumen.app.cloud.CloudManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -78,6 +79,8 @@ private const val TITLE_RETRY_MS = 10 * 60 * 1000L
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = Repository(app)
     private val users = UserStore(app)
+    /** Conta e sincronização em nuvem (Fase 4); criado no init depois do armazenamento local. */
+    var cloudManager by mutableStateOf<CloudManager?>(null); private set
     private val downloads = Downloads(app)
     private val appSettings = AppSettings(app)
     var wifiOnlyPlay by mutableStateOf(appSettings.wifiOnlyPlay); private set
@@ -601,6 +604,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         ProfilePrefs.bindDirectory(users.directory)
         IconCast.init(app)
         TrailerSound.init(app)
+        // Conta/nuvem: o gerenciador é opcional (sem Firebase configurado, available=false).
+        val cm = runCatching {
+            CloudManager(
+                context = app,
+                users = users,
+                scope = viewModelScope,
+                currentProfileId = { user?.profileId },
+                onProfileApplied = { id -> onCloudProfileApplied(id) },
+                onProfileDetached = { _ -> },
+                onProfileImported = { _ -> refreshCloudProfileList() },
+                onProfilesChanged = { refreshCloudProfileList() },
+                onNotice = { msg -> toast(msg) },
+            )
+        }.getOrNull()
+        cloudManager = cm
+        ProfilePrefs.setSyncableChangedListener { id -> cm?.onLocalDataChanged(id) }
         // O armazenamento v2 é lido/migrado fora da thread principal. Nenhum perfil é
         // carregado automaticamente: a escolha (e o PIN, se houver) vem sempre primeiro.
         viewModelScope.launch {
@@ -631,6 +650,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearToast() {
         toastMsg = null
+    }
+
+    // ---------------------------------------------------------------- conta/nuvem (callbacks)
+
+    /** Ao subir/voltar ao app: o gerenciador agenda o sync contínuo (debounce + backoff). */
+    fun onAppForeground() {
+        cloudManager?.onForeground()
+    }
+
+    private fun refreshCloudProfileList() {
+        profiles = users.knownUsers()
+        profilesLoaded = true
+    }
+
+    /** Sync aplicou mudanças remotas no perfil ativo: recarrega os dados e o filtro parental. */
+    private fun onCloudProfileApplied(profileId: String) {
+        val cur = user
+        if (cur == null || cur.profileId != profileId) return
+        val fresh = runCatching { users.loadById(profileId) }.getOrNull() ?: return
+        user = fresh
+        refreshParental()
     }
 
     /**
@@ -1992,6 +2032,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun persist(n: UserData) {
         val key = profileKey(n)
+        // Agenda o sync incremental do perfil (debounce de 4 s no CloudManager; nada por segundo).
+        cloudManager?.onLocalDataChanged(key)
         synchronized(saveLock) {
             saveQueued[key] = n
             if (saveRunning) return
@@ -2046,6 +2088,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        runCatching { cloudManager?.release() }
+        cloudManager = null
+        ProfilePrefs.setSyncableChangedListener(null)
         flushPush()
         super.onCleared()
     }
@@ -2264,6 +2309,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         consumePendingOpenDownloads()
         refreshBackground()
         kickSmart()
+        // Entrar no perfil não mexe na conta; só agenda um sync se houver conta conectada.
+        cloudManager?.onForeground()
         return true
     }
 
@@ -2316,6 +2363,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (n == from) return true
         val active = user?.name.equals(from, true)
+        val profileId = users.idFor(from)
         flushProfile(from)
         if (!users.rename(from, n)) {
             toast("Não consegui renomear o perfil.")
@@ -2326,6 +2374,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             user = users.load(n)
             users.lastUser = n
         }
+        if (profileId != null) cloudManager?.onLocalDataChanged(profileId)
         return true
     }
 
@@ -2337,7 +2386,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val n = ProfilePrefs.normalizeName(name)
         if (!requirePin(n, pin)) return false
         val wasActive = user?.name.equals(n, true)
+        val profileId = users.idFor(n)
         cancelProfileSaves(n)
+        // Se o perfil estava vinculado a uma conta, agenda o tombstone remoto (perfil inteiro).
+        if (profileId != null) cloudManager?.onLocalProfileDeleted(profileId)
         // Limpa preferências/foto/última fonte/quotas ainda com o nome→UUID válido.
         ProfilePrefs.clear(n)
         clearProfileScopedData(n)
@@ -2374,7 +2426,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (playing == null && !preparing && !playerOpening) openDownloads()
     }
 
-    /** Sai do perfil atual e volta para a escolha de perfis. */
+    /** Sai do perfil atual e volta para a escolha de perfis (não sai da conta na nuvem). */
     fun signOut() {
         flushProfile(user?.name)
         resetProfilePlayback()
@@ -2386,6 +2438,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         user = null
         signedOut = true
         refreshBackground()
+        cloudManager?.onForeground()
     }
 
     fun openPrefs() = openProfileSection("prefs")

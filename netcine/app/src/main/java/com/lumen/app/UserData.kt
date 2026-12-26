@@ -501,6 +501,28 @@ class UserStore(context: Context) {
     }
 
     /**
+     * Importa um perfil vindo da nuvem mantendo o UUID remoto. Nunca sobrescreve um
+     * perfil existente nem colide com nome/limite; preserva as garantias v2 (commit,
+     * backup `_bak`, índice por UUID e relatório em caso de falha).
+     */
+    fun importProfile(profileId: String, name: String, data: UserData): Boolean {
+        ensurePrepared()
+        if (!ProfileIdentity.isValidId(profileId)) return false
+        if (directory.containsId(profileId)) return false
+        val clean = ProfileIdentity.normalizeName(name)
+        if (ProfileIdentity.nameError(clean) != null) return false
+        if (directory.containsName(clean)) return false
+        if (directory.size() >= MAX_PROFILES) return false
+        if (!directory.add(profileId, clean)) return false
+        val record = data.copy(profileId = profileId, name = clean)
+        if (!writeRecord(profileId, clean, record, commit = true)) {
+            directory.remove(profileId)
+            return false
+        }
+        return true
+    }
+
+    /**
      * Grava os dados do perfil. Em uso normal o perfil já está no índice; [addToKnown]
      * permite criar o registro a partir de um nome ainda não indexado (testes/legado).
      * Um perfil excluído (UUID fora do índice) nunca é recriado por gravação atrasada.

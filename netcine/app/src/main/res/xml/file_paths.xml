@@ -5,6 +5,8 @@
     <cache-path name="apk_cache" path="updates/" />
     <!-- Recortes do momento ficam em cacheDir/clips para compartilhar pelo FileProvider. -->
     <cache-path name="clips" path="clips/" />
+    <!-- Exportação JSON de dados da conta fica em cacheDir/exports (sem PIN/senha). -->
+    <cache-path name="exports" path="exports/" />
     <external-cache-path name="apk_ext_cache" path="updates/" />
     <external-files-path name="apk_ext_files" path="updates/" />
 </paths>

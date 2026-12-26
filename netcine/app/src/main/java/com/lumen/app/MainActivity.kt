@@ -137,9 +137,16 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handleIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Conta/nuvem: ao voltar para o primeiro plano, agenda o sync contínuo (debounce/backoff).
+        vm.onAppForeground()
+    }
+
     override fun onResume() {
         super.onResume()
         UpdateRuntime.appResumed = true
+        vm.onAppForeground()
     }
 
     override fun onStop() {

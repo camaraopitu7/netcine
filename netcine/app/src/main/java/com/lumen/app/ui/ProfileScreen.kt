@@ -375,10 +375,12 @@ private fun AccountPage(vm: AppViewModel) {
             Text("Seus dados", fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Text(
                 "Minha lista, histórico, avaliações e preferências ficam salvos só neste aparelho, separados por perfil. " +
-                    "Nada é enviado para servidores do Netcine.",
+                    "Com a conta na nuvem você escolhe sincronizá-los entre aparelhos.",
                 color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp),
             )
         }
+        // Conta/nuvem (Fase 4): só aparece com o perfil já desbloqueado (nunca no seletor de perfis).
+        CloudAccountSection(vm)
         Button(
             onClick = { vm.showProfileSheet = true },
             colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Color.White),

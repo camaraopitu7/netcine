@@ -4,3 +4,10 @@
 local.properties
 .gradle/
 build/
+
+# Configuração real do Firebase (local; nunca versionar chaves do projeto).
+google-services.json
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log

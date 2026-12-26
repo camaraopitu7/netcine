@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
 import java.util.UUID
+import com.lumen.app.cloud.CloudSchema
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -42,6 +43,77 @@ object ProfilePrefs {
     /** Muda quando um avatar é trocado, para as telas redesenharem. */
     var version by mutableIntStateOf(0)
         private set
+
+    // ---------------------------------------------------------------- sync de conta
+
+    /** Chaves simples (sem as listas de AD, que vivem no UserData) que podem ir para a nuvem. */
+    private val SYNC_KEYS: List<String> =
+        CloudSchema.PREFERENCE_KEYS.filterNot { it in CloudSchema.LARGE_PREFERENCE_KEYS }
+
+    private val syncLock = Any()
+    private var syncableListener: ((String) -> Unit)? = null
+    private var suppressSyncNotify = false
+
+    /** Avisa quando uma preferência da allowlist muda (nunca PIN/avatar/foto/histórico). */
+    fun setSyncableChangedListener(listener: ((String) -> Unit)?) {
+        synchronized(syncLock) { syncableListener = listener }
+    }
+
+    private fun notifySyncable(id: String) {
+        val l = synchronized(syncLock) { if (suppressSyncNotify) null else syncableListener }
+        runCatching { l?.invoke(id) }
+    }
+
+    /** Valores atuais (ou padrão) das preferências sincronizáveis do perfil, por UUID. */
+    fun syncablePrefs(profileId: String): Map<String, String> {
+        val sp = p ?: return emptyMap()
+        val name = directory?.nameFor(profileId)
+        val out = LinkedHashMap<String, String>()
+        for (key in SYNC_KEYS) {
+            val v = when (key) {
+                "autonext" -> sp.getBoolean(k(profileId, key), true).toString()
+                "autopreview" -> sp.getBoolean(k(profileId, key), true).toString()
+                "gameid" -> sp.getString(k(profileId, key), null)?.takeIf { it.isNotBlank() }
+                    ?: (name?.let { defaultGameId(it) } ?: "Player100")
+                else -> sp.getString(k(profileId, key), null) ?: CloudSchema.defaultPreference(key)
+            }
+            out[key] = v.take(CloudSchema.preferenceMax(key))
+        }
+        return out
+    }
+
+    /**
+     * Aplica preferências vindas da nuvem pelo UUID do perfil, só nas chaves da allowlist.
+     * Usa commit e não dispara o observador (evita loop de sincronização).
+     */
+    fun applySyncedPrefs(profileId: String, values: Map<String, String>): Boolean {
+        if (!ProfileIdentity.isValidId(profileId)) return false
+        val sp = p ?: return false
+        val e = sp.edit()
+        var changed = false
+        for ((key, value) in values) {
+            if (key !in SYNC_KEYS) continue
+            val v = value.take(CloudSchema.preferenceMax(key))
+            val field = k(profileId, key)
+            val old: String? = when (key) {
+                "autonext", "autopreview" -> sp.getBoolean(field, true).toString()
+                else -> sp.getString(field, null)
+            }
+            if (old == v) continue
+            when (key) {
+                "autonext", "autopreview" -> e.putBoolean(field, v.toBoolean())
+                else -> e.putString(field, v)
+            }
+            changed = true
+        }
+        if (!changed) return true
+        synchronized(syncLock) { suppressSyncNotify = true }
+        return try {
+            e.commit()
+        } finally {
+            synchronized(syncLock) { suppressSyncNotify = false }
+        }
+    }
 
     fun init(ctx: Context) {
         if (p != null) return
@@ -298,26 +370,44 @@ object ProfilePrefs {
     // ---------------------------------------------------------------- reprodução
 
     fun autoNext(name: String?) = bool(name, "autonext", true)
-    fun setAutoNext(name: String, v: Boolean) = setBool(name, "autonext", v)
+    fun setAutoNext(name: String, v: Boolean) {
+        setBool(name, "autonext", v)
+        idFor(name)?.let(::notifySyncable)
+    }
 
     fun autoPreview(name: String?) = bool(name, "autopreview", true)
-    fun setAutoPreview(name: String, v: Boolean) = setBool(name, "autopreview", v)
+    fun setAutoPreview(name: String, v: Boolean) {
+        setBool(name, "autopreview", v)
+        idFor(name)?.let(::notifySyncable)
+    }
 
     /** "pt", "en" ou "es". */
     fun audioLang(name: String?): String = name?.let { str(it, "audio") } ?: "pt"
-    fun setAudioLang(name: String, v: String) = put(name, "audio", v)
+    fun setAudioLang(name: String, v: String) {
+        put(name, "audio", v)
+        idFor(name)?.let(::notifySyncable)
+    }
 
     /** "pt", "en", "es" ou "off". */
     fun subLang(name: String?): String = name?.let { str(it, "sub") } ?: "pt"
-    fun setSubLang(name: String, v: String) = put(name, "sub", v)
+    fun setSubLang(name: String, v: String) {
+        put(name, "sub", v)
+        idFor(name)?.let(::notifySyncable)
+    }
 
     /** "small", "medium" ou "large". */
     fun subSize(name: String?): String = name?.let { str(it, "subsize") } ?: "medium"
-    fun setSubSize(name: String, v: String) = put(name, "subsize", v)
+    fun setSubSize(name: String, v: String) {
+        put(name, "subsize", v)
+        idFor(name)?.let(::notifySyncable)
+    }
 
     /** "default", "box" (fundo preto) ou "yellow". */
     fun subStyle(name: String?): String = name?.let { str(it, "substyle") } ?: "default"
-    fun setSubStyle(name: String, v: String) = put(name, "substyle", v)
+    fun setSubStyle(name: String, v: String) {
+        put(name, "substyle", v)
+        idFor(name)?.let(::notifySyncable)
+    }
 
     // ---------------------------------------------------------------- perfil
 
@@ -339,15 +429,22 @@ object ProfilePrefs {
     fun setGameId(name: String, v: String) {
         val n = normalizeGameId(v)
         put(name, "gameid", if (n.isBlank()) null else n)
+        idFor(name)?.let(::notifySyncable)
     }
 
     /** "free" (sem restrições), "10", "12", "14", "16" ou "18". */
     fun parental(name: String?): String = name?.let { str(it, "parental") } ?: "free"
-    fun setParental(name: String, v: String) = put(name, "parental", v)
+    fun setParental(name: String, v: String) {
+        put(name, "parental", v)
+        idFor(name)?.let(::notifySyncable)
+    }
 
     /** Idioma do texto do aplicativo (por enquanto o app fala português). */
     fun displayLang(name: String?): String = name?.let { str(it, "displang") } ?: "pt"
-    fun setDisplayLang(name: String, v: String) = put(name, "displang", v)
+    fun setDisplayLang(name: String, v: String) {
+        put(name, "displang", v)
+        idFor(name)?.let(::notifySyncable)
+    }
 
     // ---------------------------------------------------------------- manutenção
 
