@@ -91,10 +91,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Preparar assinatura
         working-directory: .
+        env:
+          KEYSTORE_B64: ${{ secrets.NETCINE_KEYSTORE_B64 }}
         run: |
-          if [ -n "${{ secrets.NETCINE_KEYSTORE_B64 }}" ]; then
+          if [ -n "$KEYSTORE_B64" ]; then
             mkdir -p netcine/keystore
-            echo "${{ secrets.NETCINE_KEYSTORE_B64 }}" | base64 -d > netcine/keystore/netcine.p12
+            umask 077
+            printf '%s' "$KEYSTORE_B64" | base64 -d > netcine/keystore/netcine.p12
             echo "Chave de assinatura preparada."
           else
             echo "Sem chave de assinatura; usando a assinatura de depuração."
@@ -263,6 +266,12 @@ jobs:
           set -euo pipefail
           p=$(grep -E '^netcine\.phone\.versionName=' netcine/gradle.properties | cut -d= -f2 | tr -d ' \r')
           t=$(grep -E '^netcine\.tv\.versionName=' netcine/gradle.properties | cut -d= -f2 | tr -d ' \r')
+          # Valida o formato antes de usar as versões em nomes de arquivo/tag.
+          for v in "$p" "$t"; do
+            case "$v" in
+              ''|*[!0-9A-Za-z._+-]*) echo "Versão inválida em gradle.properties: '$v'." >&2; exit 1 ;;
+            esac
+          done
           echo "phone=$p" >> "$GITHUB_OUTPUT"
           echo "tv=$t" >> "$GITHUB_OUTPUT"
           echo "tag=v$p-tv$t" >> "$GITHUB_OUTPUT"
@@ -273,9 +282,9 @@ jobs:
         id: existing
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.version.outputs.tag }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG já existe; nada a sobrescrever."
             echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -296,21 +305,24 @@ jobs:
           path: dist/tv
       - name: Preparar arquivos do lançamento
         if: steps.existing.outputs.skip != 'true'
+        env:
+          PHONE_VERSION: ${{ steps.version.outputs.phone }}
+          TV_VERSION: ${{ steps.version.outputs.tv }}
         run: |
           set -euo pipefail
           mkdir -p release
-          cp dist/phone/netcine.apk "release/Netcine-Android-${{ steps.version.outputs.phone }}.apk"
-          cp dist/tv/netcine-tv.apk "release/Netcine-TV-${{ steps.version.outputs.tv }}.apk"
+          cp dist/phone/netcine.apk "release/Netcine-Android-${PHONE_VERSION}.apk"
+          cp dist/tv/netcine-tv.apk "release/Netcine-TV-${TV_VERSION}.apk"
           (cd release && sha256sum *.apk > SHA256SUMS.txt)
           cat release/SHA256SUMS.txt
       - name: Publicar no GitHub Releases
         if: steps.existing.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          NAME: ${{ steps.version.outputs.name }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.version.outputs.tag }}"
-          NAME="${{ steps.version.outputs.name }}"
           NOTES="release-notes/$TAG.md"
           if [ -f "$NOTES" ]; then
             NOTES_ARG=(--notes-file "$NOTES")
