@@ -511,7 +511,10 @@ class CloudMigrationEmulatorTest {
         assertFalse(rawState.contains("pin"))
         val rawBackup = cloudStorage.backupJson(bia).toString()
         assertFalse(rawBackup.contains("9876"))
-        assertFalse(rawBackup.contains("pin"))
+        val backupFields = CloudEmu.collectFieldNames(rawBackup)
+        for (forbidden in listOf("pin", "pinHash", "pinSalt", "salt", "avatar", "photo", "searches")) {
+            assertFalse("campo '$forbidden' não deve ir para o backup local", backupFields.contains(forbidden))
+        }
     }
 
     // ------------------------------------------------------------ cenário 7 (UUID remoto igual)

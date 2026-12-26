@@ -293,7 +293,8 @@ class AndroidCloudStorage(context: Context) :
                 o.put("profileId", profileId)
                 o.put("name", snapshot.name)
                 o.put("savedAt", System.currentTimeMillis())
-                o.put("userData", ud.toJson())
+                val udJson = ud.toJson().apply { remove("searches") }
+                o.put("userData", udJson)
                 val prefsObj = JSONObject()
                 for (key in CloudSchema.PREFERENCE_KEYS) {
                     if (key in CloudSchema.LARGE_PREFERENCE_KEYS) continue

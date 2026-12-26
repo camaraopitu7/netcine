@@ -717,7 +717,8 @@ class CloudSchemaCodecTest {
             CloudItemRef(CloudItemKind.PREFERENCE, "sub"), 925L, deleted = false,
             payload = CloudPayload.Preference("x".repeat(500)),
         )
-        assertEquals(CloudSchema.SIMPLE_PREF_MAX, CloudCodec.applyRemoteItem(base, longPref).prefs["sub"]!!.length)
+        // Preferência remota fora do contrato (enum/tamanho) é ignorada, sem envenenar o estado local.
+        assertEquals(base, CloudCodec.applyRemoteItem(base, longPref))
 
         val profileLive = CloudRecord(
             CloudItemRef(CloudItemKind.PROFILE, profileId), 926L, deleted = false,

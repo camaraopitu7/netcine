@@ -161,6 +161,13 @@ class CloudSyncEmulatorTest {
 
     /** Vincula o perfil ativo por consentimento explícito (linkCurrentProfile) e aguarda concluir. */
     private fun linkActiveProfile(m: CloudManager, profileId: String, timeoutMs: Long = 40_000) {
+        // O login dispara a consulta da oferta de migração; o vínculo explícito só pode
+        // começar quando essa carga inicial terminar (o manager recusa durante migrationLoading).
+        CloudEmu.awaitUntil("consulta de migração ociosa", timeoutMs) {
+            CloudEmu.onMain {
+                !m.busy && !m.migrationLoading && !m.migrating && !m.migrationConfirming
+            }
+        }
         CloudEmu.onMain { m.linkCurrentProfile(profileId) }
         CloudEmu.awaitUntil("perfil $profileId vinculado à conta", timeoutMs) {
             CloudEmu.onMain {
