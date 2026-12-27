@@ -144,6 +144,7 @@ class CloudProfileSyncService(
                                     loser = ConflictVersion(false, CloudPayload.ProfileName(remoteName)),
                                 ),
                                 now(),
+                                uid,
                             )
                         }
                     }
@@ -160,6 +161,7 @@ class CloudProfileSyncService(
                                 loser = ConflictVersion(false, CloudPayload.ProfileName(remoteName)),
                             ),
                             now(),
+                            uid,
                         )
                     }
                 }

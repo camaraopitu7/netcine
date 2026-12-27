@@ -313,7 +313,7 @@ internal class InMemoryCloudStores :
         metas.remove(metaKey(uid, profileId))
     }
 
-    override fun archive(info: CloudConflictInfo, at: Long) {
+    override fun archive(info: CloudConflictInfo, at: Long, uid: String) {
         archived += info
     }
 

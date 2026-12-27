@@ -810,6 +810,9 @@ class CloudManager(
                 runCatching { storage.linkedProfiles(uid) }.getOrDefault(linkedCache)
             }
             applyMigrationState(uid, updated)
+            if (updated.hasPending) {
+                migrationError = "Não foi possível cancelar todos os perfis agora. Tente novamente."
+            }
             runCatching { refreshCounts(uid) }
             onProfilesChanged()
         }
@@ -1246,7 +1249,7 @@ class CloudManager(
      * com o UUID remoto e roda o motor de sync; se o sync falhar, desfaz o registro criado.
      * Recusa UUID já vinculado a outra conta neste aparelho.
      */
-    fun importProfile(remoteId: String, activeProfileId: String? = runCatching { currentProfileId() }.getOrNull()) {
+    fun importProfile(remoteId: String) {
         val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
         val s = session ?: run { errorMessage = "Entre na sua conta para importar perfis."; return }
         if (!ProfileIdentity.isValidId(remoteId)) { errorMessage = "Perfil remoto inválido."; return }
@@ -1279,9 +1282,10 @@ class CloudManager(
                             return@withLock
                         }
                         // Um perfil local existente protegido por PIN só pode receber dados da
-                        // nuvem quando ELE é o perfil ativo (desbloqueado) — nunca por outro perfil.
+                        // nuvem quando ELE é o perfil ativo (desbloqueado) no momento do uso —
+                        // revalida dentro do mutex, nunca confia em parâmetro capturado.
                         if (ProfilePrefs.hasPin(localName) &&
-                            (!ProfileIdentity.isValidId(activeProfileId) || activeProfileId != remoteId)
+                            runCatching { currentProfileId() }.getOrNull() != remoteId
                         ) {
                             errorMessage = "Desbloqueie esse perfil para importar os dados da nuvem nele."
                             return@withLock
@@ -1461,8 +1465,11 @@ class CloudManager(
      */
     fun exportJson(profileId: String? = null): String {
         val s = session
-        val active = (profileId ?: runCatching { currentProfileId() }.getOrNull())
-            ?.takeIf { ProfileIdentity.isValidId(it) }
+        // Só o perfil ativo pode ser exportado; se um chamador pedir outro UUID, nada local
+        // desse perfil (nem conflitos) é incluído.
+        val current = runCatching { currentProfileId() }.getOrNull()
+        val active = (profileId ?: current)
+            ?.takeIf { ProfileIdentity.isValidId(it) && (current == null || it == current) }
         val root = JSONObject()
         root.put("schemaVersion", CloudSchema.VERSION)
         root.put("exportedAt", System.currentTimeMillis())
@@ -1505,7 +1512,7 @@ class CloudManager(
         }
         root.put("remoteProfiles", remoteArr)
         // Apenas conflitos arquivados do perfil ativo (nunca de outros perfis/contas).
-        root.put("conflicts", if (active != null) storage.conflictsJson(active) else JSONArray())
+        root.put("conflicts", if (active != null) storage.conflictsJson(active, s?.uid) else JSONArray())
         return root.toString(2)
     }
 
@@ -1595,8 +1602,12 @@ class CloudManager(
                 }
             }
             // Persistência da fila de tombstones em Dispatchers.IO (nunca commit de disco na
-            // thread principal) e antes de agendar o sync seguinte.
-            withContext(Dispatchers.IO) { runCatching { storage.onLocalProfileDeleted(profileId) } }
+            // thread principal), serializada com exclusão de conta e antes de agendar o sync.
+            withContext(Dispatchers.IO) {
+                mutex.withLock {
+                    if (!deleting) runCatching { storage.onLocalProfileDeleted(profileId) }
+                }
+            }
             refreshCounts(session?.uid)
             if (session != null && !deleting) requestSyncAll(150L)
         }

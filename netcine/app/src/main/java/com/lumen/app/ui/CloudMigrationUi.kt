@@ -408,17 +408,21 @@ private fun MigrationResultRow(
 internal fun MigrationReopenCard(cloud: CloudManager, count: Int) {
     AccountCard("Perfis neste aparelho") {
         Text(
-            if (count == 1) {
-                "Você tem 1 perfil neste aparelho que ainda não está na conta."
-            } else {
-                "Você tem $count perfis neste aparelho que ainda não estão na conta."
+            when {
+                count == 0 -> "Você tem perfis protegidos por PIN neste aparelho que ainda não estão na conta."
+                count == 1 -> "Você tem 1 perfil neste aparelho que ainda não está na conta."
+                else -> "Você tem $count perfis neste aparelho que ainda não estão na conta."
             },
             color = Muted,
             fontSize = 13.sp,
             lineHeight = 18.sp,
         )
         AccountButton(
-            text = if (count == 1) "Migrar perfil local (1)" else "Migrar perfis locais ($count)",
+            text = when {
+                count == 0 -> "Migrar perfis locais"
+                count == 1 -> "Migrar perfil local (1)"
+                else -> "Migrar perfis locais ($count)"
+            },
             onClick = { cloud.openMigrationOffer() },
             enabled = !cloud.busy && !cloud.migrating && !cloud.migrationLoading,
             primary = false,

@@ -162,7 +162,7 @@ class CloudSyncAuditTest {
 
     private class Archive : CloudConflictArchive {
         val items = ArrayList<CloudConflictInfo>()
-        override fun archive(info: CloudConflictInfo, at: Long) {
+        override fun archive(info: CloudConflictInfo, at: Long, uid: String) {
             items += info
         }
     }

@@ -528,7 +528,7 @@ class CloudSyncEmulatorTest {
         )
         runBlocking { remoteBia.sync(uid, source = "device-2") }
         awaitRemoteProfile(uid, biaId)
-        CloudEmu.onMain { m.importProfile(biaId, anaId) }
+        CloudEmu.onMain { m.importProfile(biaId) }
         CloudEmu.awaitUntil("import em perfil com PIN bloqueado", 15_000) {
             CloudEmu.onMain { !m.busy && m.errorMessage?.contains("Desbloqueie") == true }
         }
@@ -547,7 +547,7 @@ class CloudSyncEmulatorTest {
         )
         runBlocking { remoteCarla.sync(uid, source = "device-2") }
         awaitRemoteProfile(uid, carlaId)
-        CloudEmu.onMain { m.importProfile(carlaId, anaId) }
+        CloudEmu.onMain { m.importProfile(carlaId) }
         CloudEmu.awaitUntil("perfil Carla importado", 30_000) {
             runCatching { users.nameFor(carlaId) == "Carla" }.getOrDefault(false)
         }

@@ -11,6 +11,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+enum class LinkProfileOutcome { LINKED, OTHER_ACCOUNT, STORAGE_FAILED }
+
 /**
  * Armazenamento Android dos metadados da conta/nuvem em SharedPreferences própria
  * (`netcine_cloud_sync`, nunca misturada com dados de perfil). Guarda JSON versionado com
@@ -114,11 +116,11 @@ class AndroidCloudStorage(context: Context) :
 
     // ---------------------------------------------------------------- conflitos (locais)
 
-    override fun archive(info: CloudConflictInfo, at: Long) {
+    override fun archive(info: CloudConflictInfo, at: Long, uid: String) {
         synchronized(lock) {
             runCatching {
                 val arr = conflictsArray()
-                val next = conflictToJson(info, at)
+                val next = conflictToJson(info, at, uid)
                 // Retomada/retry pode reencontrar o mesmo conflito: não duplica o registro.
                 var duplicate = false
                 for (i in 0 until arr.length()) {
@@ -156,20 +158,24 @@ class AndroidCloudStorage(context: Context) :
      * Conflitos arquivados de um único perfil (para a exportação do perfil ativo).
      * Nunca inclui conflitos de outros perfis/contas no mesmo aparelho.
      */
-    fun conflictsJson(profileId: String): JSONArray {
+    fun conflictsJson(profileId: String, uid: String? = null): JSONArray {
         if (!ProfileIdentity.isValidId(profileId)) return JSONArray()
         val source = conflictsArray()
         val out = JSONArray()
         for (i in 0 until source.length()) {
             val item = source.optJSONObject(i) ?: continue
-            if (item.optString("profileId") == profileId) out.put(item)
+            if (item.optString("profileId") != profileId) continue
+            val entryUid = item.optString("uid")
+            if (!uid.isNullOrBlank() && entryUid.isNotEmpty() && entryUid != uid) continue
+            out.put(item)
         }
         return out
     }
 
-    private fun conflictToJson(info: CloudConflictInfo, at: Long): JSONObject {
+    private fun conflictToJson(info: CloudConflictInfo, at: Long, uid: String = ""): JSONObject {
         val o = JSONObject()
         o.put("profileId", info.profileId)
+        if (uid.isNotBlank()) o.put("uid", uid)
         o.put("kind", info.ref.kind.name)
         o.put("key", info.ref.key)
         o.put("source", info.source)
@@ -370,31 +376,37 @@ class AndroidCloudStorage(context: Context) :
      * Vincula um perfil local a uma conta. Recusa se o perfil já estiver vinculado a outra
      * conta no aparelho (isolamento entre contas). Vínculo inexistente é idempotente.
      */
-    fun linkProfile(uid: String, profileId: String): Boolean {
-        if (!ProfileIdentity.isValidId(profileId)) return false
+    fun linkProfile(uid: String, profileId: String): Boolean =
+        linkProfileOutcome(uid, profileId) == LinkProfileOutcome.LINKED
+
+    fun linkProfileOutcome(uid: String, profileId: String): LinkProfileOutcome {
+        if (!ProfileIdentity.isValidId(profileId)) return LinkProfileOutcome.STORAGE_FAILED
         synchronized(lock) {
             for (other in stringSet(KEY_ACCOUNTS)) {
                 if (other == uid) continue
-                if (profileId in stringSet(linksKey(other))) return false
+                if (profileId in stringSet(linksKey(other))) return LinkProfileOutcome.OTHER_ACCOUNT
             }
             val links = stringSet(linksKey(uid))
             val acc = stringSet(KEY_ACCOUNTS)
             val accChanged = acc.add(uid)
-            if (profileId in links && !accChanged) return true
+            if (profileId in links && !accChanged) return LinkProfileOutcome.LINKED
             links.add(profileId)
             val okLinks = putStringSet(linksKey(uid), links)
-            if (accChanged) putStringSet(KEY_ACCOUNTS, acc)
-            if (okLinks && !prefs.getBoolean(KEY_EVER_LINKED, false)) {
+            val okAcc = if (accChanged) putStringSet(KEY_ACCOUNTS, acc) else true
+            if (!okLinks || !okAcc) return LinkProfileOutcome.STORAGE_FAILED
+            if (!prefs.getBoolean(KEY_EVER_LINKED, false)) {
                 prefs.edit().putBoolean(KEY_EVER_LINKED, true).commit()
             }
-            return okLinks
+            return LinkProfileOutcome.LINKED
         }
     }
 
-    fun unlinkProfile(uid: String, profileId: String) {
+    /** true se o vínculo não existe mais (idempotente); false se a escrita falhou. */
+    fun unlinkProfile(uid: String, profileId: String): Boolean {
         synchronized(lock) {
             val links = stringSet(linksKey(uid))
-            if (links.remove(profileId)) putStringSet(linksKey(uid), links)
+            if (!links.remove(profileId)) return true
+            return putStringSet(linksKey(uid), links)
         }
     }
 
@@ -442,6 +454,7 @@ class AndroidCloudStorage(context: Context) :
             for (k in prefs.all.keys) {
                 if (k.startsWith(metaPrefix)) e.remove(k)
             }
+            val linked = stringSet(linksKey(uid))
             e.remove(linksKey(uid))
             e.remove(pendingKey(uid))
             e.remove(migrationKey(uid))
@@ -450,6 +463,22 @@ class AndroidCloudStorage(context: Context) :
             val arr = JSONArray()
             acc.forEach { arr.put(it) }
             e.putString(KEY_ACCOUNTS, arr.toString())
+            // Remove conflitos arquivados desta conta (UID explícito ou perfil que era vinculado a ela).
+            val conflicts = conflictsArray()
+            val kept = JSONArray()
+            var changed = false
+            for (i in 0 until conflicts.length()) {
+                val item = conflicts.optJSONObject(i) ?: continue
+                val entryUid = item.optString("uid")
+                val remove = entryUid == uid ||
+                    (entryUid.isEmpty() && item.optString("profileId") in linked)
+                if (remove) {
+                    changed = true
+                } else {
+                    kept.put(item)
+                }
+            }
+            if (changed) e.putString(KEY_CONFLICTS, kept.toString())
             e.commit()
         }
     }

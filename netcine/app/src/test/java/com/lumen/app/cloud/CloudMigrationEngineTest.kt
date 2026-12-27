@@ -121,6 +121,8 @@ class CloudMigrationEngineTest {
         val states = LinkedHashMap<String, CloudMigrationState>()
         var failBackup = false
         var failStateSave = false
+        var failUnlink = false
+        var failLinkStorage = false
         var backupCalls = 0
         var saveStateCalls = 0
 
@@ -144,17 +146,22 @@ class CloudMigrationEngineTest {
                 )
             }
 
-        override suspend fun linkProfile(uid: String, profileId: String): Boolean {
-            if (uid.isBlank() || !snapshots.containsKey(profileId)) return false
+        override suspend fun linkProfile(uid: String, profileId: String): CloudMigrationLinkResult {
+            if (uid.isBlank() || !snapshots.containsKey(profileId)) {
+                return CloudMigrationLinkResult.STORAGE_FAILED
+            }
+            if (failLinkStorage) return CloudMigrationLinkResult.STORAGE_FAILED
             for ((other, set) in links) {
-                if (other != uid && profileId in set) return false
+                if (other != uid && profileId in set) return CloudMigrationLinkResult.OTHER_ACCOUNT
             }
             links.getOrPut(uid) { LinkedHashSet() }.add(profileId)
-            return true
+            return CloudMigrationLinkResult.LINKED
         }
 
-        override suspend fun unlinkProfile(uid: String, profileId: String) {
+        override suspend fun unlinkProfile(uid: String, profileId: String): Boolean {
+            if (failUnlink) return false
             links[uid]?.remove(profileId)
+            return true
         }
 
         override suspend fun backup(profileId: String, snapshot: LocalProfileSnapshot) {
@@ -677,7 +684,10 @@ class CloudMigrationEngineTest {
         h.local.add(snap("Ana", pidA))
         accepted(h.engine.confirm(uidA, setOf(pidA), emptySet()))
         // Simula queda depois de gravar o vínculo e antes do sync concluir.
-        assertTrue(h.local.linkProfile(uidA, pidA))
+        assertEquals(
+            CloudMigrationLinkResult.LINKED,
+            h.local.linkProfile(uidA, pidA),
+        )
         // Outro aparelho diverge o remoto nesse meio-tempo.
         h.gateway.seedRecord(
             uidA,
@@ -905,6 +915,60 @@ class CloudMigrationEngineTest {
         assertEquals(CloudMigrationConfirmResult.PersistenceFailed, result)
         assertNull(h.local.states[uidA])
         assertTrue(h.local.links.isEmpty())
+        assertTrue(h.syncCalls.isEmpty())
+    }
+
+    @Test
+    fun cancelPendingWithUnlinkFailureKeepsPendingAndReportSaveFailure() = runBlocking {
+        val h = Harness()
+        h.local.add(snap("Ana", pidA))
+        accepted(h.engine.confirm(uidA, setOf(pidA), emptySet()))
+        h.local.failUnlink = true
+        val failed = h.engine.cancelPending(uidA, at = 20_000L)!!
+        val pending = failed.items.single()
+        assertEquals(CloudMigrationItemStatus.PENDING, pending.status)
+        assertEquals("sync_failed", pending.lastError)
+        // Sem desvínculo confirmado o perfil continua bloqueado para o sync normal.
+        h.local.failUnlink = false
+        // Falha ao persistir o cancelamento não pode reportar sucesso.
+        h.local.failStateSave = true
+        assertNull(h.engine.cancelPending(uidA, at = 21_000L))
+        assertEquals(CloudMigrationItemStatus.PENDING, h.local.states[uidA]!!.items.single().status)
+        // Quando o disco volta, o cancelamento idempotente desvincula e persiste.
+        h.local.failStateSave = false
+        val done = h.engine.cancelPending(uidA, at = 22_000L)!!
+        assertEquals(CloudMigrationItemStatus.CANCELLED, done.items.single().status)
+        assertTrue(h.local.linkedProfiles(uidA).isEmpty())
+    }
+
+    @Test
+    fun resumeStateSaveFailureDoesNotLeaveDoneOnDiskOrMarkLocalMissing() = runBlocking {
+        val h = Harness()
+        h.local.add(snap("Ana", pidA))
+        accepted(h.engine.confirm(uidA, setOf(pidA), emptySet()))
+        h.local.failStateSave = true
+        val attempt = runCatching { h.engine.resume(uidA, emptySet()) }
+        assertTrue(attempt.isFailure)
+        // O estado persistido continua PENDING; o retry idempotente conclui depois.
+        assertEquals(CloudMigrationItemStatus.PENDING, h.local.states[uidA]!!.items.single().status)
+        assertNull(h.engine.markLocalMissing(uidA, pidA))
+        h.local.failStateSave = false
+        val retry = h.engine.resume(uidA, emptySet())
+        assertEquals(CloudMigrationItemStatus.DONE, retry.state!!.items.single().status)
+    }
+
+    @Test
+    fun linkStorageFailureIsSyncFailureNotOtherAccount() = runBlocking {
+        val h = Harness()
+        h.local.add(snap("Ana", pidA))
+        accepted(h.engine.confirm(uidA, setOf(pidA), emptySet()))
+        h.local.failLinkStorage = true
+        val run = h.engine.resume(uidA, emptySet())
+        val item = run.state!!.items.single()
+        assertEquals(CloudMigrationItemStatus.FAILED, item.status)
+        assertEquals("sync_failed", item.lastError)
+        assertEquals(CloudMigrationClass.NEW, item.classification)
+        assertTrue(h.local.linkedProfiles(uidA).isEmpty())
         assertTrue(h.syncCalls.isEmpty())
     }
 

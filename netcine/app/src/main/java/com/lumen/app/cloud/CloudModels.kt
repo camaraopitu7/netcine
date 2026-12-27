@@ -218,7 +218,7 @@ interface CloudSyncMetaStore {
 }
 
 interface CloudConflictArchive {
-    fun archive(info: CloudConflictInfo, at: Long = System.currentTimeMillis())
+    fun archive(info: CloudConflictInfo, at: Long = System.currentTimeMillis(), uid: String = "")
 }
 
 interface CloudMigrationBackup {

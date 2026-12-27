@@ -37,14 +37,19 @@ class AndroidCloudMigrationPort(
         out
     }
 
-    override suspend fun linkProfile(uid: String, profileId: String): Boolean = withContext(Dispatchers.IO) {
-        runCatching { storage.linkProfile(uid, profileId) }.getOrDefault(false)
-    }
-
-    override suspend fun unlinkProfile(uid: String, profileId: String) {
+    override suspend fun linkProfile(uid: String, profileId: String): CloudMigrationLinkResult =
         withContext(Dispatchers.IO) {
-            runCatching { storage.unlinkProfile(uid, profileId) }
+            runCatching {
+                when (storage.linkProfileOutcome(uid, profileId)) {
+                    LinkProfileOutcome.LINKED -> CloudMigrationLinkResult.LINKED
+                    LinkProfileOutcome.OTHER_ACCOUNT -> CloudMigrationLinkResult.OTHER_ACCOUNT
+                    LinkProfileOutcome.STORAGE_FAILED -> CloudMigrationLinkResult.STORAGE_FAILED
+                }
+            }.getOrDefault(CloudMigrationLinkResult.STORAGE_FAILED)
         }
+
+    override suspend fun unlinkProfile(uid: String, profileId: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching { storage.unlinkProfile(uid, profileId) }.getOrDefault(false)
     }
 
     override suspend fun backup(profileId: String, snapshot: LocalProfileSnapshot) {

@@ -329,7 +329,7 @@ class CloudSyncEngineTest {
 
     private class InMemoryArchive : CloudConflictArchive {
         val archived = ArrayList<CloudConflictInfo>()
-        override fun archive(info: CloudConflictInfo, at: Long) {
+        override fun archive(info: CloudConflictInfo, at: Long, uid: String) {
             archived += info
         }
     }

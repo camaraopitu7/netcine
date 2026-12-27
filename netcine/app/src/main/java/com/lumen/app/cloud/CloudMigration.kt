@@ -95,11 +95,13 @@ interface CloudMigrationStateStore {
     fun clearMigrationState(uid: String): Boolean
 }
 
+enum class CloudMigrationLinkResult { LINKED, OTHER_ACCOUNT, STORAGE_FAILED }
+
 /** Porta local usada pelo motor puro; o adapter Android resolve UserStore/ProfilePrefs/storage. */
 interface CloudMigrationLocalPort {
     suspend fun listProfiles(): List<CloudMigrationLocalProfile>
-    suspend fun linkProfile(uid: String, profileId: String): Boolean
-    suspend fun unlinkProfile(uid: String, profileId: String)
+    suspend fun linkProfile(uid: String, profileId: String): CloudMigrationLinkResult
+    suspend fun unlinkProfile(uid: String, profileId: String): Boolean
     suspend fun backup(profileId: String, snapshot: LocalProfileSnapshot)
     suspend fun hasBackup(profileId: String): Boolean
     suspend fun loadState(uid: String): CloudMigrationState?
@@ -397,8 +399,10 @@ class CloudMigrationEngine(
                 )
                 val nextItems = state.items.toMutableList().also { it[index] = nextItem }
                 val nextState = state.copy(items = nextItems, updatedAt = stamp)
+                if (!local.saveState(uid, nextState)) {
+                    throw CloudException("sync_failed", "Não foi possível salvar o estado da migração.")
+                }
                 state = nextState
-                local.saveState(uid, nextState)
                 return nextState
             }
 
@@ -493,18 +497,23 @@ class CloudMigrationEngine(
                     }
                     CloudMigrationClass.NEW, CloudMigrationClass.SAME -> Unit
                 }
-                val linked = try {
+                val linkResult = try {
                     local.linkProfile(uid, pid)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
-                    false
+                    CloudMigrationLinkResult.STORAGE_FAILED
                 }
-                if (!linked) {
+                if (linkResult != CloudMigrationLinkResult.LINKED) {
+                    val otherAccount = linkResult == CloudMigrationLinkResult.OTHER_ACCOUNT
                     update(
                         status = CloudMigrationItemStatus.FAILED,
-                        lastError = "other_account",
-                        classification = CloudMigrationClass.LINKED_OTHER_ACCOUNT,
+                        lastError = if (otherAccount) "other_account" else "sync_failed",
+                        classification = if (otherAccount) {
+                            CloudMigrationClass.LINKED_OTHER_ACCOUNT
+                        } else {
+                            classification
+                        },
                         name = freshName,
                     )
                     continue
@@ -584,23 +593,30 @@ class CloudMigrationEngine(
         if (!state.hasPending) return state
         val nextItems = state.items.map { item ->
             if (item.status == CloudMigrationItemStatus.PENDING) {
-                try {
+                val unlinked = try {
                     local.unlinkProfile(uid, item.profileId)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
+                    false
                 }
-                item.copy(
-                    status = CloudMigrationItemStatus.CANCELLED,
-                    lastError = null,
-                    updatedAt = at,
-                )
+                if (unlinked) {
+                    item.copy(
+                        status = CloudMigrationItemStatus.CANCELLED,
+                        lastError = null,
+                        updatedAt = at,
+                    )
+                } else {
+                    // Sem confirmação de desvínculo o item continua PENDING (bloqueando o sync
+                    // normal do perfil); o usuário pode tentar cancelar novamente.
+                    item.copy(lastError = "sync_failed", updatedAt = at)
+                }
             } else {
                 item
             }
         }
         val next = state.copy(items = nextItems, updatedAt = at)
-        local.saveState(uid, next)
+        if (!local.saveState(uid, next)) return null
         return next
     }
 
@@ -622,7 +638,7 @@ class CloudMigrationEngine(
         )
         val nextItems = state.items.toMutableList().also { it[idx] = nextItem }
         val next = state.copy(items = nextItems, updatedAt = at)
-        local.saveState(uid, next)
+        if (!local.saveState(uid, next)) return null
         return next
     }
 

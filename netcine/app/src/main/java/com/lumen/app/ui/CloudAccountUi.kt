@@ -295,7 +295,8 @@ private fun SignedInCard(vm: AppViewModel, cloud: CloudManager, session: CloudSe
             MigrationOfferCard(vm, cloud, session)
         }
     } else if (cloud.migrationCandidates.isNotEmpty()) {
-        MigrationReopenCard(cloud, cloud.migrationCandidates.size)
+        val unlockedCount = cloud.migrationCandidates.count { it.unlocked }
+        MigrationReopenCard(cloud, unlockedCount)
     }
 
     if (profileId.isNotBlank() && !cloud.isRemoteProfileLinked(profileId)) {
@@ -449,7 +450,7 @@ private fun SignedInCard(vm: AppViewModel, cloud: CloudManager, session: CloudSe
                     if (!linked) {
                         AccountButton(
                             text = "Importar",
-                            onClick = { cloud.importProfile(rec.ref.key, profileId) },
+                            onClick = { cloud.importProfile(rec.ref.key) },
                             enabled = !busy && !syncing && !migrating,
                             primary = false,
                         )

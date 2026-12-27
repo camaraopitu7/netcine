@@ -105,7 +105,7 @@ class CloudSyncEngine(
             result.conflicts.forEach { conflicts.putIfAbsent(CloudMergePolicy.conflictKey(it), it) }
             pushed += result.written
         }
-        conflicts.values.forEach { conflictArchive.archive(it) }
+        conflicts.values.forEach { conflictArchive.archive(it, uid = uid) }
 
         val finalRemote = if (changes.isEmpty()) pulled else gateway.pullProfile(uid, profileId)
         if (CloudCodec.remoteProfileDeleted(finalRemote)) {
@@ -199,7 +199,7 @@ class CloudSyncEngine(
             val result = gateway.pushChanges(uid, profileId, chunk, resolver)
             result.conflicts.forEach { conflicts.putIfAbsent(CloudMergePolicy.conflictKey(it), it) }
         }
-        conflicts.values.forEach { conflictArchive.archive(it) }
+        conflicts.values.forEach { conflictArchive.archive(it, uid = uid) }
         metaStore.remove(uid, profileId)
         return true
     }
