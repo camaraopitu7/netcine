@@ -39,6 +39,16 @@
                 <data android:scheme="stremio" />
             </intent-filter>
 
+            <!-- Retorno do login com Google (OAuth PKCE): netcine://auth-callback?... -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="netcine"
+                    android:host="auth-callback" />
+            </intent-filter>
+
             <!-- Links de momento compartilhados: https://camaraopitu7.github.io/netcine/#/assistir/... -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

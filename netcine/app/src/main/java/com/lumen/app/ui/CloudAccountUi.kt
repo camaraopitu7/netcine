@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -76,7 +77,7 @@ internal fun CloudAccountSection(vm: AppViewModel) {
     }
 }
 
-private enum class AuthMode { SignIn, Register, Reset }
+private enum class AuthMode { Code, CodeVerify, Password, Reset }
 
 internal val CloudErrorRed = Color(0xFFFF6B6B)
 
@@ -96,17 +97,42 @@ private fun CloudUnavailableCard() {
 
 @Composable
 private fun SignedOutCard(cloud: CloudManager) {
-    var mode by remember { mutableStateOf(AuthMode.SignIn) }
-    var email by remember { mutableStateOf("") }
+    var mode by remember {
+        mutableStateOf(if (cloud.codeSentTo != null) AuthMode.CodeVerify else AuthMode.Code)
+    }
+    var email by remember { mutableStateOf(cloud.codeSentTo.orEmpty()) }
     var password by remember { mutableStateOf("") }
-    var confirm by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
     val busy = cloud.busy
+    val codeSentTo = cloud.codeSentTo
+
+    LaunchedEffect(codeSentTo) {
+        if (codeSentTo != null && mode == AuthMode.Code) {
+            email = codeSentTo
+            code = ""
+            localError = null
+            mode = AuthMode.CodeVerify
+        }
+    }
+    LaunchedEffect(code, mode) {
+        if (mode == AuthMode.CodeVerify && code.length == 6 && !cloud.busy) {
+            cloud.verifyEmailCode(code)
+        }
+    }
+
+    fun backToCode() {
+        cloud.clearEmailCode()
+        cloud.clearMessages()
+        code = ""
+        localError = null
+        mode = AuthMode.Code
+    }
 
     AccountCard("Conta na nuvem") {
         Text(
-            "Entre para sincronizar seus perfis entre aparelhos. Seus dados continuam salvos " +
-                "neste aparelho mesmo sem conta.",
+            "Entre para sincronizar seus perfis entre aparelhos. Você recebe um código no e-mail, " +
+                "sem precisar de senha. Seus dados continuam salvos neste aparelho mesmo sem conta.",
             color = Muted,
             fontSize = 13.sp,
             lineHeight = 18.sp,
@@ -123,12 +149,107 @@ private fun SignedOutCard(cloud: CloudManager) {
             AccountButton(
                 text = if (busy) "Enviando..." else "Reenviar e-mail de confirmação",
                 onClick = { cloud.resendVerification() },
-                enabled = !busy && !cloud.busy,
+                enabled = !busy,
                 primary = false,
             )
         }
         when (mode) {
-            AuthMode.SignIn -> {
+            AuthMode.Code -> {
+                AccountTextField(
+                    value = email,
+                    onValueChange = {
+                        email = it
+                        localError = null
+                        if (cloud.errorMessage != null) cloud.clearMessages()
+                    },
+                    label = "E-mail",
+                    enabled = !busy,
+                )
+                localError?.let { ErrorLine(it) }
+                AccountMessages(cloud)
+                AccountButton(
+                    text = if (busy) "Enviando código..." else "Receber código",
+                    onClick = {
+                        val check = validateEmail(email)
+                        localError = check
+                        if (check == null) {
+                            cloud.clearMessages()
+                            code = ""
+                            cloud.sendEmailCode(email.trim())
+                        }
+                    },
+                    enabled = !busy,
+                )
+                if (cloud.googleAvailable) {
+                    AccountButton(
+                        text = "Continuar com Google",
+                        onClick = {
+                            localError = null
+                            cloud.clearMessages()
+                            cloud.startGoogleSignIn()
+                        },
+                        enabled = !busy,
+                        primary = false,
+                    )
+                }
+                AccountButton(
+                    text = "Entrar com senha",
+                    onClick = {
+                        password = ""
+                        localError = null
+                        cloud.clearMessages()
+                        mode = AuthMode.Password
+                    },
+                    enabled = !busy,
+                    primary = false,
+                )
+            }
+            AuthMode.CodeVerify -> {
+                Text(
+                    "Informe o código de 6 dígitos que enviamos para ${cloud.codeSentTo ?: email}.",
+                    color = Muted,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                )
+                OtpCodeField(
+                    code = code,
+                    onCodeChange = { next ->
+                        code = next
+                        if (localError != null) localError = null
+                        if (cloud.errorMessage != null) cloud.clearMessages()
+                    },
+                    enabled = !busy,
+                    autoFocus = !BuildConfig.TV,
+                    boxHeight = 50.dp,
+                )
+                localError?.let { ErrorLine(it) }
+                AccountMessages(cloud)
+                val now by produceState(initialValue = System.currentTimeMillis(), key1 = cloud.codeResendAvailableAt) {
+                    while (true) {
+                        value = System.currentTimeMillis()
+                        delay(1000)
+                    }
+                }
+                val remaining = ((cloud.codeResendAvailableAt - now + 999L) / 1000L).coerceAtLeast(0L)
+                AccountButton(
+                    text = if (busy) "Enviando..." else if (remaining > 0L) "Reenviar código em ${remaining}s" else "Reenviar código",
+                    onClick = {
+                        if (remaining <= 0L && !busy) {
+                            cloud.clearMessages()
+                            cloud.resendEmailCode()
+                        }
+                    },
+                    enabled = !busy && remaining <= 0L,
+                    primary = false,
+                )
+                AccountButton(
+                    text = "Trocar e-mail",
+                    onClick = { backToCode() },
+                    enabled = !busy,
+                    primary = false,
+                )
+            }
+            AuthMode.Password -> {
                 AccountTextField(
                     value = email,
                     onValueChange = { email = it; localError = null },
@@ -153,88 +274,38 @@ private fun SignedOutCard(cloud: CloudManager) {
                             password.isEmpty() -> "Digite sua senha."
                             else -> null
                         }
-                        if (localError == null) cloud.signIn(email, password)
+                        if (localError == null) {
+                            cloud.clearMessages()
+                            cloud.signIn(email.trim(), password)
+                        }
                     },
                     enabled = !busy,
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AccountButton(
-                        text = "Criar conta",
+                        text = "Esqueci a senha",
                         onClick = {
-                            mode = AuthMode.Register
-                            password = ""
-                            confirm = ""
                             localError = null
                             cloud.clearMessages()
+                            mode = AuthMode.Reset
                         },
                         modifier = Modifier.weight(1f),
                         enabled = !busy,
                         primary = false,
                     )
                     AccountButton(
-                        text = "Esqueci a senha",
-                        onClick = {
-                            mode = AuthMode.Reset
-                            password = ""
-                            confirm = ""
-                            localError = null
-                            cloud.clearMessages()
-                        },
+                        text = "Usar código",
+                        onClick = { backToCode() },
                         modifier = Modifier.weight(1f),
                         enabled = !busy,
                         primary = false,
                     )
                 }
-            }
-            AuthMode.Register -> {
-                AccountTextField(
-                    value = email,
-                    onValueChange = { email = it; localError = null },
-                    label = "E-mail",
+                TextButton(
+                    onClick = { backToCode() },
                     enabled = !busy,
-                )
-                AccountTextField(
-                    value = password,
-                    onValueChange = { password = it; localError = null },
-                    label = "Senha (mínimo 6 caracteres)",
-                    enabled = !busy,
-                    isPassword = true,
-                )
-                AccountTextField(
-                    value = confirm,
-                    onValueChange = { confirm = it; localError = null },
-                    label = "Repita a senha",
-                    enabled = !busy,
-                    isPassword = true,
-                )
-                localError?.let { ErrorLine(it) }
-                AccountMessages(cloud)
-                AccountButton(
-                    text = if (busy) "Criando conta..." else "Criar conta",
-                    onClick = {
-                        val check = validateEmail(email)
-                        localError = when {
-                            check != null -> check
-                            password.length < 6 -> "A senha precisa ter pelo menos 6 caracteres."
-                            password != confirm -> "As senhas não conferem."
-                            else -> null
-                        }
-                        if (localError == null) cloud.register(email, password)
-                    },
-                    enabled = !busy,
-                )
-                AccountButton(
-                    text = "Já tenho conta / Voltar para entrar",
-                    onClick = {
-                        mode = AuthMode.SignIn
-                        password = ""
-                        confirm = ""
-                        localError = null
-                        cloud.clearMessages()
-                    },
-                    enabled = !busy,
-                    primary = false,
-                )
+                    modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)),
+                ) { Text("Voltar para entrar com código", color = Muted, fontSize = 13.sp) }
             }
             AuthMode.Reset -> {
                 Text(
@@ -259,18 +330,25 @@ private fun SignedOutCard(cloud: CloudManager) {
                             localError = check
                         } else {
                             localError = null
-                            cloud.sendPasswordReset(email)
+                            cloud.clearMessages()
+                            cloud.sendPasswordReset(email.trim())
                         }
                     },
                     enabled = !busy,
                 )
                 AccountButton(
-                    text = "Voltar para entrar",
+                    text = "Voltar para entrar com senha",
                     onClick = {
-                        mode = AuthMode.SignIn
                         localError = null
                         cloud.clearMessages()
+                        mode = AuthMode.Password
                     },
+                    enabled = !busy,
+                    primary = false,
+                )
+                AccountButton(
+                    text = "Voltar para entrar com código",
+                    onClick = { backToCode() },
                     enabled = !busy,
                     primary = false,
                 )
@@ -569,70 +647,105 @@ private fun SignedInCard(vm: AppViewModel, cloud: CloudManager, session: CloudSe
 
     if (showDelete) {
         DeleteAccountDialog(
-            busy = busy,
-            onDismiss = { if (!busy) showDelete = false },
-            onConfirm = { pass ->
-                showDelete = false
-                cloud.deleteAccount(pass)
-            },
+            cloud = cloud,
+            email = session.email,
+            onDismiss = { showDelete = false },
         )
     }
 }
 
 @Composable
 private fun DeleteAccountDialog(
-    busy: Boolean,
+    cloud: CloudManager,
+    email: String?,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
 ) {
-    var password by remember { mutableStateOf("") }
+    val busy = cloud.busy
+    var code by remember { mutableStateOf("") }
+    var requested by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
-    if (BuildConfig.TV) {
-        LaunchedEffect(Unit) {
-            delay(120)
+    if (BuildConfig.TV && requested) {
+        LaunchedEffect(requested) {
+            delay(160)
             runCatching { focus.requestFocus() }
         }
     }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         containerColor = Color(0xFF2B2B2B),
         titleContentColor = Color.White,
         textContentColor = Color.White,
         title = { Text("Excluir conta", fontWeight = FontWeight.Bold) },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     "Os dados da conta na nuvem serão apagados. Os perfis e dados salvos neste " +
-                        "aparelho continuam guardados. Digite sua senha para confirmar.",
+                        "aparelho continuam guardados. Para confirmar, enviaremos um código de 6 dígitos " +
+                        "para ${email ?: "o e-mail da conta"}.",
                     color = Muted,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                 )
-                Spacer(Modifier.height(10.dp))
-                AccountTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = "Senha",
-                    enabled = !busy,
-                    isPassword = true,
-                    modifier = if (BuildConfig.TV) Modifier.focusRequester(focus) else Modifier,
-                )
+                if (requested) {
+                    Spacer(Modifier.height(4.dp))
+                    OtpCodeField(
+                        code = code,
+                        onCodeChange = { next ->
+                            code = next
+                            if (cloud.errorMessage != null) cloud.clearMessages()
+                        },
+                        enabled = !busy,
+                        autoFocus = !BuildConfig.TV,
+                        boxHeight = 46.dp,
+                        modifier = if (BuildConfig.TV) Modifier.focusRequester(focus) else Modifier,
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                        TextButton(
+                            onClick = {
+                                if (!busy) {
+                                    cloud.clearMessages()
+                                    cloud.sendDeleteAccountCode()
+                                }
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)),
+                        ) { Text("Reenviar código", color = Color.White, fontSize = 13.sp) }
+                    }
+                }
+                cloud.errorMessage?.takeIf { it.isNotBlank() }?.let { ErrorLine(it) }
+                cloud.statusMessage?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, color = Muted, fontSize = 12.5.sp, lineHeight = 17.sp)
+                }
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = {
-                    val pass = password
-                    password = ""
-                    onConfirm(pass)
-                },
-                enabled = !busy && password.isNotEmpty(),
-                modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)),
-            ) { Text("Excluir conta", color = Color(0xFFFF8A8A), fontWeight = FontWeight.Bold) }
+            if (!requested) {
+                TextButton(
+                    onClick = {
+                        cloud.clearMessages()
+                        code = ""
+                        requested = true
+                        cloud.sendDeleteAccountCode()
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)),
+                ) { Text("Enviar código", color = Color.White, fontWeight = FontWeight.Bold) }
+            } else {
+                TextButton(
+                    onClick = { cloud.deleteAccountWithCode(code) },
+                    enabled = !busy && code.length == 6,
+                    modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)),
+                ) { Text("Excluir conta", color = Color(0xFFFF8A8A), fontWeight = FontWeight.Bold) }
+            }
         },
         dismissButton = {
             TextButton(
-                onClick = onDismiss,
+                onClick = {
+                    if (!busy) {
+                        cloud.clearMessages()
+                        onDismiss()
+                    }
+                },
                 enabled = !busy,
                 modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)),
             ) { Text("Cancelar", color = Color.White) }

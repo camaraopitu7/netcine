@@ -56,6 +56,7 @@ class CloudManager(
     private val onProfileImported: (profileId: String) -> Unit = {},
     private val onProfilesChanged: () -> Unit = {},
     private val onNotice: (String) -> Unit = {},
+    private val codeCooldownMs: Long = 60_000L,
 ) {
     private val appContext: Context = context.applicationContext ?: context
     private val storage = AndroidCloudStorage(appContext)
@@ -114,6 +115,18 @@ class CloudManager(
     var migrationNotice by mutableStateOf<String?>(null); private set
     /** "Agora não" na oferta: apenas em memória, reaberto por [openMigrationOffer]. */
     var migrationOfferDismissed by mutableStateOf(false); private set
+    /** UID cuja oferta de migração já foi consultada (usado pelo gate pós-login). */
+    var migrationOfferReadyUid by mutableStateOf<String?>(null); private set
+
+    // ---------------------------------------------------------------- onboarding (OTP / Google)
+
+    /** E-mail para o qual um código de 6 dígitos foi enviado nesta sessão de UI. */
+    var codeSentTo by mutableStateOf<String?>(null); private set
+    /** Momento (epoch ms) em que o reenvio do código volta a ser permitido. */
+    var codeResendAvailableAt by mutableLongStateOf(0L); private set
+    /** Provedor Google disponível no projeto Supabase (lido de /auth/v1/settings). */
+    var googleAvailable by mutableStateOf(false); private set
+    private var googleCheckStarted = false
 
     // ---------------------------------------------------------------- trabalho em segundo plano
 
@@ -152,6 +165,7 @@ class CloudManager(
             }.getOrNull()
             registerNetworkCallback()
         }
+        refreshGoogleAvailability()
     }
 
     private suspend fun ensureDeviceId(): String {
@@ -478,6 +492,7 @@ class CloudManager(
         migrationError = null
         migrationNotice = null
         migrationOfferDismissed = false
+        migrationOfferReadyUid = null
         pendingMigrationIds = emptySet()
         migrationRetryAttempt = 0
     }
@@ -536,11 +551,13 @@ class CloudManager(
         if (!s.emailVerified) {
             migrationCandidates = emptyList()
             migrationLoading = false
+            migrationOfferReadyUid = null
             return
         }
         val uid = s.uid
         if (clearError) migrationError = null
         migrationLoadJob?.cancel()
+        migrationOfferReadyUid = null
         migrationLoading = true
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext[Job]
@@ -574,6 +591,7 @@ class CloudManager(
                 if (migrationLoadJob === self) {
                     migrationLoadJob = null
                     migrationLoading = false
+                    if (session?.uid == uid && !deleting) migrationOfferReadyUid = uid
                 }
             }
             if (shouldResume && session?.uid == uid && !deleting && !migrating) {
@@ -957,6 +975,7 @@ class CloudManager(
         migrationLoading = false
         migrationConfirming = false
         migrationCandidates = emptyList()
+        migrationOfferReadyUid = null
         // Conflitos exibidos são os do perfil ativo: recarrega ao trocar de perfil.
         scope.launch { refreshCounts(session?.uid) }
     }
@@ -1004,6 +1023,142 @@ class CloudManager(
     }
 
     // ---------------------------------------------------------------- conta (auth)
+
+    // ---------------------------------------------------------------- onboarding (OTP / Google)
+
+    /** Consulta uma vez por processo se o provedor Google está habilitado no Supabase. */
+    fun refreshGoogleAvailability(force: Boolean = false) {
+        if (!available) return
+        val c = cloud ?: return
+        if (googleCheckStarted && !force) return
+        googleCheckStarted = true
+        scope.launch {
+            googleAvailable = withContext(Dispatchers.IO) {
+                runCatching { c.auth.isGoogleEnabled() }.getOrDefault(false)
+            }
+        }
+    }
+
+    /** Envia um código de 6 dígitos para entrar ou criar a conta. */
+    fun sendEmailCode(email: String) {
+        val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
+        if (busy) return
+        val mail = email.trim()
+        if (!validEmail(mail)) { errorMessage = "Digite um e-mail válido."; return }
+        errorMessage = null
+        statusMessage = null
+        scope.launch {
+            busy = true
+            try {
+                withContext(Dispatchers.IO) { c.auth.sendEmailCode(mail, createUser = true) }
+                codeSentTo = mail
+                codeResendAvailableAt = System.currentTimeMillis() + codeCooldownMs
+                statusMessage = "Enviamos um código para $mail. Confira também a caixa de spam."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                errorMessage = friendly(e, "Não foi possível enviar o código agora. Tente novamente.")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** Reenvia o código para o e-mail atual, respeitando o intervalo mínimo. */
+    fun resendEmailCode() {
+        val mail = codeSentTo ?: return
+        if (busy) return
+        if (System.currentTimeMillis() < codeResendAvailableAt) return
+        sendEmailCode(mail)
+    }
+
+    /** Volta para a tela de e-mail (Trocar) descartando o código pendente. */
+    fun clearEmailCode() {
+        codeSentTo = null
+        codeResendAvailableAt = 0L
+        errorMessage = null
+        statusMessage = null
+    }
+
+    /** Verifica o código de 6 dígitos e inicia a sessão (cria a conta se necessário). */
+    fun verifyEmailCode(code: String) {
+        val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
+        val mail = codeSentTo ?: run { errorMessage = "Peça um código para o seu e-mail primeiro."; return }
+        if (busy) return
+        val clean = code.trim().filter { !it.isWhitespace() && it != '-' }
+        if (clean.length != SupabaseAuthRepository.OTP_LENGTH || !clean.all { it.isDigit() }) {
+            errorMessage = SupabaseAuthRepository.MSG_INVALID_CODE
+            return
+        }
+        errorMessage = null
+        statusMessage = null
+        scope.launch {
+            busy = true
+            try {
+                withContext(Dispatchers.IO) { c.auth.verifyEmailCode(mail, clean) }
+                val current = withContext(Dispatchers.IO) { runCatching { c.auth.currentSession() }.getOrNull() }
+                codeSentTo = null
+                codeResendAvailableAt = 0L
+                if (current != null) applySession(current)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                errorMessage = friendly(e, "Não foi possível verificar o código agora. Tente novamente.")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** Inicia o fluxo Google (PKCE) abrindo a página de autorização no navegador. */
+    fun startGoogleSignIn() {
+        val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
+        if (busy) return
+        errorMessage = null
+        statusMessage = null
+        scope.launch {
+            busy = true
+            try {
+                val url = withContext(Dispatchers.IO) { c.auth.startGoogleSignIn() }
+                val intent = android.content.Intent(
+                    android.content.Intent.ACTION_VIEW,
+                    android.net.Uri.parse(url),
+                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                appContext.startActivity(intent)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                errorMessage = if (e is CloudException) e.userMessage
+                else "Não foi possível abrir o Google agora. Tente novamente."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** Conclui o login Google com o deep link `netcine://auth-callback?...` (PKCE). */
+    fun completeGoogleSignIn(callbackUrl: String) {
+        val c = cloud ?: return
+        if (busy) return
+        errorMessage = null
+        statusMessage = null
+        scope.launch {
+            busy = true
+            try {
+                withContext(Dispatchers.IO) { c.auth.completeGoogleSignIn(callbackUrl) }
+                val current = withContext(Dispatchers.IO) { runCatching { c.auth.currentSession() }.getOrNull() }
+                codeSentTo = null
+                codeResendAvailableAt = 0L
+                if (current != null) applySession(current)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                errorMessage = friendly(e, "Não foi possível continuar com o Google. Tente novamente.")
+            } finally {
+                busy = false
+            }
+        }
+    }
 
     fun signIn(email: String, password: String) {
         val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
@@ -1204,6 +1359,60 @@ class CloudManager(
             errorMessage = "Digite sua senha para confirmar a exclusão."
             return
         }
+        startDeleteAccount { c.auth.reauthenticate(mail, password) }
+    }
+
+    /** Envia um código de 6 dígitos ao e-mail da conta para confirmar a exclusão. */
+    fun sendDeleteAccountCode() {
+        val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
+        val s = session ?: run { errorMessage = "Entre na sua conta primeiro."; return }
+        val mail = s.email
+        if (mail.isNullOrBlank()) {
+            errorMessage = "Esta conta não tem e-mail para confirmar a exclusão."
+            return
+        }
+        if (busy) return
+        if (deleting || migrating || migrationLoading || migrationConfirming || migrationState?.hasPending == true) {
+            errorMessage = "Aguarde a migração de perfis terminar (ou cancele as pendências) antes de excluir a conta."
+            return
+        }
+        errorMessage = null
+        statusMessage = null
+        scope.launch {
+            busy = true
+            try {
+                withContext(Dispatchers.IO) { c.auth.sendEmailCode(mail, createUser = false) }
+                statusMessage = "Enviamos um código para $mail. Confira também a caixa de spam."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                errorMessage = friendly(e, "Não foi possível enviar o código agora. Tente novamente.")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** Exclui a conta depois de confirmar com o código enviado por e-mail (sem senha). */
+    fun deleteAccountWithCode(code: String) {
+        val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
+        val s = session ?: run { errorMessage = "Entre na sua conta primeiro."; return }
+        val mail = s.email
+        if (mail.isNullOrBlank()) {
+            errorMessage = "Esta conta não tem e-mail para confirmar a exclusão."
+            return
+        }
+        val clean = code.trim().filter { !it.isWhitespace() && it != '-' }
+        if (clean.length != SupabaseAuthRepository.OTP_LENGTH || !clean.all { it.isDigit() }) {
+            errorMessage = SupabaseAuthRepository.MSG_INVALID_CODE
+            return
+        }
+        startDeleteAccount { c.auth.reauthenticateWithEmailCode(mail, clean) }
+    }
+
+    private fun startDeleteAccount(reauthenticate: suspend () -> Unit) {
+        val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
+        val s = session ?: run { errorMessage = "Entre na sua conta primeiro."; return }
         if (busy) return
         if (deleting || migrating || migrationLoading || migrationConfirming || migrationState?.hasPending == true) {
             errorMessage = "Aguarde a migração de perfis terminar (ou cancele as pendências) antes de excluir a conta."
@@ -1211,6 +1420,7 @@ class CloudManager(
         }
         deleting = true
         errorMessage = null
+        statusMessage = null
         // Serializa com sync/migração: cancela jobs em andamento e impede novos enquanto exclui.
         cancelMigrationJobs()
         cancelAllSyncJobs()
@@ -1225,7 +1435,7 @@ class CloudManager(
                         return@withLock
                     }
                     withContext(Dispatchers.IO) {
-                        c.auth.reauthenticate(mail, password)
+                        reauthenticate()
                         c.gateway.deleteAccountData(s.uid)
                         authDeleteStarted = true
                         c.auth.deleteAuthUser()
@@ -1243,7 +1453,7 @@ class CloudManager(
                 if (authDeleteStarted && still == null) {
                     mutex.withLock { finishAccountDeleted(s.uid) }
                 } else {
-                    // Falha parcial (ou senha errada): mantém a sessão para repetir.
+                    // Falha parcial (ou código/senha errada): mantém a sessão para repetir.
                     if (still != null) session = still
                     errorMessage = friendly(
                         e,

@@ -31,9 +31,28 @@ internal data class HttpResult(val code: Int, val body: String) {
     fun jsonArray(): JSONArray? = runCatching { if (body.isBlank()) null else JSONArray(body) }.getOrNull()
 }
 
+/**
+ * Identificador estável enviado no header `User-Agent` das chamadas de Auth.
+ * Formato combinado com o gatilho SQL de aviso de novo login:
+ * `Netcine/<versão> (Android Phone|TV; <id aleatório da instalação>)`.
+ * Nunca inclui e-mail, IP, token ou qualquer dado pessoal.
+ */
+internal fun netcineUserAgent(versionName: String, isTv: Boolean, deviceId: String): String {
+    val version = versionName.trim()
+        .filter { it.isLetterOrDigit() || it in "._+-" }
+        .take(32)
+        .ifBlank { "0" }
+    val id = deviceId.trim()
+        .filter { it.isLetterOrDigit() || it == '-' }
+        .take(64)
+        .ifBlank { "00000000-0000-0000-0000-000000000000" }
+    return "Netcine/$version (Android ${if (isTv) "TV" else "Phone"}; $id)"
+}
+
 internal class SupabaseHttpClient(
     config: SupabaseConfig,
     private val http: OkHttpClient = defaultClient(),
+    private val userAgentProvider: () -> String? = { null },
 ) {
     private val baseUrl: HttpUrl = requireNotNull(config.url.trim().trimEnd('/').toHttpUrlOrNull()) {
         "URL do Supabase inválida"
@@ -54,6 +73,7 @@ internal class SupabaseHttpClient(
             .header("apikey", apiKey)
             .header("Authorization", "Bearer " + (bearer ?: apiKey))
             .header("Accept", "application/json")
+        userAgentProvider()?.takeIf { it.isNotBlank() }?.let { builder.header("User-Agent", it) }
         applyBody(builder, method, json, hasBody, jsonMedia)
         return execute(builder.build())
     }

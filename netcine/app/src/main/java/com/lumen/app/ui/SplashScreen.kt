@@ -12,6 +12,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -142,11 +146,29 @@ private fun DrawScope.drawNetcine(t: Float) {
     val left = (size.width - w) / 2f + w * START_SHIFT * (1f - slide)
     val top = size.height * 0.494f - h / 2f
     val col = LogoRed.copy(alpha = appear)
+    drawNetcineAt(left, top, h, col) { start, end ->
+        RevealEase.transform(((t - start) / (end - start)).coerceIn(0f, 1f))
+    }
+}
 
+/** Wordmark "NETCINE" estático (mesmo desenho da abertura) para cabeçalhos das telas de conta. */
+@Composable
+internal fun NetcineLogo(modifier: Modifier = Modifier, height: Dp = 24.dp) {
+    Canvas(modifier.height(height).width(height * LOGO_UNITS)) {
+        drawNetcineAt(0f, 0f, size.height, LogoRed) { _, _ -> 1f }
+    }
+}
+
+private fun DrawScope.drawNetcineAt(
+    left: Float,
+    top: Float,
+    h: Float,
+    col: Color,
+    progress: (start: Float, end: Float) -> Float,
+) {
     fun u(v: Float) = v * h
 
-    fun prog(start: Float, end: Float): Float =
-        RevealEase.transform(((t - start) / (end - start)).coerceIn(0f, 1f))
+    fun prog(start: Float, end: Float): Float = progress(start, end).coerceIn(0f, 1f)
 
     fun bar(x: Float, y: Float, bw: Float, bh: Float, f: Float, dir: Int) {
         val p = f.coerceIn(0f, 1f)

@@ -205,6 +205,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - name: Testar aviso de novo login e templates de e-mail
+        run: node --test supabase/functions/send-login-alert/email.test.mjs
       - name: Instalar Supabase CLI
         run: npm install -g supabase@3.8.0
       - name: Subir stack Supabase local e aplicar migrações

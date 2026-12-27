@@ -3,34 +3,52 @@ package com.lumen.app.cloud
 import android.content.Context
 import android.content.SharedPreferences
 import com.lumen.app.AppPrefs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
+import java.net.URI
+import java.net.URLDecoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Conta Supabase Auth (somente e-mail/senha) via REST do GoTrue.
+ * Conta Supabase Auth via REST do GoTrue: OTP por e-mail (sem senha), senha opcional
+ * (legado/recuperação) e Google OAuth com PKCE.
  *
- * - Nenhuma senha, e-mail ou token é registrado em log nem incluído nas mensagens
- *   de erro devolvidas à interface.
+ * - Nenhuma senha, e-mail, código, token ou verificador PKCE é registrado em log nem
+ *   incluído nas mensagens de erro devolvidas à interface.
  * - A sessão (access token, refresh token, expiração e dados públicos do usuário)
  *   fica em SharedPreferences privado do app; o access token é renovado sob demanda
  *   com um único refresh por vez.
- * - Suporta servidor com ou sem confirmação de e-mail: quando o cadastro não devolve
- *   sessão, o e-mail pendente é guardado para permitir reenvio e o usuário confirma
- *   antes de entrar.
+ * - O verificador PKCE fica no mesmo armazenamento privado, só pelo tempo do fluxo.
+ * - Suporta servidor com ou sem confirmação de e-mail: quando o cadastro por senha não
+ *   devolve sessão, o e-mail pendente é guardado para permitir reenvio.
  * - Exclusão do usuário Auth usa a RPC `cloud_delete_account` (o GoTrue não expõe
  *   autoexclusão pública); o próprio banco remove `auth.users` e os dados em cascata.
  */
 internal class SupabaseAuthRepository(
-    context: Context,
+    private val prefs: SharedPreferences,
     private val config: SupabaseConfig,
-    sessionName: String = PREFS_NAME,
     private val http: SupabaseHttpClient = SupabaseHttpClient(config),
+    private val googleRedirectUri: String = GOOGLE_REDIRECT_URI,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : CloudAuthRepository {
 
-    private val appContext: Context = context.applicationContext ?: context
-    private val prefs: SharedPreferences = AppPrefs.open(appContext, sessionName)
+    constructor(
+        context: Context,
+        config: SupabaseConfig,
+        sessionName: String = PREFS_NAME,
+        http: SupabaseHttpClient = SupabaseHttpClient(config),
+    ) : this(
+        prefs = AppPrefs.open(context.applicationContext ?: context, sessionName),
+        config = config,
+        http = http,
+    )
+
     private val stateLock = Any()
     private val refreshMutex = Mutex()
     private val listeners = CopyOnWriteArrayList<(CloudSession?) -> Unit>()
@@ -107,6 +125,138 @@ internal class SupabaseAuthRepository(
         }
         val body = res.json() ?: throw CloudException("auth_error", MSG_GENERIC)
         val parsed = parseSession(body)
+        adoptSession(parsed, notify = true)
+    }
+
+    // ---------------------------------------------------------------- OTP por e-mail (sem senha)
+
+    override suspend fun sendEmailCode(email: String, createUser: Boolean) {
+        requireAvailable()
+        val clean = requireEmail(email)
+        val res = http.authRequest(
+            "POST",
+            "auth/v1/otp",
+            json = JSONObject()
+                .put("email", clean)
+                .put("create_user", createUser),
+        )
+        if (!res.ok) throw mapAuthError(res)
+    }
+
+    override suspend fun verifyEmailCode(email: String, code: String) {
+        verifyOtp(email, code, expectedUid = null)
+    }
+
+    override suspend fun reauthenticateWithEmailCode(email: String, code: String) {
+        requireAvailable()
+        val current = data ?: throw CloudException("not_signed_in", MSG_NOT_SIGNED_IN)
+        verifyOtp(email, code, expectedUid = current.uid)
+    }
+
+    private suspend fun verifyOtp(rawEmail: String, rawCode: String, expectedUid: String?) {
+        requireAvailable()
+        val clean = requireEmail(rawEmail)
+        val token = rawCode.trim().filter { !it.isWhitespace() && it != '-' }
+        if (token.length != OTP_LENGTH || !token.all { it.isDigit() }) {
+            throw CloudException("invalid_code", MSG_INVALID_CODE)
+        }
+        val res = http.authRequest(
+            "POST",
+            "auth/v1/verify",
+            json = JSONObject()
+                .put("type", "email")
+                .put("email", clean)
+                .put("token", token),
+        )
+        if (!res.ok) throw mapOtpError(res)
+        val body = res.json() ?: throw CloudException("auth_error", MSG_GENERIC)
+        val parsed = parseSession(body)
+        if (expectedUid != null && parsed.uid != expectedUid) {
+            throw CloudException("invalid_credentials", MSG_VERIFY_OTHER_ACCOUNT)
+        }
+        adoptSession(parsed, notify = true)
+    }
+
+    // ---------------------------------------------------------------- Google OAuth (PKCE)
+
+    override suspend fun isGoogleEnabled(): Boolean {
+        if (!config.isConfigured) return false
+        return try {
+            val res = http.authRequest("GET", "auth/v1/settings")
+            if (!res.ok) return false
+            res.json()?.optJSONObject("external")?.optBoolean("google", false) == true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    override suspend fun startGoogleSignIn(): String {
+        requireAvailable()
+        val base = config.url.trim().trimEnd('/').toHttpUrlOrNull()
+            ?: throw CloudException("unavailable", MSG_UNAVAILABLE)
+        val verifier = randomUrlSafe(PKCE_VERIFIER_BYTES)
+        val challenge = pkceChallengeS256(verifier)
+        synchronized(stateLock) {
+            prefs.edit()
+                .putString(KEY_PKCE_VERIFIER, verifier)
+                .putLong(KEY_PKCE_CREATED_AT, clock())
+                .apply()
+        }
+        return base.newBuilder()
+            .addPathSegments("auth/v1/authorize")
+            .addQueryParameter("provider", "google")
+            .addQueryParameter("redirect_to", googleRedirectUri)
+            .addQueryParameter("code_challenge", challenge)
+            .addQueryParameter("code_challenge_method", "s256")
+            .build()
+            .toString()
+    }
+
+    override suspend fun completeGoogleSignIn(callbackUrl: String) {
+        requireAvailable()
+        val params = parseCallbackParams(callbackUrl)
+        val error = params["error"] ?: params["error_code"]
+        if (!error.isNullOrBlank()) {
+            val desc = params["error_description"].orEmpty()
+            val cancelled = error == "access_denied" || desc.contains("cancel", ignoreCase = true)
+            if (cancelled) clearPkce()
+            throw CloudException(
+                if (cancelled) "google_cancelled" else "google_error",
+                if (cancelled) MSG_GOOGLE_CANCELLED else MSG_GOOGLE_ERROR,
+            )
+        }
+        val authCode = params["code"]?.takeIf { it.isNotBlank() }
+            ?: throw CloudException("google_error", MSG_GOOGLE_ERROR)
+        val verifier: String
+        val createdAt: Long
+        synchronized(stateLock) {
+            verifier = prefs.getString(KEY_PKCE_VERIFIER, null).orEmpty()
+            createdAt = prefs.getLong(KEY_PKCE_CREATED_AT, 0L)
+        }
+        if (verifier.isBlank() || createdAt <= 0L || clock() - createdAt > PKCE_TTL_MS) {
+            clearPkce()
+            throw CloudException("google_expired", MSG_GOOGLE_EXPIRED)
+        }
+        val res = http.authRequest(
+            "POST",
+            "auth/v1/token",
+            query = listOf("grant_type" to "pkce"),
+            json = JSONObject()
+                .put("auth_code", authCode)
+                .put("code_verifier", verifier),
+        )
+        if (!res.ok) {
+            if (res.code in 400..499) {
+                clearPkce()
+                throw CloudException("google_error", MSG_GOOGLE_ERROR)
+            }
+            throw mapAuthError(res)
+        }
+        val body = res.json() ?: throw CloudException("auth_error", MSG_GENERIC)
+        val parsed = parseSession(body)
+        clearPkce()
         adoptSession(parsed, notify = true)
     }
 
@@ -365,9 +515,20 @@ internal class SupabaseAuthRepository(
                 .remove(KEY_EMAIL)
                 .remove(KEY_VERIFIED)
                 .remove(KEY_PENDING_EMAIL)
+                .remove(KEY_PKCE_VERIFIER)
+                .remove(KEY_PKCE_CREATED_AT)
                 .apply()
         }
         if (notify && had) notifyListeners(null)
+    }
+
+    private fun clearPkce() {
+        synchronized(stateLock) {
+            prefs.edit()
+                .remove(KEY_PKCE_VERIFIER)
+                .remove(KEY_PKCE_CREATED_AT)
+                .apply()
+        }
     }
 
     private fun notifyListeners(session: CloudSession?) {
@@ -417,7 +578,9 @@ internal class SupabaseAuthRepository(
         val code = errorCode(res)
         val text = errorText(res)
         val raw = (code + " " + text).lowercase()
-        if (res.code == 429 || raw.contains("rate_limit") || raw.contains("too many")) {
+        if (res.code == 429 || raw.contains("rate_limit") || raw.contains("rate limit") ||
+            raw.contains("too many")
+        ) {
             return CloudException("too_many_requests", MSG_TOO_MANY)
         }
         if (res.code in 500..599) return CloudException("unavailable", MSG_UNAVAILABLE)
@@ -437,7 +600,7 @@ internal class SupabaseAuthRepository(
                 raw.contains("unable to validate email") ->
                 CloudException("invalid_email", MSG_INVALID_EMAIL)
             code == "signup_disabled" || code == "email_provider_disabled" ||
-                code == "provider_disabled" ->
+                code == "provider_disabled" || code == "otp_disabled" ->
                 CloudException("operation_not_allowed", MSG_OPERATION_NOT_ALLOWED)
             code == "user_banned" -> CloudException("user_disabled", MSG_USER_DISABLED)
             code == "reauthentication_needed" -> CloudException("requires_recent_login", MSG_RECENT_LOGIN)
@@ -447,6 +610,26 @@ internal class SupabaseAuthRepository(
             code == "user_not_found" -> CloudException("auth_error", MSG_GENERIC)
             else -> CloudException("auth_error", MSG_GENERIC)
         }
+    }
+
+    /** Erros de verificação de código nunca viram `session_expired`: o código é que falhou. */
+    private fun mapOtpError(res: HttpResult): CloudException {
+        val code = errorCode(res)
+        val text = errorText(res)
+        val raw = (code + " " + text).lowercase()
+        if (res.code == 429 || raw.contains("rate_limit") || raw.contains("rate limit") ||
+            raw.contains("too many")
+        ) {
+            return CloudException("too_many_requests", MSG_TOO_MANY)
+        }
+        if (res.code in 500..599) return CloudException("unavailable", MSG_UNAVAILABLE)
+        if (code == "otp_disabled" || code == "email_provider_disabled" || code == "signup_disabled") {
+            return CloudException("operation_not_allowed", MSG_OPERATION_NOT_ALLOWED)
+        }
+        if (code == "email_address_invalid" || raw.contains("unable to validate email")) {
+            return CloudException("invalid_email", MSG_INVALID_EMAIL)
+        }
+        return CloudException("invalid_code", MSG_INVALID_CODE)
     }
 
     private fun mapRestError(res: HttpResult): CloudException {
@@ -477,6 +660,8 @@ internal class SupabaseAuthRepository(
 
     companion object {
         const val PREFS_NAME = "netcine_supabase_session"
+        const val GOOGLE_REDIRECT_URI = "netcine://auth-callback"
+        const val OTP_LENGTH = 6
 
         private const val KEY_ACCESS = "access_token"
         private const val KEY_REFRESH = "refresh_token"
@@ -485,8 +670,12 @@ internal class SupabaseAuthRepository(
         private const val KEY_EMAIL = "email"
         private const val KEY_VERIFIED = "email_verified"
         private const val KEY_PENDING_EMAIL = "pending_email"
+        private const val KEY_PKCE_VERIFIER = "pkce_verifier"
+        private const val KEY_PKCE_CREATED_AT = "pkce_created_at"
 
         private const val REFRESH_MARGIN_MS = 60_000L
+        private const val PKCE_VERIFIER_BYTES = 64
+        private const val PKCE_TTL_MS = 10 * 60_000L
 
         val EMAIL_RE = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
 
@@ -499,6 +688,14 @@ internal class SupabaseAuthRepository(
         const val MSG_WEAK_PASSWORD = "Senha muito fraca. Use pelo menos 6 caracteres."
         const val MSG_EMAIL_NOT_CONFIRMED =
             "Confirme seu e-mail antes de entrar. Abra o link enviado para sua caixa de entrada."
+        const val MSG_INVALID_CODE =
+            "Código inválido ou expirado. Confira o código ou peça um novo."
+        const val MSG_VERIFY_OTHER_ACCOUNT =
+            "Este código pertence a outra conta. Entre com o e-mail correto."
+        const val MSG_GOOGLE_CANCELLED = "Entrada com o Google cancelada."
+        const val MSG_GOOGLE_ERROR = "Não foi possível continuar com o Google. Tente novamente."
+        const val MSG_GOOGLE_EXPIRED =
+            "A tentativa de entrar com o Google expirou. Tente novamente."
         const val MSG_TOO_MANY = "Muitas tentativas. Aguarde alguns minutos e tente novamente."
         const val MSG_RECENT_LOGIN = "Faça login novamente para continuar."
         const val MSG_OPERATION_NOT_ALLOWED = "Operação não permitida no momento."
@@ -511,5 +708,37 @@ internal class SupabaseAuthRepository(
             "Há dados da conta em um formato mais novo ou inválido. Atualize o app; nada foi sobrescrito."
         const val MSG_INVALID_PROFILE = "Perfil inválido."
         const val MSG_INVALID_DEVICE = "Dados do dispositivo inválidos."
+
+        internal fun pkceChallengeS256(verifier: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(verifier.toByteArray(Charsets.US_ASCII))
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+        }
+
+        private fun randomUrlSafe(bytes: Int): String {
+            val buf = ByteArray(bytes)
+            SecureRandom().nextBytes(buf)
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(buf)
+        }
+
+        private fun parseCallbackParams(raw: String): Map<String, String> {
+            val uri = runCatching { URI(raw) }.getOrNull()
+            val out = HashMap<String, String>()
+            fun decode(part: String): String =
+                runCatching { URLDecoder.decode(part, "UTF-8") }.getOrDefault(part)
+            fun addQuery(q: String?) {
+                if (q.isNullOrBlank()) return
+                for (part in q.split('&')) {
+                    if (part.isEmpty()) continue
+                    val i = part.indexOf('=')
+                    val k = decode(if (i >= 0) part.substring(0, i) else part)
+                    val v = if (i >= 0) decode(part.substring(i + 1)) else ""
+                    out[k] = v
+                }
+            }
+            addQuery(uri?.rawQuery)
+            addQuery(uri?.rawFragment)
+            return out
+        }
     }
 }

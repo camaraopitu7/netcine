@@ -43,6 +43,7 @@ async function request(method, path, opts = {}) {
   const headers = { apikey: keyHeader, Accept: 'application/json' };
   if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
   if (opts.prefer) headers.Prefer = opts.prefer;
+  if (opts.userAgent) headers['User-Agent'] = opts.userAgent;
   let body;
   if (opts.body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -109,13 +110,27 @@ async function signUp(email, password) {
   return request('POST', '/auth/v1/signup', { token: ANON, key: ANON, body: { email, password } });
 }
 
-async function signInReq(email, password) {
+async function signInReq(email, password, userAgent) {
   return request('POST', '/auth/v1/token?grant_type=password', {
     token: ANON,
     key: ANON,
+    userAgent,
     body: { email, password },
   });
 }
+
+async function signInNetcine(email, password, deviceId, platform = 'Phone', version = '1.2.2') {
+  const ua = `Netcine/${version} (Android ${platform}; ${deviceId})`;
+  return signInReq(email, password, ua);
+}
+
+const ownerRows = async (uid, table) => {
+  const res = ok(
+    await asOwnerNoPrefer('GET', `/rest/v1/${table}?user_id=eq.${uid}&select=*`),
+    `owner rows ${table}`,
+  );
+  return Array.isArray(res.json) ? res.json : [];
+};
 
 async function createVerifiedUser(prefix) {
   const email = uniqueEmail(prefix);
@@ -933,6 +948,159 @@ test('exclusão: delete_account_data e delete_account apagam dados, Auth e casca
   ok(await deleteAccount(g.token), 'G apaga a própria conta');
   assert.strictEqual(await ownerCount(f.uid, 'cloud_items'), 1);
   ok(await pushState(f.token, pF, [{ kind: 'PROFILE', doc_id: pF }]), 'F continua intacto');
+});
+
+test('auth OTP: /otp + /verify com código de 6 dígitos, sem senha, sem reutilização', async () => {
+  const email = uniqueEmail('otp');
+  const otpReq = await request('POST', '/auth/v1/otp', {
+    token: ANON,
+    key: ANON,
+    body: { email, create_user: true },
+  });
+  ok(otpReq, 'solicita OTP');
+
+  const link = ok(
+    await asOwner('POST', '/auth/v1/admin/generate_link', { type: 'magiclink', email }),
+    'gera OTP de teste',
+  );
+  const otp = String((link.json && link.json.email_otp) || '');
+  assert.ok(/^\d{6}$/.test(otp), `OTP deveria ter 6 dígitos: ${link.text}`);
+
+  const wrongCode = otp === '000000' ? '111111' : '000000';
+  const bad = await request('POST', '/auth/v1/verify', {
+    token: ANON,
+    key: ANON,
+    body: { type: 'email', email, token: wrongCode },
+  });
+  assert.ok(bad.status >= 400 && bad.status < 500, `código errado deveria falhar: ${bad.status} ${bad.text}`);
+  assert.ok(!bad.text.includes('access_token'), 'código errado não pode devolver sessão');
+
+  const verified = ok(
+    await request('POST', '/auth/v1/verify', {
+      token: ANON,
+      key: ANON,
+      body: { type: 'email', email, token: otp },
+    }),
+    'verifica OTP',
+  );
+  assert.ok(verified.json && verified.json.access_token, 'OTP deveria iniciar sessão');
+  assert.strictEqual(verified.json.user.email, email);
+  assert.ok(verified.json.user.email_confirmed_at, 'OTP confirma o e-mail');
+  const uid = verified.json.user.id;
+
+  const reused = await request('POST', '/auth/v1/verify', {
+    token: ANON,
+    key: ANON,
+    body: { type: 'email', email, token: otp },
+  });
+  assert.ok(reused.status >= 400 && reused.status < 500, 'OTP não pode ser reutilizado');
+
+  // Novo código para a mesma conta entra de novo nela (login sem senha).
+  const link2 = ok(
+    await asOwner('POST', '/auth/v1/admin/generate_link', { type: 'magiclink', email }),
+    'gera novo OTP',
+  );
+  const otp2 = String(link2.json && link2.json.email_otp);
+  const verified2 = ok(
+    await request('POST', '/auth/v1/verify', {
+      token: ANON,
+      key: ANON,
+      body: { type: 'email', email, token: otp2 },
+    }),
+    'login por OTP',
+  );
+  assert.strictEqual(verified2.json.user.id, uid);
+  assert.ok(!verified.json.access_token.includes(otp), 'token de sessão não carrega o código');
+});
+
+test('aviso de novo login: 1º dispositivo registra sem alerta; repetido não avisa; desconhecido enfileira', async () => {
+  const created = await createVerifiedUser('login-alert');
+
+  // Sessão do cadastro (sem User-Agent Netcine) é ignorada pelo gatilho.
+  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_devices'), 0);
+  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 0);
+
+  const deviceA = `inst-${uuid()}`;
+  const deviceB = `inst-${uuid()}`;
+  const deviceC = `inst-${uuid()}`;
+
+  // Primeiro login vindo do app (dispositivo A): registra como conhecido, sem alerta.
+  ok(await signInNetcine(created.email, PASSWORD, deviceA, 'Phone', '1.2.2'), 'login dispositivo A');
+  let devices = await ownerRows(created.uid, 'cloud_login_devices');
+  assert.strictEqual(devices.length, 1);
+  assert.strictEqual(devices[0].device_key, `phone:${deviceA}`);
+  assert.strictEqual(devices[0].platform, 'phone');
+  assert.strictEqual(devices[0].app_version, '1.2.2');
+  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 0, '1º dispositivo não gera aviso');
+
+  // Repetir login no mesmo aparelho não gera aviso nem duplica dispositivo.
+  ok(await signInNetcine(created.email, PASSWORD, deviceA, 'Phone', '1.2.3'), 'login repetido A');
+  devices = await ownerRows(created.uid, 'cloud_login_devices');
+  assert.strictEqual(devices.length, 1);
+  assert.strictEqual(devices[0].app_version, '1.2.2');
+  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 0, 'aparelho conhecido não gera aviso');
+
+  // Dispositivo desconhecido B: registra e enfileira exatamente um aviso pendente.
+  ok(await signInNetcine(created.email, PASSWORD, deviceB, 'Phone', '1.2.3'), 'login dispositivo B');
+  let alerts = await ownerRows(created.uid, 'cloud_login_alerts');
+  assert.strictEqual(alerts.length, 1, 'dispositivo novo deveria gerar 1 aviso');
+  assert.strictEqual(alerts[0].status, 'pending');
+  assert.strictEqual(alerts[0].device_key, `phone:${deviceB}`);
+  assert.strictEqual(alerts[0].platform, 'phone');
+  assert.strictEqual(alerts[0].app_version, '1.2.3');
+  assert.ok(alerts[0].created_at, 'aviso deve ter data/hora do servidor');
+  assert.ok(alerts[0].session_id, 'aviso deve apontar a sessão de origem');
+  assert.strictEqual(alerts[0].attempts, 0);
+
+  // Login novamente no B ou no A não cria novos avisos.
+  ok(await signInNetcine(created.email, PASSWORD, deviceB, 'Phone', '1.2.3'), 'login repetido B');
+  ok(await signInNetcine(created.email, PASSWORD, deviceA, 'Phone', '1.2.3'), 'login repetido A 2');
+  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 1);
+
+  // TV com instalação própria é outro dispositivo.
+  ok(await signInNetcine(created.email, PASSWORD, deviceC, 'TV', '0.4.2'), 'login dispositivo C (TV)');
+  alerts = await ownerRows(created.uid, 'cloud_login_alerts');
+  assert.strictEqual(alerts.length, 2);
+  const tvAlert = alerts.find((a) => a.device_key === `tv:${deviceC}`);
+  assert.ok(tvAlert, 'alerta da TV deveria existir');
+  assert.strictEqual(tvAlert.platform, 'tv');
+  assert.strictEqual(tvAlert.app_version, '0.4.2');
+
+  // User-Agent fora do formato Netcine (web, malformado) é ignorado.
+  ok(await signInReq(created.email, PASSWORD, 'Mozilla/5.0 (Linux; Android 15)'), 'login web ignorado');
+  ok(await signInReq(created.email, PASSWORD, 'Netcine/1.2.2 (Android Phone; invalido) extra'), 'UA malformado');
+  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 2);
+  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_devices'), 3);
+
+  // Usuário autenticado não lê nem altera a fila/gatilho diretamente.
+  const token = ok(await signInNetcine(created.email, PASSWORD, deviceA), 'token do usuário').json.access_token;
+  const readAlerts = await asUser(token, 'GET', '/rest/v1/cloud_login_alerts');
+  assert.ok(
+    [401, 403].includes(readAlerts.status) ||
+      (readAlerts.ok && Array.isArray(readAlerts.json) && readAlerts.json.length === 0),
+    `usuário não deve ler avisos: ${readAlerts.status} ${readAlerts.text}`,
+  );
+  const readDevices = await asUser(token, 'GET', '/rest/v1/cloud_login_devices');
+  assert.ok(
+    [401, 403].includes(readDevices.status) ||
+      (readDevices.ok && Array.isArray(readDevices.json) && readDevices.json.length === 0),
+    `usuário não deve ler dispositivos de login: ${readDevices.status} ${readDevices.text}`,
+  );
+  const insertAlert = await asUser(token, 'POST', '/rest/v1/cloud_login_alerts', {
+    user_id: created.uid,
+    device_key: 'phone:forjado',
+    platform: 'phone',
+    app_version: '0.0.1',
+  });
+  assert.ok(
+    [401, 403, 404].includes(insertAlert.status),
+    `usuário não deve inserir aviso: ${insertAlert.status} ${insertAlert.text}`,
+  );
+
+  // Excluir a conta remove dispositivos e avisos em cascata.
+  ok(await adminDeleteUser(created.uid), 'admin apaga conta');
+  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 0);
+  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_devices'), 0);
 });
 
 // ------------------------------------------------------------------ execução

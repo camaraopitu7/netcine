@@ -44,6 +44,24 @@ interface CloudAuthRepository {
     suspend fun reloadSession(): CloudSession?
     suspend fun reauthenticate(email: String, password: String)
     suspend fun deleteAuthUser()
+
+    /** Envia um código OTP de 6 dígitos para o e-mail (login e cadastro sem senha). */
+    suspend fun sendEmailCode(email: String, createUser: Boolean = true)
+
+    /** Verifica o código recebido por e-mail e inicia a sessão da conta. */
+    suspend fun verifyEmailCode(email: String, code: String)
+
+    /** Reautentica a sessão atual com um código enviado ao e-mail da própria conta. */
+    suspend fun reauthenticateWithEmailCode(email: String, code: String)
+
+    /** Informa se o provedor Google está habilitado no projeto Supabase. */
+    suspend fun isGoogleEnabled(): Boolean = false
+
+    /** Gera a URL de autorização Google (PKCE) e guarda o verificador com validade curta. */
+    suspend fun startGoogleSignIn(): String
+
+    /** Troca o `code` recebido no deep link `netcine://auth-callback` pela sessão. */
+    suspend fun completeGoogleSignIn(callbackUrl: String)
 }
 
 enum class CloudItemKind { PROFILE, HISTORY, SAVED, RATING, TRAILER, PREFERENCE }

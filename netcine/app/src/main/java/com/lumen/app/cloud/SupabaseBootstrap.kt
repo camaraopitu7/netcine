@@ -13,12 +13,22 @@ import com.lumen.app.BuildConfig
  */
 object SupabaseBootstrap {
 
+    private fun defaultUserAgent(app: Context): () -> String {
+        val storage = AndroidCloudStorage(app)
+        return {
+            val device = runCatching { storage.deviceId() }
+                .getOrDefault("00000000-0000-0000-0000-000000000000")
+            netcineUserAgent(BuildConfig.VERSION_NAME, BuildConfig.TV, device)
+        }
+    }
+
     fun cloud(context: Context): CloudBackend? {
         val config = SupabaseConfig(BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_ANON_KEY)
         if (!config.isConfigured) return null
         return try {
-            val http = SupabaseHttpClient(config)
-            val auth = SupabaseAuthRepository(context, config, http = http)
+            val app = context.applicationContext ?: context
+            val http = SupabaseHttpClient(config, userAgentProvider = defaultUserAgent(app))
+            val auth = SupabaseAuthRepository(app, config, http = http)
             CloudBackend(auth, SupabaseCloudGateway(http, auth))
         } catch (_: Throwable) {
             null
@@ -30,10 +40,21 @@ object SupabaseBootstrap {
     /**
      * Usado pelos testes/emulador: cria um backend isolado com sessão própria
      * (SharedPreferences por nome) e a mesma configuração pública do servidor local.
+     * [userAgent] permite simular aparelhos diferentes no aviso de novo login.
      */
-    fun cloudFor(context: Context, config: SupabaseConfig, sessionName: String): CloudBackend {
-        val http = SupabaseHttpClient(config)
-        val auth = SupabaseAuthRepository(context, config, sessionName, http)
+    fun cloudFor(
+        context: Context,
+        config: SupabaseConfig,
+        sessionName: String,
+        userAgent: String? = null,
+    ): CloudBackend {
+        val app = context.applicationContext ?: context
+        val baseProvider = defaultUserAgent(app)
+        val http = SupabaseHttpClient(
+            config,
+            userAgentProvider = { userAgent?.takeIf { it.isNotBlank() } ?: baseProvider() },
+        )
+        val auth = SupabaseAuthRepository(app, config, sessionName, http)
         return CloudBackend(auth, SupabaseCloudGateway(http, auth))
     }
 }

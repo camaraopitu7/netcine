@@ -85,6 +85,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lumen.app.ui.CloudOnboardingGate
 import com.lumen.app.ui.ClipsScreen
 import com.lumen.app.ui.LIcon
 import com.lumen.app.ui.ProfileScreen
@@ -208,6 +209,14 @@ class MainActivity : ComponentActivity() {
             vm.requestOpenDownloads()
         }
         val data = intent.data ?: return
+        if (data.scheme.equals("netcine", ignoreCase = true) &&
+            data.host.equals("auth-callback", ignoreCase = true)
+        ) {
+            // Retorno do login com Google (PKCE): troca o code pela sessão no CloudManager.
+            intent.data = null
+            vm.cloudManager?.completeGoogleSignIn(data.toString())
+            return
+        }
         if (data.scheme.equals("stremio", ignoreCase = true)) {
             vm.openStremioLink(data.toString())
         } else if (data.scheme.equals("https", ignoreCase = true) || data.scheme.equals("http", ignoreCase = true)) {
@@ -232,6 +241,16 @@ fun NetcineRoot(vm: AppViewModel) {
             var picker by rememberSaveable { mutableStateOf(true) }
             LaunchedEffect(vm.user == null) { if (vm.user == null) picker = true }
 
+            // Onboarding da conta na nuvem: só no celular, só com Supabase configurado e
+            // só quando ainda não há sessão nesta abertura. "Agora não"/pular encerra só
+            // nesta abertura (a dispensa não é persistida).
+            val cloud = vm.cloudManager
+            val onboardingSupported = !BuildConfig.TV && cloud?.available == true
+            var onboardingDone by remember {
+                mutableStateOf(!onboardingSupported || cloud?.session != null)
+            }
+            val onboardingVisible = picker && onboardingSupported && !onboardingDone
+
             // O conteúdo do perfil já fica montado atrás no celular; a escolha de perfil
             // entra por cima. Sem perfil ativo, fica só um fundo preto (não há por que
             // montar outra tela de perfis escondida atrás da escolha).
@@ -250,7 +269,7 @@ fun NetcineRoot(vm: AppViewModel) {
             if (!BuildConfig.TV || !picker) UpdateHost()
 
             AnimatedVisibility(
-                visible = picker,
+                visible = picker && !onboardingVisible,
                 enter = fadeIn(tween(Motion.FadeInMs, easing = Motion.Decel)) +
                     scaleIn(tween(Motion.EnterMs, easing = Motion.Push), initialScale = 1.035f),
                 exit = fadeOut(tween(Motion.ExitMs)) +
@@ -266,6 +285,10 @@ fun NetcineRoot(vm: AppViewModel) {
                 ) {
                     ProfilePicker(vm, start = !splash || handoff) { picker = false }
                 }
+            }
+
+            if (onboardingVisible && cloud != null) {
+                CloudOnboardingGate(vm, cloud, onFinished = { onboardingDone = true })
             }
 
             AnimatedVisibility(visible = splash, exit = fadeOut(tween(360))) {
