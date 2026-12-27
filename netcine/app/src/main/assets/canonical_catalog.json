@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-26T13:17:13Z",
+  "updated": "2026-12-27T13:28:43Z",
   "source": "FenixFlix (catálogos públicos em pt-BR)",
   "rows": [
     {
@@ -86,11 +86,11 @@
           "description": "No vibrante cenário de um mundo retrofuturista inspirado nos anos 1960, a Primeira Família da Marvel é forçada a equilibrar seus papéis como heróis com a força de seus laços familiares, enquanto defendem a Terra de um deus espacial voraz chamado Galactus e sua enigmática arauta,…"
         },
         {
-          "id": "tt6263850",
+          "id": "tt0241527",
           "type": "movie",
-          "name": "Deadpool & Wolverine",
-          "poster": "https://image.tmdb.org/t/p/w500/cJFqqiDYprqExaXatu4AaoMzDG2.jpg",
-          "description": "Um apático Wade Wilson trabalha duro na vida civil. Seus dias como mercenário moralmente flexível, Deadpool, ficaram para trás. Quando seu planeta enfrenta uma ameaça, Wade deve relutantemente vestir-se novamente com um ainda mais relutante... relutante? Mais relutante? Ele deve…"
+          "name": "Harry Potter e a Pedra Filosofal",
+          "poster": "https://image.tmdb.org/t/p/w500/4rtsbE9aQ1qw4gv7yYwaNYfWFoS.jpg",
+          "description": "Harry Potter é um garoto órfão que vive infeliz com seus tios, os Dursley. Em seu aniversário de 11 anos ele recebe uma carta que mudará sua vida: um convite para ingressar em Hogwarts, uma Escola de Magia e Bruxaria."
         },
         {
           "id": "tt38973703",
@@ -100,18 +100,18 @@
           "description": "Um homem entra em uma delegacia com uma confissão, mas logo revela um plano muito mais complexo que dá início a um jogo perverso ligado a um assassinato impossível."
         },
         {
-          "id": "tt0241527",
-          "type": "movie",
-          "name": "Harry Potter e a Pedra Filosofal",
-          "poster": "https://image.tmdb.org/t/p/w500/4rtsbE9aQ1qw4gv7yYwaNYfWFoS.jpg",
-          "description": "Harry Potter é um garoto órfão que vive infeliz com seus tios, os Dursley. Em seu aniversário de 11 anos ele recebe uma carta que mudará sua vida: um convite para ingressar em Hogwarts, uma Escola de Magia e Bruxaria."
-        },
-        {
           "id": "tt12042730",
           "type": "movie",
           "name": "Devoradores de Estrelas",
           "poster": "https://image.tmdb.org/t/p/w500/2i8uru7rlbHKaoIbC2V4FZLT7uW.jpg",
           "description": "O professor de ciências Ryland Grace acorda em uma espaçonave a anos-luz de casa, sem nenhuma lembrança de quem é ou como chegou ali. À medida que sua memória retorna, ele começa a descobrir sua missão: resolver o enigma de uma substância misteriosa que está fazendo o Sol morrer…"
+        },
+        {
+          "id": "tt6263850",
+          "type": "movie",
+          "name": "Deadpool & Wolverine",
+          "poster": "https://image.tmdb.org/t/p/w500/cJFqqiDYprqExaXatu4AaoMzDG2.jpg",
+          "description": "Um apático Wade Wilson trabalha duro na vida civil. Seus dias como mercenário moralmente flexível, Deadpool, ficaram para trás. Quando seu planeta enfrenta uma ameaça, Wade deve relutantemente vestir-se novamente com um ainda mais relutante... relutante? Mais relutante? Ele deve…"
         },
         {
           "id": "tt0371746",
@@ -128,13 +128,6 @@
           "description": "Em 1993, os lutadores Ryu e Ken Masters são colocados de volta no combate quando a misteriosa Chun-Li os recruta para o próximo Torneio Street Fighter: uma brutal briga de socos, destino e fúria. Entretanto, por trás desse campeonato, se esconde uma conspiração mortal que os for…"
         },
         {
-          "id": "tt1392170",
-          "type": "movie",
-          "name": "Jogos Vorazes",
-          "poster": "https://image.tmdb.org/t/p/w500/l6jn53LMu07uPt8A42JWIKi1Beb.jpg",
-          "description": "Num futuro distante, boa parte da população é controlada por um regime totalitário, que relembra esse domínio realizando um evento anual – e mortal – entre os 12 distritos sob sua tutela. Para salvar sua irmã caçula, a jovem Katniss Everdeen se oferece como voluntária para repre…"
-        },
-        {
           "id": "tt37287335",
           "type": "movie",
           "name": "Obsessão",
@@ -142,11 +135,18 @@
           "description": "Sem grandes pretensões, um romântico incurável compra um brinquedo que promete realizar desejos únicos. Ele quebra o artefato misterioso enquanto pede para conquistar a crush e consegue exatamente o que desejava, mas descobre que a consequência é sinistra."
         },
         {
-          "id": "tt0458339",
+          "id": "tt1392170",
           "type": "movie",
-          "name": "Capitão América: O Primeiro Vingador",
-          "poster": "https://image.tmdb.org/t/p/w500/19wxfSXHhuJBRbbfUweCsfXFhpv.jpg",
-          "description": "Durante a Segunda Guerra Mundial, Steve Rogers é um homem doente, do Brooklyn, que se transforma no super soldado Capitão América para ajudar nos esforços de guerra. Rogers deve parar o Caveira Vermelha, o implacável chefe de armas de Adolf Hitler e líder de uma organização que…"
+          "name": "Jogos Vorazes",
+          "poster": "https://image.tmdb.org/t/p/w500/l6jn53LMu07uPt8A42JWIKi1Beb.jpg",
+          "description": "Num futuro distante, boa parte da população é controlada por um regime totalitário, que relembra esse domínio realizando um evento anual – e mortal – entre os 12 distritos sob sua tutela. Para salvar sua irmã caçula, a jovem Katniss Everdeen se oferece como voluntária para repre…"
+        },
+        {
+          "id": "tt1228705",
+          "type": "movie",
+          "name": "Homem de Ferro 2",
+          "poster": "https://image.tmdb.org/t/p/w500/vzROjQbgKWMVf2EldXipCcjpuBL.jpg",
+          "description": "Em um mundo ciente da existência do Homem de Ferro, o inventor bilionário Tony Stark sofre pressão de todos os lados para compartilhar sua tecnologia com as forças armadas. Ele resiste para divulgar os segredos de sua inigualável armadura, com medo de que estas informações caiam…"
         }
       ]
     },
@@ -160,7 +160,7 @@
           "type": "series",
           "name": "Harry Potter",
           "poster": "https://image.tmdb.org/t/p/w500/zctxkkQA74UoISFUlgdiwIHh6ap.jpg",
-          "description": "Harry Potter não tem nada de especial. Ou pelo menos é o que sua tia Petúnia lhe diz. Mas quando uma misteriosa carta de admissão para a Escola de Magia e Bruxaria de Hogwarts chega, ela abre as portas para um mundo secreto de magia, amizade e aventura. Contudo, por trás dos mur…"
+          "description": "Harry Potter acha que não tem nada de especial, mas quando uma misteriosa carta de admissão para a Escola de Magia e Bruxaria de Hogwarts chega, ela abre as portas para um mundo secreto de magia, amizade e aventura."
         },
         {
           "id": "tt52075430",
@@ -254,18 +254,18 @@
           "description": "Maomao levava uma vida tranquila ao lado de seu pai, um boticário renomado. No entanto, sua vida muda da noite pro dia quando ela é vendida como uma simples serva no palácio do imperador. Incapaz de se adaptar à vida na realeza, Maomao decide tomar medidas drásticas quando os he…"
         },
         {
-          "id": "tt26598805",
-          "type": "series",
-          "name": "Noturno",
-          "poster": "https://image.tmdb.org/t/p/w500/lVoPRl5RXH2U7XJUQJnl3z0au89.jpg",
-          "description": "Quando uma vítima do notório serial killer Jurek Walter reaparece viva inesperadamente, o detetive Jonah Lynn corre contra o tempo para encontrar a única pessoa que ainda está desaparecida, enquanto sua protegida, Saga Bauer, infiltra-se em segredo para obter respostas do própri…"
-        },
-        {
           "id": "tt7587890",
           "type": "series",
           "name": "O Novato",
           "poster": "https://image.tmdb.org/t/p/w500/yCPGrd6fzbftuaH97OUS6tUdE4B.jpg",
           "description": "John Nolan, um homem de 40 anos, deixa para trás sua vida confortável em uma cidade pequena para viver seu sonho de ser um agente policial no Departamento de Polícia de Los Angeles. Como o novato mais velho, ele enfrenta a descrença de seus colegas."
+        },
+        {
+          "id": "tt26598805",
+          "type": "series",
+          "name": "Noturno",
+          "poster": "https://image.tmdb.org/t/p/w500/lVoPRl5RXH2U7XJUQJnl3z0au89.jpg",
+          "description": "Quando uma vítima do notório serial killer Jurek Walter reaparece viva inesperadamente, o detetive Jonah Lynn corre contra o tempo para encontrar a única pessoa que ainda está desaparecida, enquanto sua protegida, Saga Bauer, infiltra-se em segredo para obter respostas do própri…"
         },
         {
           "id": "tt9288030",
@@ -275,18 +275,18 @@
           "description": "Quando o policial militar aposentado Jack Reacher é preso por um assassinato que não cometeu, ele se vê no meio de uma trama mortal cheia de policiais corruptos, empresários obscuros e políticos conspiradores. Só com sua inteligência, ele precisa descobrir o que está havendo em…"
         },
         {
-          "id": "tt5607616",
-          "type": "series",
-          "name": "Re:Zero - Começando uma Vida em Outro Mundo",
-          "poster": "https://image.tmdb.org/t/p/w500/2FvWqbgJDG2IWGgUxhROYQxE98p.jpg",
-          "description": "Natsuki Subaru, um adolescente comum, conhece uma linda garota de cabelos prateados vinda de outro mundo. Subaru quer ficar ao lado dela, mas o fardo que ela carrega é maior do que Subaru pode imaginar. Eles enfrentam o feroz ataque de monstros, traições, violência irracional...…"
-        },
-        {
           "id": "tt0434665",
           "type": "series",
           "name": "Bleach",
           "poster": "https://image.tmdb.org/t/p/w500/dx28DE7EgLy0FatOvnaUg0k9j92.jpg",
           "description": "Ichigo Kurosaki, um adolescente de quinze anos, nunca pediu o dom de ver fantasmas — ele simplesmente nasceu com essa habilidade. Quando sua família é atacada por um Hollow, uma alma perdida e maligna, Ichigo conhece Rukia, uma Ceifeira de Almas que acaba lhe transferindo seus p…"
+        },
+        {
+          "id": "tt5607616",
+          "type": "series",
+          "name": "Re:Zero - Começando uma Vida em Outro Mundo",
+          "poster": "https://image.tmdb.org/t/p/w500/2FvWqbgJDG2IWGgUxhROYQxE98p.jpg",
+          "description": "Natsuki Subaru, um adolescente comum, conhece uma linda garota de cabelos prateados vinda de outro mundo. Subaru quer ficar ao lado dela, mas o fardo que ela carrega é maior do que Subaru pode imaginar. Eles enfrentam o feroz ataque de monstros, traições, violência irracional...…"
         },
         {
           "id": "tt0386676",
@@ -461,7 +461,7 @@
           "type": "series",
           "name": "Harry Potter",
           "poster": "https://image.tmdb.org/t/p/w500/zctxkkQA74UoISFUlgdiwIHh6ap.jpg",
-          "description": "Harry Potter não tem nada de especial. Ou pelo menos é o que sua tia Petúnia lhe diz. Mas quando uma misteriosa carta de admissão para a Escola de Magia e Bruxaria de Hogwarts chega, ela abre as portas para um mundo secreto de magia, amizade e aventura. Contudo, por trás dos mur…"
+          "description": "Harry Potter acha que não tem nada de especial, mas quando uma misteriosa carta de admissão para a Escola de Magia e Bruxaria de Hogwarts chega, ela abre as portas para um mundo secreto de magia, amizade e aventura."
         },
         {
           "id": "tt1213218",
