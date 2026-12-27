@@ -13,6 +13,7 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -34,10 +35,19 @@ internal data class HttpResult(val code: Int, val body: String) {
 /**
  * Identificador estável enviado no header `User-Agent` das chamadas de Auth.
  * Formato combinado com o gatilho SQL de aviso de novo login:
- * `Netcine/<versão> (Android Phone|TV; <id aleatório da instalação>)`.
+ * `Netcine/<versão> (Android Phone|TV; <id aleatório da instalação>; name=<b64url>; model=<b64url>)`
+ * onde `name` é o nome configurado nas configurações do aparelho e `model` é o modelo
+ * real (fabricante + Build.MODEL), em UTF-8 + base64url sem padding. Sem nome/modelo
+ * (versões antigas ou testes), mantém o formato curto sem os dois campos.
  * Nunca inclui e-mail, IP, token ou qualquer dado pessoal.
  */
-internal fun netcineUserAgent(versionName: String, isTv: Boolean, deviceId: String): String {
+internal fun netcineUserAgent(
+    versionName: String,
+    isTv: Boolean,
+    deviceId: String,
+    deviceName: String = "",
+    deviceModel: String = "",
+): String {
     val version = versionName.trim()
         .filter { it.isLetterOrDigit() || it in "._+-" }
         .take(32)
@@ -46,7 +56,18 @@ internal fun netcineUserAgent(versionName: String, isTv: Boolean, deviceId: Stri
         .filter { it.isLetterOrDigit() || it == '-' }
         .take(64)
         .ifBlank { "00000000-0000-0000-0000-000000000000" }
-    return "Netcine/$version (Android ${if (isTv) "TV" else "Phone"}; $id)"
+    val base = "Netcine/$version (Android ${if (isTv) "TV" else "Phone"}; $id"
+    val name = encodeUserAgentField(deviceName)
+    val model = encodeUserAgentField(deviceModel)
+    if (name.isEmpty() && model.isEmpty()) return "$base)"
+    return "$base; name=$name; model=$model)"
+}
+
+internal fun encodeUserAgentField(raw: String?): String {
+    val clean = DeviceInfoFormat.sanitize(raw)
+    if (clean.isBlank()) return ""
+    return Base64.getUrlEncoder().withoutPadding()
+        .encodeToString(clean.toByteArray(Charsets.UTF_8))
 }
 
 internal class SupabaseHttpClient(

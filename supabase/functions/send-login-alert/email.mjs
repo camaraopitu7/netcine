@@ -5,6 +5,12 @@
  */
 
 const DEFAULT_SECURITY_URL = "https://camaraopitu7.github.io/netcine/";
+const DEFAULT_TIME_ZONE = "America/Sao_Paulo";
+const MAX_DEVICE_CHARS = 80;
+const MAX_LOCATION_CHARS = 100;
+
+/** Ícone oficial do Netcine (letra N vermelha, PNG transparente) hospedado no GitHub Pages. */
+export const NETCINE_LOGO_URL = "https://camaraopitu7.github.io/netcine/icons/mark.png";
 
 /** Escapa texto/atributo para HTML. */
 export function escapeHtml(value) {
@@ -16,12 +22,32 @@ export function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
-/** Data/hora em português do Brasil, no horário de Brasília (UTC-3). */
-export function formatLoginTime(input) {
+function cleanText(value, max) {
+  return String(value ?? "")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
+function validTimeZone(raw) {
+  const zone = cleanText(raw, 64);
+  if (!zone) return null;
+  try {
+    new Intl.DateTimeFormat("pt-BR", { timeZone: zone }).format(new Date());
+    return zone;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Data/hora em português do Brasil no fuso informado (padrão: Brasília). */
+export function formatLoginTime(input, timeZone = DEFAULT_TIME_ZONE) {
   const date = input instanceof Date ? input : new Date(input);
   if (Number.isNaN(date.getTime())) return "";
+  const zone = validTimeZone(timeZone) ?? DEFAULT_TIME_ZONE;
   const parts = new Intl.DateTimeFormat("pt-BR", {
-    timeZone: "America/Sao_Paulo",
+    timeZone: zone,
     day: "2-digit",
     month: "long",
     year: "numeric",
@@ -46,9 +72,34 @@ function safeHttpUrl(raw) {
   return value;
 }
 
-function cleanVersion(raw) {
-  const value = String(raw ?? "").trim().replace(/[^0-9A-Za-z._+-]/g, "").slice(0, 32);
-  return value || "0";
+function detailRows(input, whenLine) {
+  const platform = input.platform === "tv" ? "tv" : "phone";
+  const name = cleanText(input.deviceName, MAX_DEVICE_CHARS);
+  const model = cleanText(input.deviceModel, MAX_DEVICE_CHARS);
+  const location = cleanText(input.location, MAX_LOCATION_CHARS) || "Localização indisponível";
+  const same = Boolean(name && model && name.toLocaleLowerCase("pt-BR") === model.toLocaleLowerCase("pt-BR"));
+
+  const rows = [["Tipo de dispositivo", deviceLabel(platform)]];
+  if (name && !same) rows.push(["Nome do aparelho", name]);
+  rows.push(["Modelo", model || "Não informado"]);
+  rows.push(["Localização aproximada", location]);
+  rows.push(["Data e hora", whenLine]);
+  return rows;
+}
+
+function renderDetailRowsHtml(rows) {
+  return rows
+    .map(([label, value], index) => {
+      const labelPadding = index === 0 ? "16px 20px 6px 20px" : "14px 20px 6px 20px";
+      const separator = index === 0 ? "" : "border-top:1px solid #333333;";
+      return `                <tr>
+                  <td style="padding:${labelPadding};${separator}font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:16px;letter-spacing:0.6px;text-transform:uppercase;color:#999999;">${escapeHtml(label)}</td>
+                </tr>
+                <tr>
+                  <td style="padding:0 20px 14px 20px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:22px;font-weight:700;color:#FFFFFF;">${escapeHtml(value)}</td>
+                </tr>`;
+    })
+    .join("\n");
 }
 
 /**
@@ -56,20 +107,26 @@ function cleanVersion(raw) {
  *
  * @param {object} input
  * @param {"phone"|"tv"|string} [input.platform]
- * @param {string} [input.appVersion]
+ * @param {string} [input.appVersion] mantido por compatibilidade; não aparece no corpo
+ * @param {string} [input.deviceName] nome configurado nas configurações do aparelho
+ * @param {string} [input.deviceModel] modelo real (fabricante + Build.MODEL)
+ * @param {string} [input.location] localização aproximada já formatada
+ * @param {string} [input.timeZone] fuso IANA da localização, se conhecido
  * @param {string|Date} [input.occurredAt]
  * @param {string} [input.securityUrl]
  * @returns {{ subject: string, html: string, text: string }}
  */
 export function renderLoginAlertEmail(input = {}) {
-  const platform = input.platform === "tv" ? "tv" : "phone";
-  const device = deviceLabel(platform);
-  const version = cleanVersion(input.appVersion);
-  const app = `Netcine ${version}`;
-  const when = formatLoginTime(input.occurredAt ?? new Date());
-  const whenLine = when ? `${when} (horário de Brasília)` : "Agora (horário de Brasília)";
+  const zone = validTimeZone(input.timeZone);
+  const timeZone = zone ?? DEFAULT_TIME_ZONE;
+  const when = formatLoginTime(input.occurredAt ?? new Date(), timeZone);
+  const timeZoneLabel = zone ? "horário local" : "horário de Brasília";
+  const whenLine = when ? `${when} (${timeZoneLabel})` : `Agora (${timeZoneLabel})`;
   const securityUrl = safeHttpUrl(input.securityUrl);
   const subject = "Novo login na sua conta Netcine";
+  const rows = detailRows(input, whenLine);
+  const rowsHtml = renderDetailRowsHtml(rows);
+  const logoUrl = escapeHtml(NETCINE_LOGO_URL);
 
   const html = `<!DOCTYPE html>
 <html lang="pt-BR">
@@ -88,8 +145,8 @@ export function renderLoginAlertEmail(input = {}) {
       <td align="center" style="padding:28px 16px 36px 16px;">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;background-color:#000000;">
           <tr>
-            <td style="padding:0 8px 22px 8px;">
-              <span style="font-family:Arial,Helvetica,sans-serif;font-size:30px;line-height:32px;font-weight:900;letter-spacing:1px;color:#E00612;">NETCINE</span>
+            <td style="padding:0 8px 22px 8px;line-height:0;font-size:0;">
+              <img src="${logoUrl}" width="36" height="50" alt="Netcine" style="display:block;width:36px;height:50px;border:0;outline:none;text-decoration:none;background-color:transparent;">
             </td>
           </tr>
           <tr>
@@ -107,28 +164,7 @@ export function renderLoginAlertEmail(input = {}) {
           <tr>
             <td style="padding:0 0 22px 0;">
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#1F1F1F;border-radius:6px;">
-                <tr>
-                  <td style="padding:16px 20px 6px 20px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:16px;letter-spacing:0.6px;text-transform:uppercase;color:#999999;">Dispositivo</td>
-                </tr>
-                <tr>
-                  <td style="padding:0 20px 14px 20px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:22px;font-weight:700;color:#FFFFFF;">${escapeHtml(device)}</td>
-                </tr>
-                <tr>
-                  <td style="padding:0 20px 6px 20px;border-top:1px solid #333333;">
-                    <div style="padding-top:14px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:16px;letter-spacing:0.6px;text-transform:uppercase;color:#999999;">Aplicativo</div>
-                  </td>
-                </tr>
-                <tr>
-                  <td style="padding:0 20px 14px 20px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:22px;font-weight:700;color:#FFFFFF;">${escapeHtml(app)}</td>
-                </tr>
-                <tr>
-                  <td style="padding:0 20px 6px 20px;border-top:1px solid #333333;">
-                    <div style="padding-top:14px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:16px;letter-spacing:0.6px;text-transform:uppercase;color:#999999;">Data e hora</div>
-                  </td>
-                </tr>
-                <tr>
-                  <td style="padding:0 20px 18px 20px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:22px;font-weight:700;color:#FFFFFF;">${escapeHtml(whenLine)}</td>
-                </tr>
+${rowsHtml}
               </table>
             </td>
           </tr>
@@ -182,9 +218,7 @@ export function renderLoginAlertEmail(input = {}) {
     "Novo login detectado",
     "Sua conta Netcine foi acessada em um dispositivo que ainda não conhecíamos. Se foi você, pode ignorar este e-mail.",
     "",
-    "Dispositivo: " + device,
-    "Aplicativo: " + app,
-    "Data e hora: " + whenLine,
+    ...rows.map(([label, value]) => `${label}: ${value}`),
     "",
     "Se não foi você",
     "Alguém pode ter acesso à sua conta. Entre no Netcine e remova os dispositivos que você não reconhece na seção Conta. Se você usa senha, altere-a. Se precisar de ajuda, responda a este e-mail.",

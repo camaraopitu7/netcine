@@ -16,6 +16,7 @@
 // Nenhum segredo, e-mail ou token é gravado em log.
 
 import { renderLoginAlertEmail } from "./email.mjs";
+import { lookupApproximateLocation } from "./location.mjs";
 
 interface AlertRow {
   id: number | string;
@@ -24,6 +25,9 @@ interface AlertRow {
   device_key: string;
   platform: "phone" | "tv" | string;
   app_version: string;
+  device_name?: string | null;
+  device_model?: string | null;
+  ip?: string | null;
   created_at: string;
   status: string;
   attempts: number;
@@ -172,13 +176,19 @@ async function processAlert(cfg: Cfg, id: string) {
         status: "skipped",
         attempts,
         last_error: "recipient_unavailable",
+        ip: null,
       });
       return { id, result: "skipped" };
     }
 
+    const geo = alert.ip ? await lookupApproximateLocation(alert.ip) : null;
     const mail = renderLoginAlertEmail({
       platform: alert.platform,
       appVersion: alert.app_version,
+      deviceName: alert.device_name ?? "",
+      deviceModel: alert.device_model ?? "",
+      location: geo?.location ?? "",
+      timeZone: geo?.timeZone ?? undefined,
       occurredAt: alert.created_at,
       securityUrl: cfg.securityUrl || undefined,
     });
@@ -188,6 +198,7 @@ async function processAlert(cfg: Cfg, id: string) {
       attempts,
       sent_at: new Date().toISOString(),
       last_error: null,
+      ip: null,
     });
     return { id, result: "sent" };
   } catch (err) {
@@ -200,6 +211,7 @@ async function processAlert(cfg: Cfg, id: string) {
         status: exhausted ? "failed" : "pending",
         attempts,
         last_error: message,
+        ...(exhausted ? { ip: null } : {}),
       });
     } catch (_) {
       // Falha ao atualizar a fila não pode virar log com dados sensíveis.

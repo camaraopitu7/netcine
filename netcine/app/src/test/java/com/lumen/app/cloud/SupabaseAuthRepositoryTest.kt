@@ -108,6 +108,49 @@ class SupabaseAuthRepositoryTest {
         )
     }
 
+    @Test
+    fun userAgentIncludesConfiguredDeviceNameAndRealModelEncoded() {
+        val id = "11111111-2222-4333-8444-555555555555"
+        val name = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("POCO X7 Pro".toByteArray(Charsets.UTF_8))
+        val model = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("Xiaomi 2412DPC0AG".toByteArray(Charsets.UTF_8))
+        assertEquals(
+            "Netcine/1.2.2 (Android Phone; $id; name=$name; model=$model)",
+            netcineUserAgent("1.2.2", false, id, "POCO X7 Pro", "Xiaomi 2412DPC0AG"),
+        )
+
+        // TV: plataforma continua explícita no User-Agent.
+        val tv = netcineUserAgent("0.4.3", true, "tv-1", "Sala", "TCL 55C655")
+        assertTrue(tv.startsWith("Netcine/0.4.3 (Android TV; tv-1; name="))
+        assertTrue(tv.contains("; model=") && tv.endsWith(")"))
+
+        // Nome editado com Unicode, quebra de linha e espaços extras é normalizado antes do base64url.
+        val ua = netcineUserAgent("1.2.3", false, id, "  Meu\nCelular 🎬  ", "Xiaomi 2412DPC0AG")
+        val encodedName = Regex("name=([A-Za-z0-9_-]*)").find(ua)!!.groupValues[1]
+        assertEquals(
+            "Meu Celular 🎬",
+            String(java.util.Base64.getUrlDecoder().decode(encodedName), Charsets.UTF_8),
+        )
+        assertFalse(ua.contains("\n"))
+        assertTrue("User-Agent deve ser ASCII imprimível", ua.all { it.code in 32..126 })
+    }
+
+    @Test
+    fun userAgentWithOnlyModelStillUsesNewFormatAndOldCallersStayCompatible() {
+        val id = "abc-123"
+        val model = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("SmartTV 4K".toByteArray(Charsets.UTF_8))
+        assertEquals(
+            "Netcine/1.2.3 (Android TV; $id; name=; model=$model)",
+            netcineUserAgent("1.2.3", true, id, " ", "SmartTV 4K"),
+        )
+        assertEquals(
+            "Netcine/1.2.3 (Android Phone; $id)",
+            netcineUserAgent("1.2.3", false, id, " ", " "),
+        )
+    }
+
     // ---------------------------------------------------------------- OTP
 
     @Test

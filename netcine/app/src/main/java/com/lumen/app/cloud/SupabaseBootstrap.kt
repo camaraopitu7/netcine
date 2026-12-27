@@ -15,10 +15,18 @@ object SupabaseBootstrap {
 
     private fun defaultUserAgent(app: Context): () -> String {
         val storage = AndroidCloudStorage(app)
+        val identity = runCatching { AndroidDeviceInfo.read(app) }
+            .getOrDefault(AndroidDeviceIdentity(name = "", model = ""))
         return {
             val device = runCatching { storage.deviceId() }
                 .getOrDefault("00000000-0000-0000-0000-000000000000")
-            netcineUserAgent(BuildConfig.VERSION_NAME, BuildConfig.TV, device)
+            netcineUserAgent(
+                BuildConfig.VERSION_NAME,
+                BuildConfig.TV,
+                device,
+                identity.name,
+                identity.model,
+            )
         }
     }
 

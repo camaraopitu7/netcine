@@ -119,8 +119,20 @@ async function signInReq(email, password, userAgent) {
   });
 }
 
-async function signInNetcine(email, password, deviceId, platform = 'Phone', version = '1.2.2') {
-  const ua = `Netcine/${version} (Android ${platform}; ${deviceId})`;
+const b64url = (value) => Buffer.from(String(value), "utf8").toString("base64url");
+
+async function signInNetcine(
+  email,
+  password,
+  deviceId,
+  platform = "Phone",
+  version = "1.2.2",
+  details = null,
+) {
+  const extra = details
+    ? `; name=${details.name != null ? b64url(details.name) : ""}; model=${details.model != null ? b64url(details.model) : ""}`
+    : "";
+  const ua = `Netcine/${version} (Android ${platform}; ${deviceId}${extra})`;
   return signInReq(email, password, ua);
 }
 
@@ -1065,12 +1077,69 @@ test('aviso de novo login: 1º dispositivo registra sem alerta; repetido não av
   assert.ok(tvAlert, 'alerta da TV deveria existir');
   assert.strictEqual(tvAlert.platform, 'tv');
   assert.strictEqual(tvAlert.app_version, '0.4.2');
+  assert.strictEqual(tvAlert.device_name, null, 'User-Agent antigo não envia nome do aparelho');
+  assert.strictEqual(tvAlert.device_model, null, 'User-Agent antigo não envia modelo');
+
+  // App novo envia nome configurado e modelo real em base64url no User-Agent.
+  const deviceD = `inst-${uuid()}`;
+  const deviceName = 'POCO X7 Pro';
+  const deviceModel = 'Xiaomi 2412DPC0AG';
+  ok(
+    await signInNetcine(created.email, PASSWORD, deviceD, 'Phone', '1.2.3', {
+      name: deviceName,
+      model: deviceModel,
+    }),
+    'login dispositivo D com nome/modelo',
+  );
+  alerts = await ownerRows(created.uid, 'cloud_login_alerts');
+  assert.strictEqual(alerts.length, 3);
+  const detailAlert = alerts.find((a) => a.device_key === `phone:${deviceD}`);
+  assert.ok(detailAlert, 'alerta com detalhes deveria existir');
+  assert.strictEqual(detailAlert.platform, 'phone');
+  assert.strictEqual(detailAlert.device_name, deviceName);
+  assert.strictEqual(detailAlert.device_model, deviceModel);
+  assert.strictEqual(detailAlert.app_version, '1.2.3');
+  assert.ok('ip' in detailAlert, 'alerta deve ter a coluna ip (mesmo que nula)');
+
+  // TV com nome configurado e modelo real.
+  const deviceE = `inst-${uuid()}`;
+  ok(
+    await signInNetcine(created.email, PASSWORD, deviceE, 'TV', '0.4.3', {
+      name: 'Sala',
+      model: 'TCL 55C655',
+    }),
+    'login TV com nome/modelo',
+  );
+  alerts = await ownerRows(created.uid, 'cloud_login_alerts');
+  const tvDetailAlert = alerts.find((a) => a.device_key === `tv:${deviceE}`);
+  assert.ok(tvDetailAlert, 'alerta da TV nova deveria existir');
+  assert.strictEqual(tvDetailAlert.platform, 'tv');
+  assert.strictEqual(tvDetailAlert.device_name, 'Sala');
+  assert.strictEqual(tvDetailAlert.device_model, 'TCL 55C655');
+
+  // Base64url com bytes inválidos em UTF-8 não pode quebrar o login nem o gatilho.
+  const deviceF = `inst-${uuid()}`;
+  const badB64 = Buffer.from([0xff, 0xfe, 0xfd]).toString('base64url');
+  ok(
+    await signInReq(
+      created.email,
+      PASSWORD,
+      `Netcine/1.2.3 (Android Phone; ${deviceF}; name=${badB64}; model=${b64url('Modelo X')})`,
+    ),
+    'login com base64url inválido',
+  );
+  alerts = await ownerRows(created.uid, 'cloud_login_alerts');
+  const fallbackAlert = alerts.find((a) => a.device_key === `phone:${deviceF}`);
+  assert.ok(fallbackAlert, 'alerta deveria existir mesmo com nome inválido');
+  assert.strictEqual(fallbackAlert.device_name, null);
+  assert.strictEqual(fallbackAlert.device_model, 'Modelo X');
 
   // User-Agent fora do formato Netcine (web, malformado) é ignorado.
   ok(await signInReq(created.email, PASSWORD, 'Mozilla/5.0 (Linux; Android 15)'), 'login web ignorado');
   ok(await signInReq(created.email, PASSWORD, 'Netcine/1.2.2 (Android Phone; invalido) extra'), 'UA malformado');
-  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 2);
-  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_devices'), 3);
+  ok(await signInReq(created.email, PASSWORD, `Netcine/1.2.2 (Android Phone; ${deviceF}; name=%%%; model=***)`), 'UA com caracteres inválidos ignorado');
+  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 5);
+  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_devices'), 6);
 
   // Usuário autenticado não lê nem altera a fila/gatilho diretamente.
   const token = ok(await signInNetcine(created.email, PASSWORD, deviceA), 'token do usuário').json.access_token;

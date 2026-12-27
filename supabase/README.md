@@ -18,7 +18,8 @@ No painel do projeto, abra **SQL Editor > New query** e execute, nesta ordem, o
 conteúdo completo de:
 
 1. [`migrations/20261227000000_netcine_cloud.sql`](migrations/20261227000000_netcine_cloud.sql);
-2. [`migrations/20261227120000_netcine_login_alerts.sql`](migrations/20261227120000_netcine_login_alerts.sql).
+2. [`migrations/20261227120000_netcine_login_alerts.sql`](migrations/20261227120000_netcine_login_alerts.sql);
+3. [`migrations/20261227130000_netcine_login_alert_device_details.sql`](migrations/20261227130000_netcine_login_alert_device_details.sql).
 
 Os scripts são idempotentes (`create or replace`, `if not exists`, `drop ... if exists`) e
 podem ser reaplicados com segurança. O primeiro cria:
@@ -35,10 +36,15 @@ O segundo cria o aviso de login em dispositivo desconhecido:
 - tabelas `public.cloud_login_devices` (dispositivos já vistos por conta) e
   `public.cloud_login_alerts` (fila de e-mails pendentes), sem leitura/escrita por
   `anon`/`authenticated`;
-- trigger em `auth.sessions` que reconhece apenas o User-Agent
-  `Netcine/<versão> (Android Phone|TV; <id da instalação>)`: a primeira sessão/dispositivo
-  da conta só é registrada, login repetido no mesmo aparelho não gera aviso e um aparelho
-  novo enfileira exatamente um aviso `pending`.
+- trigger em `auth.sessions` que reconhece o User-Agent
+  `Netcine/<versão> (Android Phone|TV; <id da instalação>; name=<b64url>; model=<b64url>)`
+  (e o formato antigo sem `name`/`model`): a primeira sessão/dispositivo da conta só é
+  registrada, login repetido no mesmo aparelho não gera aviso e um aparelho novo enfileira
+  exatamente um aviso `pending`.
+
+O terceiro acrescenta à fila o nome configurado (`device_name`), o modelo real
+(`device_model`) e o IP da sessão (`ip`, usado só para localização aproximada e apagado
+após o envio).
 
 Alternativa por CLI (com `supabase login` e `supabase link --project-ref <ref>`):
 
@@ -65,7 +71,8 @@ Em **Authentication > Providers > Email**, mantenha **Email** habilitado e:
 
 Edite os templates em **Authentication > Email Templates** com os arquivos de
 [`email-templates/`](email-templates/) e os assuntos abaixo. Todos usam fundo preto,
-logo NETCINE, texto em português e **não mencionam Netflix**:
+o ícone do Netcine no topo (letra N vermelha em PNG transparente, sem fundo),
+texto em português e **não mencionam Netflix**:
 
 | Template do painel | Assunto sugerido | Arquivo | Variável usada |
 | --- | --- | --- | --- |
@@ -116,8 +123,9 @@ pelo `User-Agent` Netcine):
    tabela `public.cloud_login_alerts`, método `POST`, URL
    `https://<project-ref>.supabase.co/functions/v1/send-login-alert` e header
    `x-netcine-webhook-secret: <mesmo segredo>`.
-4. O e-mail sai no visual escuro do Netcine com dispositivo, data/hora (horário de
-   Brasília) e orientação "Se não foi você". Falhas são retentadas até 3 vezes; a função
+4. O e-mail sai no visual escuro do Netcine com o ícone (letra N) no topo, tipo de
+   dispositivo (celular ou TV), nome configurado, modelo real, localização aproximada,
+   data/hora e orientação "Se não foi você". Falhas são retentadas até 3 vezes; a função
    também aceita `POST { "mode": "pending" }` (com o header do segredo) para reprocessar a
    fila pendente manualmente ou por agendamento.
 
@@ -144,8 +152,9 @@ NETCINE_SUPABASE_ANON_KEY="<anon-key>" \
 
 ## 5. Testes
 
-- **E-mail e templates (sem stack)**: `node --test supabase/functions/send-login-alert/email.test.mjs`
-  valida o HTML/texto do aviso de novo login e os templates de Auth (PT-BR, sem "Netflix").
+- **E-mail e templates (sem stack)**: `node --test supabase/functions/send-login-alert/email.test.mjs supabase/functions/send-login-alert/location.test.mjs`
+  valida o HTML/texto do aviso de novo login, a localização aproximada e os templates de
+  Auth (PT-BR, ícone no topo, sem "Netflix").
 - **Integração (Node + Supabase local)**: `supabase start && supabase db reset --no-seed`,
   exporte `API_URL`/`ANON_KEY`/`SERVICE_ROLE_KEY` de `supabase status -o env` para
   `SUPABASE_URL`/`SUPABASE_ANON_KEY`/`SUPABASE_SERVICE_ROLE_KEY` e rode
