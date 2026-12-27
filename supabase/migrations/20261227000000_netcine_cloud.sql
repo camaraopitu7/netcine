@@ -255,14 +255,14 @@ begin
   if char_length(v) > 64 then
     return false;
   end if;
-  return case key
-    when 'autonext', 'autopreview' then v in ('true', 'false')
-    when 'audio', 'displang' then v in ('pt', 'en', 'es')
-    when 'sub' then v in ('pt', 'en', 'es', 'off')
-    when 'subsize' then v in ('small', 'medium', 'large')
-    when 'substyle' then v in ('default', 'box', 'yellow')
-    when 'gameid' then char_length(v) <= 20
-    when 'parental' then v in ('free', '10', '12', '14', '16', '18')
+  return case
+    when key in ('autonext', 'autopreview') then v in ('true', 'false')
+    when key in ('audio', 'displang') then v in ('pt', 'en', 'es')
+    when key = 'sub' then v in ('pt', 'en', 'es', 'off')
+    when key = 'subsize' then v in ('small', 'medium', 'large')
+    when key = 'substyle' then v in ('default', 'box', 'yellow')
+    when key = 'gameid' then char_length(v) <= 20
+    when key = 'parental' then v in ('free', '10', '12', '14', '16', '18')
     else false
   end;
 end;
@@ -814,7 +814,7 @@ begin
 
   perform pg_advisory_xact_lock(hashtextextended(v_uid::text, 0));
 
-  insert into public.cloud_devices (
+  insert into public.cloud_devices as d (
     user_id, device_id, label, platform, schema_version, created_at, updated_at, revoked
   ) values (
     v_uid, p_device_id, p_label, p_platform, 1, v_now, v_now, false
@@ -822,7 +822,7 @@ begin
   on conflict (user_id, device_id) do update
     set label = excluded.label,
         platform = excluded.platform,
-        updated_at = greatest(v_now, public.cloud_devices.updated_at + 1)
+        updated_at = greatest(v_now, d.updated_at + 1)
   returning * into v_out;
 
   return public.cloud_device_json(v_out);
