@@ -505,8 +505,37 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
             if (profiles.isNotEmpty() && !editing) add(Tile.Edit)
         }
         val totalTiles = if (BuildConfig.TV) tvRow.size else topRow.size + bottomRow.size
-        // Fundo principal do app em preto puro (sem painel quente): os cartões e opções
-        // de perfil mantêm suas próprias cores.
+        // Painel curvo do fundo dos perfis: domo raso (sobe ~14dp no centro) em cinza-escuro
+        // neutro (como na referência), mais claro que o preto puro do fundo do app.
+        // Os cartões e opções de perfil continuam com as próprias cores.
+        if (!BuildConfig.TV) {
+            Canvas(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .height(panelH)
+                    .graphicsLayer { alpha = uiAlpha.value },
+            ) {
+                val w = size.width
+                val rise = 14.dp.toPx()
+                val path = Path().apply {
+                    moveTo(0f, rise)
+                    quadraticTo(w / 2f, -rise, w, rise)
+                    lineTo(w, size.height)
+                    lineTo(0f, size.height)
+                    close()
+                }
+                drawPath(
+                    path,
+                    Brush.verticalGradient(
+                        0f to Color(0xFF1A1A1A),
+                        0.28f to Color(0xFF1E1E1E),
+                        0.60f to Color(0xFF232323),
+                        1f to Color(0xFF2A2A2A),
+                        startY = 0f,
+                        endY = size.height,
+                    ),
+                )
+            }
+        }
         Column(
             Modifier
                 .fillMaxSize()
