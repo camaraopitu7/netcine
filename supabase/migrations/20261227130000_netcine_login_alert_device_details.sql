@@ -111,7 +111,7 @@ begin
 
   v_match := regexp_match(
     coalesce(new.user_agent, ''),
-    '^Netcine/([A-Za-z0-9._+-]{1,32}) \(Android (Phone|TV); ([A-Za-z0-9-]{1,64})(?:; name=([A-Za-z0-9_-]{0,512}); model=([A-Za-z0-9_-]{0,512}))?\)$'
+    '^Netcine/([A-Za-z0-9._+-]{1,32}) \(Android (Phone|TV); ([A-Za-z0-9-]{1,64})(?:; name=([A-Za-z0-9_-]{0,128}); model=([A-Za-z0-9_-]{0,128}))?\)$'
   );
   if v_match is null then
     -- User-Agent ausente ou fora do formato do app: não é um login do Netcine.
