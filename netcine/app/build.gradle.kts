@@ -4,13 +4,6 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Firebase é opcional: sem app/google-services.json (ignorado pelo Git) o plugin do
-// Google Services não é aplicado, o app compila e funciona local/offline, e
-// FirebaseBootstrap.cloud() devolve null (conta na nuvem indisponível).
-if (file("google-services.json").exists()) {
-    apply(plugin = "com.google.gms.google-services")
-}
-
 // Versões em gradle.properties: o workflow de publicação lê as mesmas propriedades.
 val phoneVersionCode = providers.gradleProperty("netcine.phone.versionCode").get().toInt()
 val phoneVersionName = providers.gradleProperty("netcine.phone.versionName").get()
@@ -71,6 +64,20 @@ android {
         buildConfigField("String", "MOVIEBOX_KEY_HEX", envString("NETCINE_MOVIEBOX_KEY_HEX"))
         buildConfigField("String", "MOVIEBOX_CERT", envString("NETCINE_MOVIEBOX_CERT"))
         buildConfigField("String", "MOVIEBOX_SALT", envString("NETCINE_MOVIEBOX_SALT"))
+        // Supabase é opcional: sem URL/chave anon o app compila e funciona local/offline
+        // (SupabaseBootstrap.cloud() devolve null e a conta na nuvem fica indisponível).
+        // A chave service_role nunca entra no app; só os testes locais a recebem.
+        buildConfigField("String", "SUPABASE_URL", envString("NETCINE_SUPABASE_URL"))
+        buildConfigField("String", "SUPABASE_ANON_KEY", envString("NETCINE_SUPABASE_ANON_KEY"))
+        listOf(
+            "NETCINE_SUPABASE_URL" to "netcine.supabase.url",
+            "NETCINE_SUPABASE_ANON_KEY" to "netcine.supabase.anonKey",
+            "NETCINE_SUPABASE_SERVICE_KEY" to "netcine.supabase.serviceKey",
+        ).forEach { (envName, argName) ->
+            System.getenv(envName)?.takeIf { it.isNotBlank() }?.let {
+                testInstrumentationRunnerArguments[argName] = it
+            }
+        }
 
         ndk {
             abiFilters += if (emulatorTestAbi) listOf("x86_64")
@@ -213,11 +220,7 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Firebase (contas + sincronização): somente Auth e Firestore, versões pelo BoM.
-    // Sem google-services.json o app continua compilando; o bootstrap devolve null.
-    implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
-    implementation("com.google.firebase:firebase-auth")
-    implementation("com.google.firebase:firebase-firestore")
+    // Conta e sincronização usam Supabase via REST (OkHttp + org.json).
 
     // Motor de torrent embutido (reprodução de fontes com audiodescrição).
     implementation("org.libtorrent4j:libtorrent4j:2.1.0-39")

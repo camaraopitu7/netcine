@@ -1,7 +1,6 @@
 package com.lumen.app.cloud
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -15,28 +14,31 @@ import org.junit.runner.RunWith
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Conta Firebase Auth (e-mail/senha) contra o Auth Emulator: cadastro, login, logout,
- * verificação, redefinição de senha (sem enumeração), sessão persistida e listener.
+ * Conta Supabase Auth (e-mail/senha) contra a stack local (CLI/Docker): cadastro,
+ * login, logout, verificação, redefinição de senha (sem enumeração), sessão
+ * persistida e listener.
+ *
+ * A configuração local de teste usa `enable_confirmations = false` (autoconfirm),
+ * então o cadastro já nasce com e-mail verificado; o fluxo de confirmação pendente
+ * é exercitado no projeto hospedado e nos testes JVM com MockWebServer.
  */
 @RunWith(AndroidJUnit4::class)
 class CloudAuthInstrumentedTest {
 
-    private lateinit var app: FirebaseApp
-    private lateinit var cloud: FirebaseCloud
+    private lateinit var cloud: CloudBackend
     private lateinit var repo: CloudAuthRepository
 
     @Before
     fun setUp() {
         CloudEmu.resetLocalState()
-        app = CloudEmu.newApp("auth")
-        cloud = CloudEmu.cloudFor(app)
+        cloud = CloudEmu.newCloud("auth")
         repo = cloud.auth
     }
 
     @After
     fun tearDown() {
-        // setUp pode falhar antes de inicializar app; não mascara o erro original.
-        if (::app.isInitialized) CloudEmu.closeApp(app)
+        // setUp pode falhar antes de inicializar cloud; não mascara o erro original.
+        if (::cloud.isInitialized) CloudEmu.closeCloud(cloud)
     }
 
     @Test
@@ -44,11 +46,11 @@ class CloudAuthInstrumentedTest {
         val email = CloudEmu.uniqueEmail("auth")
         val pass = CloudEmu.defaultPassword()
 
-        // Validação local: e-mail inválido nem chega ao Firebase.
+        // Validação local: e-mail inválido nem chega ao Supabase.
         assertEquals("invalid_email", CloudEmu.expectCloudError { repo.register("sem-arroba", pass) }.code)
         assertEquals("invalid_email", CloudEmu.expectCloudError { repo.signIn(" ", pass) }.code)
 
-        // Senha fraca é rejeitada pelo Auth Emulator e traduzida sem expor dados.
+        // Senha fraca é rejeitada pelo GoTrue (mínimo de 6 caracteres) e traduzida sem expor dados.
         val weak = CloudEmu.expectCloudError { repo.register(email, "123") }
         assertEquals("weak_password", weak.code)
 
@@ -59,7 +61,9 @@ class CloudAuthInstrumentedTest {
         created!!
         assertTrue(created.uid.isNotBlank())
         assertEquals(email, created.email)
-        assertFalse("emulador não marca e-mail como verificado sozinho", created.emailVerified)
+        assertTrue("autoconfirm local marca o e-mail como verificado", created.emailVerified)
+        // Garante também o estado via Admin API (service_role), como nos demais testes.
+        CloudEmu.verifyAccount(created.uid)
 
         // Mesmo e-mail em outro cadastro: erro específico e sem vazar a senha.
         runBlocking { repo.signOut() }
@@ -86,18 +90,20 @@ class CloudAuthInstrumentedTest {
         assertNotNull(signedIn)
         assertEquals(created.uid, signedIn!!.uid)
         assertEquals(email, signedIn.email)
+        assertTrue(signedIn.emailVerified)
 
         // Redefinição de senha responde igual para conta existente e inexistente.
         runBlocking { repo.sendPasswordReset(email) }
         runBlocking { repo.sendPasswordReset(CloudEmu.uniqueEmail("nao-existe")) }
 
-        // Reenvio de verificação e recarga da sessão funcionam no emulador.
+        // Reenvio de verificação (idempotente para conta confirmada) e recarga da sessão.
         runBlocking { repo.sendVerificationEmail() }
         val reloaded = runBlocking { repo.reloadSession() }
         assertNotNull(reloaded)
         assertEquals(created.uid, reloaded!!.uid)
+        assertTrue(reloaded.emailVerified)
 
-        // Sair encerra a sessão do Auth sem tocar em dados locais.
+        // Sair encerra a sessão sem tocar em dados locais.
         runBlocking { repo.signOut() }
         assertNull(repo.currentSession())
         assertNull(runBlocking { repo.reloadSession() })
@@ -124,6 +130,7 @@ class CloudAuthInstrumentedTest {
         CloudEmu.awaitUntil("listener recebe null após logout") {
             events.isNotEmpty() && events.lastOrNull() == null
         }
+        assertNull(repo.pendingVerificationEmail)
 
         // Remover o listener impede novos eventos.
         CloudEmu.onMain { remove() }

@@ -3,8 +3,8 @@ package com.lumen.app.cloud
 import java.security.MessageDigest
 
 /**
- * Contrato versionado da nuvem (Firestore). Alterações incompatíveis exigem subir
- * [VERSION] e migrar/regras correspondentes.
+ * Contrato versionado da nuvem. Alterações incompatíveis exigem subir [VERSION]
+ * e migrar/ajustar as validações do servidor e do cliente correspondentes.
  */
 object CloudSchema {
     const val VERSION = 1L
@@ -74,7 +74,7 @@ object CloudSchema {
     }
 
     /**
-     * Mesma validação de enums/tamanhos das regras do Firestore
+     * Mesma validação de enums/tamanhos das regras da nuvem
      * (`validPreferenceValue`): impede que um valor local corrompido envenene o push.
      */
     fun isValidPreferenceValue(key: String, value: String): Boolean {

@@ -2,7 +2,7 @@ package com.lumen.app.cloud
 
 /**
  * Motor puro de sincronização bidirecional incremental de um perfil (UUID local) com a
- * conta (Firebase UID). Não depende de Android/Firebase: recebe [CloudGateway],
+ * conta (Supabase UID). Não depende de Android/nuvem: recebe [CloudGateway],
  * metadados, arquivo de conflitos e backup de migração por contrato, então é testável na JVM.
  *
  * Ciclo:
@@ -205,7 +205,7 @@ class CloudSyncEngine(
     }
 
     companion object {
-        /** Tamanho de lote seguro dentro do limite de transações/gravações do Firestore. */
+        /** Tamanho de lote seguro dentro do limite de transações/gravações da nuvem. */
         const val MAX_BATCH = 80
     }
 }

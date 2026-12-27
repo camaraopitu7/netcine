@@ -1,7 +1,6 @@
 package com.lumen.app.cloud
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.google.firebase.FirebaseApp
 import com.lumen.app.AppPrefs
 import com.lumen.app.PinResult
 import com.lumen.app.ProfilePrefs
@@ -25,21 +24,22 @@ import org.junit.runner.RunWith
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Testes instrumentados da Fase 5 contra o Firebase Emulator Suite (Auth 9099 e
- * Firestore 8080). Cobrem os cenários de integração da migração consentida:
+ * Testes instrumentados da Fase 5 contra a stack local do Supabase (API em
+ * `http://10.0.2.2:54321`). Cobrem os cenários de integração da migração consentida:
  * instalação nova (1), um perfil (2), vários perfis (3), PIN individual (5), UUID remoto
  * igual (7), divergência/exclusão remota (8), interrupção/retomada offline (9/10),
  * dois dispositivos e sync pós-migração (13/14), logout/exclusão preservando locais (16/17)
  * e dispositivo revogado sem migrar.
  *
- * Nunca usa projeto/credenciais reais (`demo-netcine`, e-mails aleatórios em example.com).
+ * Nunca usa projeto/credenciais reais: e-mails aleatórios em example.com e chaves
+ * padrão da stack local (service_role só para inspecionar o estado nos asserts).
  */
 @RunWith(AndroidJUnit4::class)
 class CloudMigrationEmulatorTest {
 
     private lateinit var users: UserStore
     private lateinit var cloudStorage: AndroidCloudStorage
-    private val apps = ArrayList<FirebaseApp>()
+    private val clouds = ArrayList<CloudBackend>()
     private val managers = ArrayList<CloudManager>()
     private val scopes = ArrayList<CoroutineScope>()
     private val registered = HashSet<String>()
@@ -53,7 +53,7 @@ class CloudMigrationEmulatorTest {
         users = CloudEmu.resetLocalState()
         cloudStorage = AndroidCloudStorage(CloudEmu.context())
         activeProfileId = null
-        apps.clear()
+        clouds.clear()
         managers.clear()
         scopes.clear()
         registered.clear()
@@ -68,22 +68,18 @@ class CloudMigrationEmulatorTest {
         }
         managers.clear()
         scopes.clear()
-        for (app in apps) CloudEmu.closeApp(app)
-        apps.clear()
+        for (c in clouds) CloudEmu.closeCloud(c)
+        clouds.clear()
         runCatching { ProfilePrefs.setSyncableChangedListener(null) }
         runCatching { CloudEmu.resetLocalState() }
     }
 
     // ------------------------------------------------------------ helpers
 
-    private fun newApp(tag: String): FirebaseApp = CloudEmu.newApp(tag).also { apps += it }
+    private fun newCloud(tag: String): CloudBackend =
+        CloudEmu.newCloud(tag).also { clouds += it }
 
-    private fun newCloud(tag: String): Pair<FirebaseApp, FirebaseCloud> {
-        val app = newApp(tag)
-        return app to CloudEmu.cloudFor(app)
-    }
-
-    private fun newManager(cloud: FirebaseCloud): CloudManager {
+    private fun newManager(cloud: CloudBackend): CloudManager {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         scopes += scope
         val m = CloudEmu.onMain {
@@ -116,16 +112,14 @@ class CloudMigrationEmulatorTest {
 
     private fun ensureAccountRegistered(mail: String) {
         if (mail in registered) return
-        val seed = newApp("seed")
-        val seedCloud = CloudEmu.cloudFor(seed)
+        val seedCloud = newCloud("seed")
         runBlocking { seedCloud.auth.register(mail, password) }
         CloudEmu.verifyAccount(requireNotNull(seedCloud.auth.currentSession()).uid)
         registered += mail
     }
 
-    private fun registerOnExtraApp(mail: String): FirebaseCloud {
-        val app = newApp("extra")
-        val cloud = CloudEmu.cloudFor(app)
+    private fun registerOnExtraApp(mail: String): CloudBackend {
+        val cloud = newCloud("extra")
         runBlocking { cloud.auth.register(mail, password) }
         CloudEmu.verifyAccount(requireNotNull(cloud.auth.currentSession()).uid)
         registered += mail
@@ -205,7 +199,7 @@ class CloudMigrationEmulatorTest {
 
     @Test
     fun freshInstallHasNoExtraFlowAndSingleProfileNeedsConsent() {
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val m = newManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
@@ -360,7 +354,7 @@ class CloudMigrationEmulatorTest {
         ProfilePrefs.setAudioLang("Bia", "es")
         ProfilePrefs.setAudioLang("Carla", "pt")
 
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val m = newManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
@@ -425,7 +419,7 @@ class CloudMigrationEmulatorTest {
             },
         )
 
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val m = newManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
@@ -550,14 +544,14 @@ class CloudMigrationEmulatorTest {
         )
         ProfilePrefs.setAudioLang("Ana", "en")
 
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val m = newManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
 
         // Outro dispositivo cria exatamente o mesmo perfil lógico (mesmo UUID).
         val localSnap = requireNotNull(CloudProfileSyncService(users, cloudStorage).snapshot(pid))
-        val (_, cloudB) = newCloud("devB")
+        val cloudB = newCloud("devB")
         runBlocking { cloudB.auth.signIn(email, password) }
         assertEquals(uid, cloudB.auth.currentSession()?.uid)
         val devB = DeviceB(gateway = cloudB.gateway, snapshot = localSnap)
@@ -620,13 +614,13 @@ class CloudMigrationEmulatorTest {
             },
         )
 
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val m = newManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
 
         // Outro dispositivo publica os mesmos UUIDs com conteúdo divergente e um tombstone.
-        val (_, cloudB) = newCloud("devB")
+        val cloudB = newCloud("devB")
         runBlocking { cloudB.auth.signIn(email, password) }
         val remoteBia = DeviceB(
             gateway = cloudB.gateway,
@@ -725,7 +719,7 @@ class CloudMigrationEmulatorTest {
             },
         )
 
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val flaky = PushFailGateway(cloudA.gateway)
         val m = newManager(cloudA.copy(gateway = flaky))
         signIn(m)
@@ -842,7 +836,7 @@ class CloudMigrationEmulatorTest {
         ProfilePrefs.setAudioLang("Ana", "en")
         ProfilePrefs.setSubLang("Ana", "es")
 
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val m = newManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
@@ -854,7 +848,7 @@ class CloudMigrationEmulatorTest {
         assertTrue(cloudStorage.hasBackup(ana))
 
         // Segundo dispositivo (outra sessão Auth na mesma conta) importa/puxa o perfil migrado.
-        val (_, cloudB) = newCloud("devB")
+        val cloudB = newCloud("devB")
         runBlocking { cloudB.auth.signIn(email, password) }
         assertEquals(uid, cloudB.auth.currentSession()?.uid)
         val devB = DeviceB(
@@ -909,7 +903,7 @@ class CloudMigrationEmulatorTest {
             },
         )
 
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val m = newManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
@@ -935,11 +929,11 @@ class CloudMigrationEmulatorTest {
         }
 
         // Outro aparelho da mesma conta revoga o aparelho A.
-        val (_, cloudB) = newCloud("devB")
+        val cloudB = newCloud("devB")
         runBlocking { cloudB.auth.signIn(email, password) }
         runBlocking { cloudB.gateway.revokeDevice(uid, deviceA) }
         CloudEmu.awaitUntil("aparelho A marcado como revogado", 20_000) {
-            Regex("\"revoked\"\\s*:\\s*\\{\\s*\"booleanValue\"\\s*:\\s*true")
+            Regex("\"revoked\"\\s*:\\s*true")
                 .containsMatchIn(CloudEmu.ownerGet("users/$uid/devices/$deviceA").second)
         }
 
@@ -976,7 +970,7 @@ class CloudMigrationEmulatorTest {
             },
         )
 
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val m = newManager(cloudA)
         signIn(m)
         val uidA = CloudEmu.onMain { m.session!!.uid }

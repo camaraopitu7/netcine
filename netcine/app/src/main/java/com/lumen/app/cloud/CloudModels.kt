@@ -4,11 +4,17 @@ import com.lumen.app.SavedTitle
 import com.lumen.app.UserData
 import com.lumen.app.WatchEntry
 
-/** Sessão Firebase Auth (conta), separada do perfil local (UUID). */
+/** Sessão da conta na nuvem, separada do perfil local (UUID). */
 data class CloudSession(
     val uid: String,
     val email: String?,
     val emailVerified: Boolean,
+)
+
+/** Implementação ativa da conta/nuvem (Supabase Auth + REST). */
+data class CloudBackend(
+    val auth: CloudAuthRepository,
+    val gateway: CloudGateway,
 )
 
 /** Erro de conta/nuvem já traduzido para a interface. Nunca carrega senha/token. */
@@ -18,10 +24,17 @@ class CloudException(
     cause: Throwable? = null,
 ) : Exception(userMessage, cause)
 
-/** Contrato de autenticação (FirebaseAuthRepository em produção; fake nos testes JVM). */
+/** Contrato de autenticação (SupabaseAuthRepository em produção; fake nos testes JVM). */
 interface CloudAuthRepository {
     val available: Boolean
     fun currentSession(): CloudSession?
+
+    /**
+     * E-mail aguardando confirmação após um cadastro que não devolveu sessão
+     * (confirmação de e-mail ativa no servidor). Nulo quando não há pendência.
+     */
+    val pendingVerificationEmail: String? get() = null
+
     fun addSessionListener(listener: (CloudSession?) -> Unit): () -> Unit
     suspend fun register(email: String, password: String)
     suspend fun signIn(email: String, password: String)
@@ -151,7 +164,7 @@ data class ConflictChoice(
     val loser: ConflictVersion?,
 )
 
-/** Registro local de conflito (nunca vai para o Firestore; preserva as duas versões). */
+/** Registro local de conflito (nunca vai para a nuvem; preserva as duas versões). */
 data class CloudConflictInfo(
     val profileId: String,
     val ref: CloudItemRef,
@@ -182,9 +195,10 @@ data class CloudDevice(
 )
 
 /**
- * Acesso remoto aos dados da conta. A implementação Firestore executa [pushChanges]
- * em transação: relê cada documento, chama [resolver] quando o remoto mudou desde
- * `baseVersion`, grava vencedores com `serverTimestamp()` e devolve o snapshot final.
+ * Acesso remoto aos dados da conta. A implementação Supabase executa [pushChanges]
+ * com compare-and-set por versão no servidor: relê cada documento, chama [resolver]
+ * quando o remoto mudou desde a versão-base, envia os vencedores via RPC atômica e
+ * repete a resolução se outro aparelho tiver gravado no meio do caminho.
  */
 interface CloudGateway {
     suspend fun listProfiles(uid: String): List<CloudRecord>

@@ -1,10 +1,6 @@
 package com.lumen.app.cloud
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.google.firebase.FirebaseApp
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
 import com.lumen.app.ProfileIdentity
 import com.lumen.app.ProfilePrefs
 import com.lumen.app.UserData
@@ -25,20 +21,20 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Testes instrumentados de ponta a ponta da Fase 4 contra o Firebase Emulator Suite
- * (Auth 9099 e Firestore 8080 via `10.0.2.2`). Dois "aparelhos" no mesmo teste:
+ * Testes instrumentados de ponta a ponta da Fase 4 contra a stack local do Supabase
+ * (API em `http://10.0.2.2:54321`). Dois "aparelhos" no mesmo teste:
  * - Aparelho A: [CloudManager] real + [CloudProfileSyncService] + SharedPreferences locais.
- * - Aparelho B: segundo [FirebaseApp] (outra sessão Auth) + [FirebaseCloudGateway] real
+ * - Aparelho B: segundo [CloudBackend] (sessão própria) + [SupabaseCloudGateway] real
  *   + [InMemoryCloudStores]/[DeviceB] para o estado local em memória.
  *
- * Nenhum projeto/credencial real é usado (`demo-netcine`, e-mails aleatórios em
- * `example.com`). O token `Bearer owner` só consulta o emulador para inspecionar o estado.
+ * Nenhum projeto/credencial real é usado: e-mails aleatórios em `example.com` e chaves
+ * padrão da stack local. A chave service_role só inspeciona o estado remoto nos asserts.
  */
 @RunWith(AndroidJUnit4::class)
 class CloudSyncEmulatorTest {
 
     private lateinit var users: UserStore
-    private val apps = ArrayList<FirebaseApp>()
+    private val clouds = ArrayList<CloudBackend>()
     private var manager: CloudManager? = null
     private var scopeA: CoroutineScope? = null
     @Volatile
@@ -69,22 +65,18 @@ class CloudSyncEmulatorTest {
         }
         manager = null
         scopeA = null
-        for (app in apps) CloudEmu.closeApp(app)
-        apps.clear()
+        for (c in clouds) CloudEmu.closeCloud(c)
+        clouds.clear()
         runCatching { ProfilePrefs.setSyncableChangedListener(null) }
         runCatching { CloudEmu.resetLocalState() }
     }
 
     // ------------------------------------------------------------ helpers
 
-    private fun newApp(tag: String): FirebaseApp = CloudEmu.newApp(tag).also { apps += it }
+    private fun newCloud(tag: String): CloudBackend =
+        CloudEmu.newCloud(tag).also { clouds += it }
 
-    private fun newCloud(tag: String): Pair<FirebaseApp, FirebaseCloud> {
-        val app = newApp(tag)
-        return app to CloudEmu.cloudFor(app)
-    }
-
-    private fun startManager(cloud: FirebaseCloud): CloudManager {
+    private fun startManager(cloud: CloudBackend): CloudManager {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         scopeA = scope
         val m = CloudEmu.onMain {
@@ -111,16 +103,15 @@ class CloudSyncEmulatorTest {
     }
 
     /**
-     * Cria a conta principal do teste (e-mail aleatório) no Auth Emulator por um FirebaseApp
-     * próprio, sem misturar a sessão com o aparelho A. Sem isso o primeiro login falharia
-     * com `user-not-found` porque o e-mail é novo em cada teste.
+     * Cria a conta principal do teste (e-mail aleatório) em um backend próprio, sem
+     * misturar a sessão com o aparelho A. Sem isso o primeiro login falharia porque o
+     * e-mail é novo em cada teste.
      */
     private fun ensureAccountRegistered() {
         if (accountReady) return
-        val seed = newApp("seed")
-        val seedCloud = CloudEmu.cloudFor(seed)
-        runBlocking { seedCloud.auth.register(email, password) }
-        CloudEmu.verifyAccount(requireNotNull(seedCloud.auth.currentSession()).uid)
+        val seed = newCloud("seed")
+        runBlocking { seed.auth.register(email, password) }
+        CloudEmu.verifyAccount(requireNotNull(seed.auth.currentSession()).uid)
         accountReady = true
     }
 
@@ -188,11 +179,10 @@ class CloudSyncEmulatorTest {
         }
     }
 
-    private fun registerAccountOnExtraApp(mail: String, pass: String): FirebaseCloud {
-        val (app, cloud) = newCloud("extra")
+    private fun registerAccountOnExtraApp(mail: String, pass: String): CloudBackend {
+        val cloud = newCloud("extra")
         runBlocking { cloud.auth.register(mail, pass) }
         CloudEmu.verifyAccount(requireNotNull(cloud.auth.currentSession()).uid)
-        assertNotNull(app)
         return cloud
     }
 
@@ -227,7 +217,7 @@ class CloudSyncEmulatorTest {
             },
         )
 
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val m = startManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
@@ -268,7 +258,7 @@ class CloudSyncEmulatorTest {
         }
 
         // Segundo aparelho: outra sessão Auth na mesma conta, estado local em memória.
-        val (_, cloudB) = newCloud("devB")
+        val cloudB = newCloud("devB")
         runBlocking { cloudB.auth.signIn(email, password) }
         val uidB = cloudB.auth.currentSession()?.uid
         assertEquals("segundo aparelho deve ter a mesma conta", uid, uidB)
@@ -312,7 +302,7 @@ class CloudSyncEmulatorTest {
         )
         val pushed = runBlocking { devB.sync(uid, source = "device-2") }
         assertFalse(pushed.detached)
-        val boolTrue = Regex("\"booleanValue\"\\s*:\\s*true")
+        val boolTrue = Regex("\"done\"\\s*:\\s*true")
         CloudEmu.awaitUntil("B envia itens para a nuvem", 30_000) {
             val d = CloudEmu.ownerProfileDump(uid, pid)
             d.contains("tt-device-b-002") && d.contains(boolTrue)
@@ -341,7 +331,7 @@ class CloudSyncEmulatorTest {
     fun offlineEditsStayLocalAndRetryUploadsAfterReconnect() {
         val pid = createProfile("Ana")
         activeProfileId = pid
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val flaky = FlakyGateway(cloudA.gateway)
         val m = startManager(cloudA.copy(gateway = flaky))
         signIn(m)
@@ -387,7 +377,7 @@ class CloudSyncEmulatorTest {
         )
         assertTrue(saveData(pid) { it.copy(history = mapOf("tt-conf-001" to baseEntry)) })
 
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val m = startManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
@@ -399,7 +389,7 @@ class CloudSyncEmulatorTest {
         awaitSyncIdle(m)
 
         // Aparelho B puxa o estado base e conclui o filme.
-        val (_, cloudB) = newCloud("devB")
+        val cloudB = newCloud("devB")
         runBlocking { cloudB.auth.signIn(email, password) }
         val defaults = CloudSchema.PREFERENCE_KEYS.associateWith { CloudSchema.defaultPreference(it) }
         val devB = DeviceB(
@@ -427,7 +417,7 @@ class CloudSyncEmulatorTest {
             ),
         )
         runBlocking { devB.sync(uid, source = "device-2") }
-        val boolTrue = Regex("\"booleanValue\"\\s*:\\s*true")
+        val boolTrue = Regex("\"done\"\\s*:\\s*true")
         CloudEmu.awaitUntil("B grava o filme concluído", 30_000) {
             CloudEmu.ownerProfileDump(uid, pid).contains(boolTrue)
         }
@@ -464,7 +454,7 @@ class CloudSyncEmulatorTest {
         ProfilePrefs.setPin("Bia", "9876")
         activeProfileId = anaId
 
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val m = startManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
@@ -518,7 +508,7 @@ class CloudSyncEmulatorTest {
 
         // Importar perfil remoto que corresponde a um perfil local com PIN, estando em outro
         // perfil, é recusado antes de qualquer sync.
-        val (_, cloudB) = newCloud("devB")
+        val cloudB = newCloud("devB")
         runBlocking { cloudB.auth.signIn(email, password) }
         val remoteBia = DeviceB(
             gateway = cloudB.gateway,
@@ -562,7 +552,7 @@ class CloudSyncEmulatorTest {
     fun secondAccountDoesNotInheritProfilesAndCannotReadOtherAccount() {
         val anaId = createProfile("Ana")
         activeProfileId = anaId
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val m = startManager(cloudA)
         signIn(m)
         val uidA = CloudEmu.onMain { m.session!!.uid }
@@ -570,7 +560,7 @@ class CloudSyncEmulatorTest {
         awaitRemoteProfile(uidA, anaId)
         awaitSyncIdle(m)
 
-        // Cria a conta B em outro FirebaseApp, mas não mistura os dados.
+        // Cria a conta B em outro backend de teste, mas não mistura os dados.
         val emailB = CloudEmu.uniqueEmail("contab")
         val cloudB = registerAccountOnExtraApp(emailB, password)
         val uidB = cloudB.auth.currentSession()!!.uid
@@ -606,7 +596,7 @@ class CloudSyncEmulatorTest {
     fun deleteAccountReauthenticatesAndRemovesRemoteDataAndAuthUser() {
         val pid = createProfile("Ana")
         activeProfileId = pid
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val m = startManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
@@ -652,7 +642,7 @@ class CloudSyncEmulatorTest {
     fun revokedDeviceIsSignedOutEvenOnDebouncedSync() {
         val pid = createProfile("Ana")
         activeProfileId = pid
-        val (_, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val m = startManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
@@ -667,12 +657,12 @@ class CloudSyncEmulatorTest {
         assertTrue(deviceA.isNotBlank())
 
         // Outro dispositivo da mesma conta revoga o aparelho A.
-        val (_, cloudB) = newCloud("devB")
+        val cloudB = newCloud("devB")
         runBlocking { cloudB.auth.signIn(email, password) }
         runBlocking { cloudB.gateway.revokeDevice(uid, deviceA) }
-        CloudEmu.awaitUntil("revoked=true no Firestore", 20_000) {
+        CloudEmu.awaitUntil("revoked=true no servidor", 20_000) {
             val body = CloudEmu.ownerGet("users/$uid/devices/$deviceA").second
-            Regex("\"revoked\"\\s*:\\s*\\{\\s*\"booleanValue\"\\s*:\\s*true").containsMatchIn(body)
+            Regex("\"revoked\"\\s*:\\s*true").containsMatchIn(body)
         }
 
         // Uma edição local dispara o sync incremental (debounce de 4 s), que checa a
@@ -690,10 +680,10 @@ class CloudSyncEmulatorTest {
     }
 
     @Test
-    fun rulesRejectPinFieldAndUnknownFieldsFromAuthenticatedClient() {
+    fun serverRejectsDirectTableWritesAndInvalidPayloadFields() {
         val pid = createProfile("Ana")
         activeProfileId = pid
-        val (appA, cloudA) = newCloud("devA")
+        val cloudA = newCloud("devA")
         val m = startManager(cloudA)
         signIn(m)
         val uid = CloudEmu.onMain { m.session!!.uid }
@@ -701,44 +691,68 @@ class CloudSyncEmulatorTest {
         awaitRemoteProfile(uid, pid)
         awaitSyncIdle(m)
 
-        val db: FirebaseFirestore = CloudEmu.firestoreFor(appA)
-        val ref = db.collection("users").document(uid)
-            .collection("profiles").document("11111111-2222-4333-8444-555555555555")
-        val withPin = hashMapOf<String, Any?>(
-            "schemaVersion" to 1L,
-            "key" to "11111111-2222-4333-8444-555555555555",
-            "deleted" to false,
-            "updatedAt" to FieldValue.serverTimestamp(),
-            "name" to "Intruso",
-            "pin" to "1234",
-            "salt" to "abc",
+        val token = CloudEmu.userToken(email, password)
+        val evilProfile = "11111111-2222-4333-8444-555555555555"
+
+        // Escritas diretas nas tabelas foram revogadas de authenticated: mesmo com JWT válido
+        // o PostgREST nega INSERT/UPDATE/PATCH (permissão negada, não RLS).
+        val row = """{"user_id":"$uid","profile_id":"$evilProfile","kind":"PROFILE",""" +
+            """"doc_id":"$evilProfile","key":"$evilProfile","schema_version":1,""" +
+            """"deleted":false,"payload":{"name":"Intruso"}}"""
+        val (insCode, insBody) = CloudEmu.restWithToken(token, "POST", "rest/v1/cloud_items", row)
+        assertTrue("INSERT direto deve ser negado (HTTP $insCode): $insBody", insCode in 401..403)
+
+        val (patchCode, patchBody) = CloudEmu.restWithToken(
+            token,
+            "PATCH",
+            "rest/v1/cloud_items?user_id=eq.$uid&profile_id=eq.$pid&kind=eq.PROFILE",
+            """{"deleted":true}""",
         )
-        val pinError = runCatching { runBlocking { CloudEmu.awaitTask(ref.set(withPin)) } }.exceptionOrNull()
-        assertTrue(
-            "PIN deve ser rejeitado pelas regras (erro=$pinError)",
-            pinError is FirebaseFirestoreException &&
-                pinError.code == FirebaseFirestoreException.Code.PERMISSION_DENIED,
+        assertTrue("UPDATE direto deve ser negado (HTTP $patchCode): $patchBody", patchCode in 401..403)
+
+        val (delCode, delBody) = CloudEmu.restWithToken(
+            token,
+            "DELETE",
+            "rest/v1/cloud_items?user_id=eq.$uid&profile_id=eq.$pid&kind=eq.PROFILE",
+        )
+        assertTrue("DELETE direto deve ser negado (HTTP $delCode): $delBody", delCode in 401..403)
+        assertTrue("perfil original intacto após tentativas diretas", CloudEmu.ownerDocExists(uid, "profiles/$pid"))
+
+        // A RPC de push valida o contrato completo: PIN/salt e campos extras são recusados
+        // com invalid_data e nada é gravado.
+        fun pushPayload(payload: String): Pair<Int, String> = CloudEmu.rpcAsUser(
+            email,
+            "cloud_push_changes",
+            org.json.JSONObject()
+                .put("p_profile_id", evilProfile)
+                .put(
+                    "p_changes",
+                    org.json.JSONArray().put(
+                        org.json.JSONObject()
+                            .put("kind", "PROFILE")
+                            .put("doc_id", evilProfile)
+                            .put("key", evilProfile)
+                            .put("base_version", 0)
+                            .put("schema_version", 1)
+                            .put("deleted", false)
+                            .put("payload", org.json.JSONObject(payload)),
+                    ),
+                ),
         )
 
-        val withExtra = hashMapOf<String, Any?>(
-            "schemaVersion" to 1L,
-            "key" to "11111111-2222-4333-8444-555555555555",
-            "deleted" to false,
-            "updatedAt" to FieldValue.serverTimestamp(),
-            "name" to "Intruso",
-            "extra" to true,
-        )
-        val extraError = runCatching { runBlocking { CloudEmu.awaitTask(ref.set(withExtra)) } }.exceptionOrNull()
-        assertTrue(
-            "campo extra deve ser rejeitado pelas regras (erro=$extraError)",
-            extraError is FirebaseFirestoreException &&
-                extraError.code == FirebaseFirestoreException.Code.PERMISSION_DENIED,
-        )
-        assertFalse("nada inválido foi gravado", CloudEmu.ownerDocExists(uid, "profiles/11111111-2222-4333-8444-555555555555"))
+        val (pinCode, pinBody) = pushPayload("""{"name":"Intruso","pin":"1234","salt":"abc"}""")
+        assertEquals("PIN deve ser rejeitado pelo servidor: $pinBody", 400, pinCode)
+        assertTrue("erro esperado invalid_data: $pinBody", pinBody.contains("invalid_data"))
+
+        val (extraCode, extraBody) = pushPayload("""{"name":"Intruso","extra":true}""")
+        assertEquals("campo extra deve ser rejeitado pelo servidor: $extraBody", 400, extraCode)
+        assertTrue("erro esperado invalid_data: $extraBody", extraBody.contains("invalid_data"))
+
+        assertFalse("nada inválido foi gravado", CloudEmu.ownerDocExists(uid, "profiles/$evilProfile"))
     }
 }
 
-/** Gateway que simula falta de rede sob demanda, delegando ao gateway Firestore real. */
+/** Gateway que simula falta de rede sob demanda, delegando ao gateway Supabase real. */
 internal class FlakyGateway(private val delegate: CloudGateway) : CloudGateway {
     @Volatile
     var offline: Boolean = false

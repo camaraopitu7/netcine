@@ -9,7 +9,7 @@ import com.lumen.app.normalizeStateKey
 
 /**
  * Conversão pura entre os modelos locais (UserData/prefs) e os documentos versionados do
- * Firestore. Não usa Android nem ordem implícita de mapas: toda serialização canônica e todo
+ * nuvem. Não usa Android nem ordem implícita de mapas: toda serialização canônica e todo
  * fingerprint são determinísticos entre dispositivos.
  */
 object CloudCodec {
@@ -71,7 +71,7 @@ object CloudCodec {
         is CloudPayload.Preference -> CloudPayload.Preference(payload.value.take(CloudSchema.LARGE_PREF_MAX))
     }
 
-    // ---------------------------------------------------------------- mapa Firestore
+    // ---------------------------------------------------------------- mapa da nuvem
 
     private fun savedToMap(s: SavedTitle): Map<String, Any?> = linkedMapOf(
         "id" to s.id,

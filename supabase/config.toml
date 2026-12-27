@@ -1,0 +1,36 @@
+# Configuração do Supabase local usada nos testes e no CI (nunca contém segredos reais).
+project_id = "netcine"
+
+[auth.email]
+# Testes locais criam contas já confirmadas; o fluxo de confirmação pendente
+# é exercitado com MockWebServer e no projeto hospedado.
+enable_confirmations = false
+
+# Os testes fazem muitos cadastros/logins/reenvios em sequência; afrouxa os
+# limites padrão do GoTrue local (que são por IP/hora) para não dar 429 falso.
+[auth.rate_limit]
+email_sent = 1000
+sms_sent = 1000
+anonymous_users = 1000
+token_refresh = 20000
+sign_in_sign_ups = 20000
+token_verifications = 1000
+web3 = 1000
+
+[db.seed]
+enabled = false
+
+[analytics]
+enabled = false
+
+[edge_runtime]
+enabled = false
+
+[realtime]
+enabled = false
+
+[storage]
+enabled = false
+
+[studio]
+enabled = false

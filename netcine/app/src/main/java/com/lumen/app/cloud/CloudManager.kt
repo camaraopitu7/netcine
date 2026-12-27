@@ -28,7 +28,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Orquestra conta (Firebase Auth), dispositivos e sincronização contínua/incremental dos
+ * Orquestra conta (Supabase Auth), dispositivos e sincronização contínua/incremental dos
  * perfis vinculados. Não conhece a UI nem o `AppViewModel`: comunica-se por callbacks,
  * sempre chamados na thread principal (o escopo recebido é o `viewModelScope`).
  *
@@ -49,7 +49,7 @@ class CloudManager(
     private val users: UserStore,
     private val scope: CoroutineScope,
     private val currentProfileId: () -> String? = { null },
-    private val cloudProvider: (Context) -> FirebaseCloud? = { FirebaseBootstrap.cloud(it) },
+    private val cloudProvider: (Context) -> CloudBackend? = { SupabaseBootstrap.cloud(it) },
     private val writeGate: CloudProfileWriteGate = CloudProfileWriteGate.DIRECT,
     private val onProfileApplied: (profileId: String) -> Unit = {},
     private val onProfileDetached: (profileId: String) -> Unit = {},
@@ -61,7 +61,7 @@ class CloudManager(
     private val storage = AndroidCloudStorage(appContext)
     private val service = CloudProfileSyncService(users, storage, writeGate)
     private val migrationLocal = AndroidCloudMigrationPort(users, storage, service)
-    private val cloud: FirebaseCloud? = runCatching { cloudProvider(appContext) }.getOrNull()
+    private val cloud: CloudBackend? = runCatching { cloudProvider(appContext) }.getOrNull()
     private val mutex = Mutex()
     /** ID aleatório desta instalação (doc devices/{deviceId}); preenchido fora da thread principal. */
     var localDeviceId by mutableStateOf(""); private set
@@ -79,6 +79,8 @@ class CloudManager(
 
     var available by mutableStateOf(false); private set
     var session by mutableStateOf<CloudSession?>(null); private set
+    /** E-mail aguardando confirmação depois de um cadastro sem sessão imediata. */
+    var pendingVerificationEmail by mutableStateOf<String?>(null); private set
     var syncing by mutableStateOf(false); private set
     var busy by mutableStateOf(false); private set
     var lastSyncAt by mutableLongStateOf(0L); private set
@@ -136,8 +138,10 @@ class CloudManager(
         // ensureDeviceId lê o disco em Dispatchers.IO e atribui o estado de volta na main.
         scope.launch { ensureDeviceId() }
         if (c != null) {
+            pendingVerificationEmail = runCatching { c.auth.pendingVerificationEmail }.getOrNull()
             val initial = runCatching { c.auth.currentSession() }.getOrNull()
             if (initial != null) {
+                pendingVerificationEmail = null
                 session = initial
                 scope.launch { onAccountActive(initial) }
             }
@@ -179,6 +183,7 @@ class CloudManager(
         val old = session
         if (newSession == null) {
             session = null
+            pendingVerificationEmail = null
             linkedCache = emptySet()
             remoteProfiles = emptyList()
             devices = emptyList()
@@ -203,6 +208,7 @@ class CloudManager(
             return
         }
         session = newSession
+        pendingVerificationEmail = null
         errorMessage = null
         statusMessage = null
         syncFailure = null
@@ -438,7 +444,7 @@ class CloudManager(
     }
 
     private fun migrationEngine(
-        c: FirebaseCloud,
+        c: CloudBackend,
         collector: MigrationSyncCollector = MigrationSyncCollector(),
     ): CloudMigrationEngine = CloudMigrationEngine(
         local = migrationLocal,
@@ -659,7 +665,7 @@ class CloudManager(
         beginMigrationRun(s.uid, c, clearError = true)
     }
 
-    private fun beginMigrationRun(uid: String, c: FirebaseCloud, clearError: Boolean): Boolean {
+    private fun beginMigrationRun(uid: String, c: CloudBackend, clearError: Boolean): Boolean {
         if (migrating || deleting || !isCloudReady()) return false
         migrating = true
         if (clearError) migrationError = null
@@ -1015,6 +1021,12 @@ class CloudManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (e is CloudException && e.code == "email_not_confirmed") {
+                    val pending = withContext(Dispatchers.IO) {
+                        runCatching { c.auth.pendingVerificationEmail }.getOrNull()
+                    }
+                    pendingVerificationEmail = pending?.takeIf { it.isNotBlank() } ?: mail
+                }
                 errorMessage = friendly(e, "Não foi possível entrar agora. Tente novamente.")
             } finally {
                 busy = false
@@ -1033,12 +1045,16 @@ class CloudManager(
             busy = true
             try {
                 var verificationSent = false
+                var confirmationPending = false
                 withContext(Dispatchers.IO) {
                     c.auth.register(mail, password)
                     val justIn = runCatching { c.auth.currentSession() }.getOrNull()
                     if (justIn != null && !justIn.emailVerified) {
                         // Envio único: só anunciamos sucesso se o próprio Auth confirmar o envio.
                         verificationSent = runCatching { c.auth.sendVerificationEmail() }.isSuccess
+                    } else if (justIn == null) {
+                        // Servidor com confirmação de e-mail ativa: conta criada, sessão só após confirmar.
+                        confirmationPending = true
                     }
                 }
                 val current = withContext(Dispatchers.IO) { runCatching { c.auth.currentSession() }.getOrNull() }
@@ -1051,6 +1067,10 @@ class CloudManager(
                             "Conta criada, mas não foi possível enviar o e-mail de verificação agora. Toque em “Reenviar e-mail”."
                         }
                     }
+                } else if (confirmationPending) {
+                    pendingVerificationEmail = mail
+                    statusMessage = "Conta criada. Enviamos um link de confirmação para $mail. " +
+                        "Confirme o e-mail e depois entre na sua conta."
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1110,7 +1130,10 @@ class CloudManager(
 
     fun resendVerification() {
         val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
-        if (session == null) { errorMessage = "Entre na sua conta primeiro."; return }
+        if (session == null && pendingVerificationEmail.isNullOrBlank()) {
+            errorMessage = "Entre na sua conta primeiro."
+            return
+        }
         if (busy) return
         errorMessage = null
         scope.launch {
@@ -1329,7 +1352,7 @@ class CloudManager(
         }
     }
 
-    private suspend fun tryRefreshDevices(c: FirebaseCloud, uid: String) {
+    private suspend fun tryRefreshDevices(c: CloudBackend, uid: String) {
         try {
             refreshDevicesInternal(c, uid)
         } catch (e: CancellationException) {
@@ -1339,7 +1362,7 @@ class CloudManager(
         }
     }
 
-    private suspend fun refreshDevicesInternal(c: FirebaseCloud, uid: String) {
+    private suspend fun refreshDevicesInternal(c: CloudBackend, uid: String) {
         devicesLoading = true
         try {
             val list = withContext(Dispatchers.IO) { c.gateway.listDevices(uid) }
@@ -1369,7 +1392,7 @@ class CloudManager(
         }
     }
 
-    private suspend fun tryRefreshRemote(c: FirebaseCloud, uid: String) {
+    private suspend fun tryRefreshRemote(c: CloudBackend, uid: String) {
         try {
             refreshRemoteProfilesInternal(c, uid)
         } catch (e: CancellationException) {
@@ -1379,7 +1402,7 @@ class CloudManager(
         }
     }
 
-    private suspend fun refreshRemoteProfilesInternal(c: FirebaseCloud, uid: String) {
+    private suspend fun refreshRemoteProfilesInternal(c: CloudBackend, uid: String) {
         remoteProfilesLoading = true
         try {
             val list = withContext(Dispatchers.IO) { c.gateway.listProfiles(uid) }
@@ -1894,7 +1917,7 @@ class CloudManager(
     }
 
     /** Classifica a falha do ciclo: sessão expirada, sem conexão (com retry) ou erro permanente. */
-    private suspend fun handleSyncFailure(c: FirebaseCloud, uid: String, e: Throwable) {
+    private suspend fun handleSyncFailure(c: CloudBackend, uid: String, e: Throwable) {
         val code = (e as? CloudException)?.code
         if (handleSessionExpired(c, e)) return
         if (session?.uid != uid) return
@@ -2004,7 +2027,7 @@ class CloudManager(
         }
     }
 
-    private suspend fun processPendingDeletion(c: FirebaseCloud, uid: String, profileId: String) {
+    private suspend fun processPendingDeletion(c: CloudBackend, uid: String, profileId: String) {
         val removed = service.deleteRemoteProfile(c.gateway, uid, profileId, "device")
         withContext(Dispatchers.IO) {
             storage.removePendingDeletion(uid, profileId)
@@ -2019,7 +2042,7 @@ class CloudManager(
      * desloga com aviso) e registra/atualiza o dispositivo atual (no máximo a cada 24 h).
      * Retorna false quando a sessão foi encerrada por revogação.
      */
-    private suspend fun syncDevicesAndCheckRevoked(c: FirebaseCloud, uid: String): Boolean {
+    private suspend fun syncDevicesAndCheckRevoked(c: CloudBackend, uid: String): Boolean {
         val devs = withContext(Dispatchers.IO) { c.gateway.listDevices(uid) }
         if (session?.uid != uid) return false
         devices = devs.sortedBy { it.createdAt }
@@ -2077,7 +2100,7 @@ class CloudManager(
     }
 
     /**
-     * Sessão expirada/inválida no Firebase (token revogado/expirado ou conta removida):
+     * Sessão expirada/inválida na conta (token revogado/expirado ou conta removida):
      * encerra a sessão local com aviso explícito, em vez de insistir em retry infinito.
      */
     private suspend fun signedOutByExpiration() {
@@ -2103,7 +2126,7 @@ class CloudManager(
      * Trata erro de sessão expirada vindo de qualquer chamada à nuvem. Retorna true se
      * tratou (e o chamador não deve exibir outra mensagem).
      */
-    private suspend fun handleSessionExpired(c: FirebaseCloud, e: Throwable): Boolean {
+    private suspend fun handleSessionExpired(c: CloudBackend, e: Throwable): Boolean {
         if ((e as? CloudException)?.code != "session_expired") return false
         signedOutByExpiration()
         withContext(Dispatchers.IO) { runCatching { c.auth.signOut() } }
@@ -2210,7 +2233,7 @@ class CloudManager(
             "network",
             "unavailable",
             "too_many_requests",
-            "firestore_error",
+            "server_error",
         )
         private val RETRY_DELAYS = longArrayOf(15_000L, 30_000L, 60_000L, 120_000L, 300_000L)
     }

@@ -27,10 +27,7 @@ on:
       - 'netcine/gradlew'
       - 'netcine/gradlew.bat'
       - 'netcine/core/**'
-      - 'firestore.rules'
-      - 'firestore.indexes.json'
-      - 'firebase.json'
-      - 'firebase-tests/**'
+      - 'supabase/**'
       - 'release-notes/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
@@ -93,20 +90,6 @@ jobs:
         working-directory: netcine
     steps:
       - uses: actions/checkout@v4
-      - name: Configurar Firebase (opcional nesta fase)
-        working-directory: .
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.NETCINE_GOOGLE_SERVICES_JSON }}
-        run: |
-          set -euo pipefail
-          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
-            echo "::warning::Secret NETCINE_GOOGLE_SERVICES_JSON ausente; gerando APK sem google-services.json (Firebase opcional, app funciona localmente)."
-            exit 0
-          fi
-          umask 077
-          printf '%s' "$GOOGLE_SERVICES_JSON" > netcine/app/google-services.json
-          test -s netcine/app/google-services.json
-          echo "google-services.json gravado fora do Git."
       - name: Preparar assinatura
         working-directory: .
         env:
@@ -169,6 +152,10 @@ jobs:
           NETCINE_MOVIEBOX_KEY_HEX: ${{ secrets.NETCINE_MOVIEBOX_KEY_HEX }}
           NETCINE_MOVIEBOX_CERT: ${{ secrets.NETCINE_MOVIEBOX_CERT }}
           NETCINE_MOVIEBOX_SALT: ${{ secrets.NETCINE_MOVIEBOX_SALT }}
+          # Variáveis de repositório (Settings > Secrets and variables > Actions > Variables).
+          # Vazias => o build compila sem conta na nuvem (app 100% local/offline).
+          NETCINE_SUPABASE_URL: ${{ vars.NETCINE_SUPABASE_URL }}
+          NETCINE_SUPABASE_ANON_KEY: ${{ vars.NETCINE_SUPABASE_ANON_KEY }}
         run: |
           mkdir -p logs
           set -o pipefail
@@ -209,34 +196,48 @@ jobs:
           path: netcine/logs/
           if-no-files-found: ignore
 
-  firebase-tests:
-    name: Regras Firestore e Auth (Firebase Emulator Suite)
+  supabase-tests:
+    name: Segurança e Auth (Supabase local)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "25"
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          cache: npm
-          cache-dependency-path: firebase-tests/package-lock.json
-      - name: Instalar dependências dos testes Firebase
-        working-directory: firebase-tests
-        run: npm ci
-      - name: Executar testes das regras e do Auth nos emuladores
+      - name: Instalar Supabase CLI
+        run: npm install -g supabase@3.8.0
+      - name: Subir stack Supabase local e aplicar migrações
         run: |
+          set -euo pipefail
+          supabase start
+          supabase db reset --no-seed
+      - name: Executar testes de segurança e Auth no Supabase local
+        run: |
+          set -euo pipefail
           set -o pipefail
-          npx -y firebase-tools@16.0.1 emulators:exec --only auth,firestore --project demo-netcine "node firebase-tests/run.js" 2>&1 | tee firebase-tests.log
-      - name: Enviar log dos testes Firebase
+          supabase status -o env > supabase-local.env
+          # Diagnóstico só com os nomes das chaves; nunca imprime valores.
+          cut -d= -f1 supabase-local.env
+          set -a
+          # shellcheck disable=SC1091
+          source supabase-local.env
+          set +a
+          export SUPABASE_URL="${API_URL:-http://127.0.0.1:54321}"
+          export SUPABASE_ANON_KEY="${ANON_KEY:-}"
+          export SUPABASE_SERVICE_ROLE_KEY="${SERVICE_ROLE_KEY:-}"
+          test -n "$SUPABASE_ANON_KEY"
+          test -n "$SUPABASE_SERVICE_ROLE_KEY"
+          node supabase/tests/run.js 2>&1 | tee supabase-tests.log
+      - name: Derrubar stack Supabase local
+        if: always()
+        run: supabase stop --no-backup || true
+      - name: Enviar log dos testes Supabase
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: log-firebase
-          path: firebase-tests.log
+          name: log-supabase
+          path: supabase-tests.log
           if-no-files-found: ignore
 
   jvm-tests:
@@ -282,17 +283,34 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      # firebase-tools atual (Emulator Suite) exige JDK 25; o Gradle/AGP continua no JDK 17.
-      - name: Configurar JDK 25 para os emuladores Firebase
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "25"
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          cache: npm
-          cache-dependency-path: firebase-tests/package-lock.json
+      - name: Instalar Supabase CLI
+        run: npm install -g supabase@3.8.0
+      - name: Subir stack Supabase local para os testes instrumentados
+        working-directory: .
+        run: |
+          set -euo pipefail
+          supabase start
+          supabase db reset --no-seed
+          supabase status -o env > supabase-local.env
+          # Diagnóstico só com os nomes das chaves; nunca imprime valores.
+          cut -d= -f1 supabase-local.env
+          set -a
+          # shellcheck disable=SC1091
+          source supabase-local.env
+          set +a
+          ANON="${ANON_KEY:-}"
+          SERVICE="${SERVICE_ROLE_KEY:-}"
+          test -n "$ANON"
+          test -n "$SERVICE"
+          # O emulador Android enxerga a máquina hospedeira em 10.0.2.2.
+          {
+            echo "NETCINE_SUPABASE_URL=http://10.0.2.2:54321"
+            echo "NETCINE_SUPABASE_ANON_KEY=$ANON"
+            echo "NETCINE_SUPABASE_SERVICE_KEY=$SERVICE"
+          } >> "$GITHUB_ENV"
       - name: Preparar Android SDK (compileSdk 37 e build-tools 37.0.0)
         run: |
           set -euo pipefail
@@ -331,7 +349,7 @@ jobs:
             -hls_segment_filename app/src/androidTest/assets/hls/seg%03d.ts \
             app/src/androidTest/assets/hls/index.m3u8
           ls -la app/src/androidTest/assets/hls
-      - name: Testes instrumentados no emulador Android (com emuladores Firebase)
+      - name: Testes instrumentados no emulador Android (com Supabase local)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -340,7 +358,10 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none -camera-front none
-          script: npx -y firebase-tools@16.0.1 emulators:exec --only auth,firestore --project demo-netcine "cd netcine && JAVA_HOME='${{ steps.java17.outputs.path }}' PATH='${{ steps.java17.outputs.path }}/bin:$PATH' ./gradlew -Pnetcine.testAbi=x86_64 :app:connectedPhoneDebugAndroidTest --no-daemon --stacktrace"
+          script: |
+            cd "$GITHUB_WORKSPACE/netcine"
+            JAVA_HOME='${{ steps.java17.outputs.path }}' PATH='${{ steps.java17.outputs.path }}/bin:$PATH' \
+              ./gradlew -Pnetcine.testAbi=x86_64 :app:connectedPhoneDebugAndroidTest --no-daemon --stacktrace
       - name: Enviar relatórios dos testes
         if: always()
         uses: actions/upload-artifact@v4
@@ -351,6 +372,10 @@ jobs:
             netcine/app/build/outputs/androidTest-results
             netcine/app/build/reports/tests
           if-no-files-found: ignore
+      - name: Derrubar stack Supabase local
+        if: always()
+        working-directory: .
+        run: supabase stop --no-backup || true
 
   r8-build:
     name: Build R8 (teste de compatibilidade)
@@ -362,20 +387,6 @@ jobs:
         working-directory: netcine
     steps:
       - uses: actions/checkout@v4
-      - name: Configurar Firebase (opcional nesta fase)
-        working-directory: .
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.NETCINE_GOOGLE_SERVICES_JSON }}
-        run: |
-          set -euo pipefail
-          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
-            echo "::warning::Secret NETCINE_GOOGLE_SERVICES_JSON ausente; gerando APK R8 sem google-services.json (Firebase opcional, app funciona localmente)."
-            exit 0
-          fi
-          umask 077
-          printf '%s' "$GOOGLE_SERVICES_JSON" > netcine/app/google-services.json
-          test -s netcine/app/google-services.json
-          echo "google-services.json gravado fora do Git."
       - name: Preparar assinatura
         working-directory: .
         env:
@@ -426,6 +437,8 @@ jobs:
           NETCINE_MOVIEBOX_KEY_HEX: ${{ secrets.NETCINE_MOVIEBOX_KEY_HEX }}
           NETCINE_MOVIEBOX_CERT: ${{ secrets.NETCINE_MOVIEBOX_CERT }}
           NETCINE_MOVIEBOX_SALT: ${{ secrets.NETCINE_MOVIEBOX_SALT }}
+          NETCINE_SUPABASE_URL: ${{ vars.NETCINE_SUPABASE_URL }}
+          NETCINE_SUPABASE_ANON_KEY: ${{ vars.NETCINE_SUPABASE_ANON_KEY }}
         run: |
           mkdir -p logs
           set -o pipefail
@@ -466,7 +479,7 @@ jobs:
   # As versões vêm de netcine/gradle.properties e as notas de release-notes/<tag>.md.
   publish:
     name: Publicar lançamento
-    needs: [rust, build, jvm-tests, firebase-tests, emulator-tests, r8-build]
+    needs: [rust, build, jvm-tests, supabase-tests, emulator-tests, r8-build]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:

@@ -603,7 +603,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         ProfilePrefs.bindDirectory(users.directory)
         IconCast.init(app)
         TrailerSound.init(app)
-        // Conta/nuvem: o gerenciador é opcional (sem Firebase configurado, available=false).
+        // Conta/nuvem: o gerenciador é opcional (sem conta na nuvem configurada, available=false).
         val cm = runCatching {
             CloudManager(
                 context = app,

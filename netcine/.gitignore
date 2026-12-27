@@ -6,6 +6,3 @@ local.properties
 core/target/
 app/src/main/jniLibs/
 keystore/
-google-services.json
-.firebase/
-*-debug.log

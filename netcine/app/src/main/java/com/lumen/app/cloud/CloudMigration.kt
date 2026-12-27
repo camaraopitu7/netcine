@@ -221,7 +221,7 @@ object CloudMigrationPlanner {
 }
 
 /**
- * Motor puro da migração consentida. Não conhece Android/Firebase: recebe a porta local,
+ * Motor puro da migração consentida. Não conhece Android/nuvem: recebe a porta local,
  * o gateway e a função de sync de um perfil. Cada transição é persistida; o ciclo é
  * idempotente e retomável, nunca apaga dados locais e nunca vincula sem confirmação.
  */
@@ -659,7 +659,7 @@ class CloudMigrationEngine(
             "network",
             "unavailable",
             "too_many_requests",
-            "firestore_error",
+            "server_error",
         )
     }
 }

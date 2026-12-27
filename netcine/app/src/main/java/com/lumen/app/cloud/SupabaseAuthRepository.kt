@@ -1,0 +1,515 @@
+package com.lumen.app.cloud
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.lumen.app.AppPrefs
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * Conta Supabase Auth (somente e-mail/senha) via REST do GoTrue.
+ *
+ * - Nenhuma senha, e-mail ou token é registrado em log nem incluído nas mensagens
+ *   de erro devolvidas à interface.
+ * - A sessão (access token, refresh token, expiração e dados públicos do usuário)
+ *   fica em SharedPreferences privado do app; o access token é renovado sob demanda
+ *   com um único refresh por vez.
+ * - Suporta servidor com ou sem confirmação de e-mail: quando o cadastro não devolve
+ *   sessão, o e-mail pendente é guardado para permitir reenvio e o usuário confirma
+ *   antes de entrar.
+ * - Exclusão do usuário Auth usa a RPC `cloud_delete_account` (o GoTrue não expõe
+ *   autoexclusão pública); o próprio banco remove `auth.users` e os dados em cascata.
+ */
+internal class SupabaseAuthRepository(
+    context: Context,
+    private val config: SupabaseConfig,
+    sessionName: String = PREFS_NAME,
+    private val http: SupabaseHttpClient = SupabaseHttpClient(config),
+) : CloudAuthRepository {
+
+    private val appContext: Context = context.applicationContext ?: context
+    private val prefs: SharedPreferences = AppPrefs.open(appContext, sessionName)
+    private val stateLock = Any()
+    private val refreshMutex = Mutex()
+    private val listeners = CopyOnWriteArrayList<(CloudSession?) -> Unit>()
+
+    @Volatile
+    private var data: SessionData? = loadSession()
+
+    override val available: Boolean
+        get() = config.isConfigured
+
+    override fun currentSession(): CloudSession? = data?.session
+
+    override val pendingVerificationEmail: String?
+        get() = synchronized(stateLock) {
+            prefs.getString(KEY_PENDING_EMAIL, null)?.takeIf { it.isNotBlank() }
+        }
+
+    override fun addSessionListener(listener: (CloudSession?) -> Unit): () -> Unit {
+        listeners.add(listener)
+        return { listeners.remove(listener) }
+    }
+
+    override suspend fun register(email: String, password: String) {
+        requireAvailable()
+        val clean = requireEmail(email)
+        val res = http.authRequest(
+            "POST",
+            "auth/v1/signup",
+            json = JSONObject().put("email", clean).put("password", password),
+        )
+        if (!res.ok) throw mapAuthError(res)
+        val body = res.json() ?: throw CloudException("auth_error", MSG_GENERIC)
+        val token = body.optString("access_token", "")
+        if (token.isNotEmpty()) {
+            val parsed = parseSession(body)
+            adoptSession(parsed, notify = true)
+            return
+        }
+        // Confirmação de e-mail ativa no servidor: o GoTrue criou o usuário e disparou
+        // o e-mail de confirmação, mas não devolveu sessão.
+        val user = body.optJSONObject("user") ?: body
+        val uid = user.optString("id").ifEmpty { user.optString("sub") }
+        if (uid.isEmpty()) throw CloudException("auth_error", MSG_GENERIC)
+        // Com confirmação ativa o GoTrue pode responder 200 com um usuário "fictício"
+        // (identities vazio) para um e-mail já cadastrado, sem enviar e-mail. O app
+        // mantém o comportamento anterior: informa que o e-mail já está cadastrado.
+        val identities = user.optJSONArray("identities")
+        if (identities != null && identities.length() == 0) {
+            throw CloudException("email_in_use", MSG_EMAIL_IN_USE)
+        }
+        synchronized(stateLock) {
+            prefs.edit().putString(KEY_PENDING_EMAIL, clean).apply()
+        }
+    }
+
+    override suspend fun signIn(email: String, password: String) {
+        requireAvailable()
+        val clean = requireEmail(email)
+        val res = http.authRequest(
+            "POST",
+            "auth/v1/token",
+            query = listOf("grant_type" to "password"),
+            json = JSONObject().put("email", clean).put("password", password),
+        )
+        if (!res.ok) {
+            val error = mapAuthError(res)
+            if (error.code == "email_not_confirmed") {
+                // Mantém o e-mail pendente para a tela oferecer o reenvio do link.
+                synchronized(stateLock) {
+                    prefs.edit().putString(KEY_PENDING_EMAIL, clean).apply()
+                }
+            }
+            throw error
+        }
+        val body = res.json() ?: throw CloudException("auth_error", MSG_GENERIC)
+        val parsed = parseSession(body)
+        adoptSession(parsed, notify = true)
+    }
+
+    override suspend fun signOut() {
+        val current = data
+        clearSession(notify = true)
+        if (current != null && config.isConfigured) {
+            // Revogação no servidor é best-effort: a sessão local já foi apagada.
+            runCatching {
+                http.authRequest(
+                    "POST",
+                    "auth/v1/logout",
+                    json = JSONObject(),
+                    bearer = current.accessToken,
+                )
+            }
+        }
+    }
+
+    override suspend fun sendPasswordReset(email: String) {
+        requireAvailable()
+        val clean = requireEmail(email)
+        val res = http.authRequest(
+            "POST",
+            "auth/v1/recover",
+            json = JSONObject().put("email", clean),
+        )
+        if (res.ok) return
+        // Anti-enumeração: conta inexistente responde como sucesso.
+        val code = errorCode(res)
+        if (res.code == 404 || code == "user_not_found" || code == "email_not_found") return
+        throw mapAuthError(res)
+    }
+
+    override suspend fun sendVerificationEmail() {
+        requireAvailable()
+        val email = data?.session?.email?.takeIf { it.isNotBlank() }
+            ?: pendingVerificationEmail
+            ?: throw CloudException("not_signed_in", MSG_NOT_SIGNED_IN)
+        val res = http.authRequest(
+            "POST",
+            "auth/v1/resend",
+            json = JSONObject().put("type", "signup").put("email", email),
+        )
+        if (!res.ok) throw mapAuthError(res)
+    }
+
+    override suspend fun reloadSession(): CloudSession? {
+        requireAvailable()
+        val current = data ?: return null
+        val res = authorizedRequest { token ->
+            http.authRequest("GET", "auth/v1/user", bearer = token)
+        }
+        if (res.code == 401 || res.code == 403 || res.code == 404) {
+            clearSession(notify = true)
+            return null
+        }
+        if (!res.ok) throw mapAuthError(res)
+        val user = res.json() ?: throw CloudException("auth_error", MSG_GENERIC)
+        val uid = user.optString("id").ifEmpty { user.optString("sub") }
+        if (uid.isEmpty() || uid != current.uid) {
+            clearSession(notify = true)
+            return null
+        }
+        val email = user.optString("email", "").takeIf { it.isNotEmpty() } ?: current.session.email
+        val verified = isEmailVerified(user)
+        val updated = current.copy(session = current.session.copy(email = email, emailVerified = verified))
+        if (updated != current) adoptSession(updated, notify = true)
+        return updated.session
+    }
+
+    override suspend fun reauthenticate(email: String, password: String) {
+        requireAvailable()
+        val current = data ?: throw CloudException("not_signed_in", MSG_NOT_SIGNED_IN)
+        val clean = requireEmail(email)
+        val res = http.authRequest(
+            "POST",
+            "auth/v1/token",
+            query = listOf("grant_type" to "password"),
+            json = JSONObject().put("email", clean).put("password", password),
+        )
+        if (!res.ok) throw mapAuthError(res)
+        val body = res.json() ?: throw CloudException("auth_error", MSG_GENERIC)
+        val fresh = parseSession(body)
+        // Credenciais de outra conta nunca substituem a sessão atual.
+        if (fresh.uid != current.uid) throw CloudException("invalid_credentials", MSG_BAD_CREDENTIALS)
+        adoptSession(fresh, notify = true)
+    }
+
+    override suspend fun deleteAuthUser() {
+        requireAvailable()
+        val current = data ?: throw CloudException("not_signed_in", MSG_NOT_SIGNED_IN)
+        val res = authorizedRpc("cloud_delete_account", JSONObject())
+        if (res.code == 401) {
+            clearSession(notify = true)
+            throw CloudException("session_expired", MSG_SESSION_EXPIRED)
+        }
+        if (!res.ok) throw mapRestError(res)
+        if (data?.uid == current.uid) clearSession(notify = true)
+    }
+
+    // ---------------------------------------------------------------- tokens (gateway)
+
+    /**
+     * Executa uma chamada REST autenticada com o access token atual; em 401 renova o
+     * token uma vez e repete. Se a sessão não puder mais ser renovada, encerra a sessão
+     * local e lança `session_expired`.
+     */
+    internal suspend fun authorizedRequest(block: suspend (String) -> HttpResult): HttpResult {
+        requireAvailable()
+        val token = accessToken(forceRefresh = false)
+        val first = block(token)
+        if (first.code != 401) return first
+        val refreshed = try {
+            accessToken(forceRefresh = true, staleToken = token)
+        } catch (e: CloudException) {
+            if (e.code == "network" || e.code == "unavailable" || e.code == "too_many_requests") throw e
+            clearSession(notify = true)
+            throw CloudException("session_expired", MSG_SESSION_EXPIRED)
+        }
+        if (refreshed == token) {
+            clearSession(notify = true)
+            throw CloudException("session_expired", MSG_SESSION_EXPIRED)
+        }
+        val second = block(refreshed)
+        if (second.code == 401) {
+            clearSession(notify = true)
+            throw CloudException("session_expired", MSG_SESSION_EXPIRED)
+        }
+        return second
+    }
+
+    private suspend fun authorizedRpc(name: String, body: JSONObject): HttpResult =
+        authorizedRequest { token ->
+            http.restRequest(
+                "POST",
+                "rest/v1/rpc/$name",
+                accessToken = token,
+                json = body,
+                hasBody = true,
+            )
+        }
+
+    private suspend fun accessToken(forceRefresh: Boolean, staleToken: String? = null): String {
+        val current = data ?: throw CloudException("session_expired", MSG_SESSION_EXPIRED)
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && current.expiresAt > now + REFRESH_MARGIN_MS) return current.accessToken
+        return refreshMutex.withLock {
+            val latest = data ?: throw CloudException("session_expired", MSG_SESSION_EXPIRED)
+            if (forceRefresh && staleToken != null && latest.accessToken != staleToken) {
+                return@withLock latest.accessToken
+            }
+            if (!forceRefresh && latest.expiresAt > System.currentTimeMillis() + REFRESH_MARGIN_MS) {
+                return@withLock latest.accessToken
+            }
+            refreshTokens(latest)
+        }
+    }
+
+    private suspend fun refreshTokens(latest: SessionData): String {
+        if (latest.refreshToken.isEmpty()) {
+            clearSession(notify = true)
+            throw CloudException("session_expired", MSG_SESSION_EXPIRED)
+        }
+        val res = http.authRequest(
+            "POST",
+            "auth/v1/token",
+            query = listOf("grant_type" to "refresh_token"),
+            json = JSONObject().put("refresh_token", latest.refreshToken),
+        )
+        if (!res.ok) {
+            val code = errorCode(res)
+            // Token de refresh inválido/revogado/expirado: sessão acabou.
+            if (res.code == 400 || res.code == 401 || res.code == 403 || res.code == 404 ||
+                code == "invalid_grant" || code == "refresh_token_not_found" ||
+                code == "refresh_token_already_used" || code == "session_not_found"
+            ) {
+                clearSession(notify = true)
+                throw CloudException("session_expired", MSG_SESSION_EXPIRED)
+            }
+            throw mapAuthError(res)
+        }
+        val body = res.json() ?: throw CloudException("auth_error", MSG_GENERIC)
+        val parsed = parseSession(body)
+        if (parsed.uid != latest.uid) {
+            clearSession(notify = true)
+            throw CloudException("session_expired", MSG_SESSION_EXPIRED)
+        }
+        adoptSession(parsed, notify = true)
+        return parsed.accessToken
+    }
+
+    // ---------------------------------------------------------------- sessão
+
+    private fun requireAvailable() {
+        if (!config.isConfigured) throw CloudException("unavailable", MSG_UNAVAILABLE)
+    }
+
+    /** Validação básica de e-mail; não altera maiúsculas/minúsculas do endereço. */
+    private fun requireEmail(raw: String): String {
+        val clean = raw.trim()
+        if (!EMAIL_RE.matches(clean)) throw CloudException("invalid_email", MSG_INVALID_EMAIL)
+        return clean
+    }
+
+    private fun parseSession(body: JSONObject): SessionData {
+        val access = body.optString("access_token", "")
+        val refresh = body.optString("refresh_token", "")
+        val user = body.optJSONObject("user") ?: body.optJSONObject("session")?.optJSONObject("user")
+            ?: throw CloudException("auth_error", MSG_GENERIC)
+        val uid = user.optString("id", "").ifEmpty { user.optString("sub", "") }
+        if (access.isEmpty() || refresh.isEmpty() || uid.isEmpty()) {
+            throw CloudException("auth_error", MSG_GENERIC)
+        }
+        val email = user.optString("email", "").takeIf { it.isNotEmpty() }
+        val expiresIn = body.optLong("expires_in", 3600L).coerceAtLeast(30L)
+        val expiresAtSec = body.optLong("expires_at", 0L)
+        val expiresAt = if (expiresAtSec > 0L) expiresAtSec * 1000L
+        else System.currentTimeMillis() + expiresIn * 1000L
+        val session = CloudSession(uid = uid, email = email, emailVerified = isEmailVerified(user))
+        return SessionData(access, refresh, expiresAt, session)
+    }
+
+    private fun isEmailVerified(user: JSONObject): Boolean {
+        val confirmed = user.opt("email_confirmed_at") as? String
+            ?: user.opt("confirmed_at") as? String
+        return !confirmed.isNullOrBlank()
+    }
+
+    private fun adoptSession(next: SessionData, notify: Boolean) {
+        synchronized(stateLock) {
+            data = next
+            val editor = prefs.edit()
+                .putString(KEY_ACCESS, next.accessToken)
+                .putString(KEY_REFRESH, next.refreshToken)
+                .putLong(KEY_EXPIRES_AT, next.expiresAt)
+                .putString(KEY_UID, next.uid)
+                .putBoolean(KEY_VERIFIED, next.session.emailVerified)
+                .remove(KEY_PENDING_EMAIL)
+            val email = next.session.email
+            if (email != null) editor.putString(KEY_EMAIL, email) else editor.remove(KEY_EMAIL)
+            editor.apply()
+        }
+        if (notify) notifyListeners(next.session)
+    }
+
+    private fun clearSession(notify: Boolean) {
+        val had = data != null
+        synchronized(stateLock) {
+            data = null
+            prefs.edit()
+                .remove(KEY_ACCESS)
+                .remove(KEY_REFRESH)
+                .remove(KEY_EXPIRES_AT)
+                .remove(KEY_UID)
+                .remove(KEY_EMAIL)
+                .remove(KEY_VERIFIED)
+                .remove(KEY_PENDING_EMAIL)
+                .apply()
+        }
+        if (notify && had) notifyListeners(null)
+    }
+
+    private fun notifyListeners(session: CloudSession?) {
+        for (listener in listeners) {
+            runCatching { listener(session) }
+        }
+    }
+
+    private fun loadSession(): SessionData? {
+        val access = prefs.getString(KEY_ACCESS, null).orEmpty()
+        val refresh = prefs.getString(KEY_REFRESH, null).orEmpty()
+        val uid = prefs.getString(KEY_UID, null).orEmpty()
+        if (access.isEmpty() || refresh.isEmpty() || uid.isEmpty()) return null
+        val session = CloudSession(
+            uid = uid,
+            email = prefs.getString(KEY_EMAIL, null),
+            emailVerified = prefs.getBoolean(KEY_VERIFIED, false),
+        )
+        return SessionData(
+            accessToken = access,
+            refreshToken = refresh,
+            expiresAt = prefs.getLong(KEY_EXPIRES_AT, 0L),
+            session = session,
+        )
+    }
+
+    // ---------------------------------------------------------------- erros HTTP
+
+    private fun errorCode(res: HttpResult): String {
+        val json = res.json() ?: return ""
+        val errorCode = json.optString("error_code", "")
+        if (errorCode.isNotEmpty()) return errorCode
+        val error = json.optString("error", "")
+        if (error.isNotEmpty() && error != "invalid_grant") return error
+        val code = json.optString("code", "")
+        return if (code.all { it.isDigit() }) error else code
+    }
+
+    private fun errorText(res: HttpResult): String {
+        val json = res.json() ?: return ""
+        return listOf("msg", "error_description", "message")
+            .mapNotNull { json.optString(it, "").takeIf { s -> s.isNotBlank() } }
+            .joinToString(" ")
+    }
+
+    private fun mapAuthError(res: HttpResult): CloudException {
+        val code = errorCode(res)
+        val text = errorText(res)
+        val raw = (code + " " + text).lowercase()
+        if (res.code == 429 || raw.contains("rate_limit") || raw.contains("too many")) {
+            return CloudException("too_many_requests", MSG_TOO_MANY)
+        }
+        if (res.code in 500..599) return CloudException("unavailable", MSG_UNAVAILABLE)
+        return when {
+            code == "invalid_credentials" || code == "invalid_grant" ||
+                text.contains("invalid login credentials", ignoreCase = true) ->
+                CloudException("invalid_credentials", MSG_BAD_CREDENTIALS)
+            code == "email_not_confirmed" || raw.contains("email not confirmed") ->
+                CloudException("email_not_confirmed", MSG_EMAIL_NOT_CONFIRMED)
+            code == "user_already_exists" || code == "email_exists" ||
+                raw.contains("already registered") || raw.contains("already been registered") ->
+                CloudException("email_in_use", MSG_EMAIL_IN_USE)
+            code == "weak_password" || raw.contains("password should be") ->
+                CloudException("weak_password", MSG_WEAK_PASSWORD)
+            code == "email_address_invalid" ||
+                (code == "validation_failed" && raw.contains("email")) ||
+                raw.contains("unable to validate email") ->
+                CloudException("invalid_email", MSG_INVALID_EMAIL)
+            code == "signup_disabled" || code == "email_provider_disabled" ||
+                code == "provider_disabled" ->
+                CloudException("operation_not_allowed", MSG_OPERATION_NOT_ALLOWED)
+            code == "user_banned" -> CloudException("user_disabled", MSG_USER_DISABLED)
+            code == "reauthentication_needed" -> CloudException("requires_recent_login", MSG_RECENT_LOGIN)
+            code == "session_not_found" || res.code == 401 ||
+                raw.contains("jwt expired") || raw.contains("invalid claim") ->
+                CloudException("session_expired", MSG_SESSION_EXPIRED)
+            code == "user_not_found" -> CloudException("auth_error", MSG_GENERIC)
+            else -> CloudException("auth_error", MSG_GENERIC)
+        }
+    }
+
+    private fun mapRestError(res: HttpResult): CloudException {
+        val json = res.json()
+        val message = json?.optString("message", "").orEmpty()
+        val code = json?.optString("code", "").orEmpty()
+        return when {
+            res.code == 429 -> CloudException("too_many_requests", MSG_TOO_MANY)
+            message == "permission_denied" || code == "42501" || res.code == 403 ->
+                CloudException("permission_denied", MSG_PERMISSION_DENIED)
+            message == "invalid_data" -> CloudException("invalid_data", MSG_INVALID_DATA)
+            message == "remote_schema" -> CloudException("remote_schema", MSG_UNKNOWN_SCHEMA)
+            message == "invalid_profile" -> CloudException("invalid_profile", MSG_INVALID_PROFILE)
+            message == "invalid_device" -> CloudException("invalid_device", MSG_INVALID_DEVICE)
+            res.code == 401 -> CloudException("session_expired", MSG_SESSION_EXPIRED)
+            else -> CloudException("server_error", MSG_GENERIC)
+        }
+    }
+
+    private data class SessionData(
+        val accessToken: String,
+        val refreshToken: String,
+        val expiresAt: Long,
+        val session: CloudSession,
+    ) {
+        val uid: String get() = session.uid
+    }
+
+    companion object {
+        const val PREFS_NAME = "netcine_supabase_session"
+
+        private const val KEY_ACCESS = "access_token"
+        private const val KEY_REFRESH = "refresh_token"
+        private const val KEY_EXPIRES_AT = "expires_at"
+        private const val KEY_UID = "uid"
+        private const val KEY_EMAIL = "email"
+        private const val KEY_VERIFIED = "email_verified"
+        private const val KEY_PENDING_EMAIL = "pending_email"
+
+        private const val REFRESH_MARGIN_MS = 60_000L
+
+        val EMAIL_RE = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
+
+        const val MSG_GENERIC = "Não foi possível concluir a operação. Tente novamente."
+        const val MSG_UNAVAILABLE = "Conta na nuvem indisponível neste aparelho."
+        const val MSG_NOT_SIGNED_IN = "Entre na sua conta primeiro."
+        const val MSG_INVALID_EMAIL = "E-mail inválido."
+        const val MSG_BAD_CREDENTIALS = "E-mail ou senha incorretos."
+        const val MSG_EMAIL_IN_USE = "Este e-mail já está cadastrado."
+        const val MSG_WEAK_PASSWORD = "Senha muito fraca. Use pelo menos 6 caracteres."
+        const val MSG_EMAIL_NOT_CONFIRMED =
+            "Confirme seu e-mail antes de entrar. Abra o link enviado para sua caixa de entrada."
+        const val MSG_TOO_MANY = "Muitas tentativas. Aguarde alguns minutos e tente novamente."
+        const val MSG_RECENT_LOGIN = "Faça login novamente para continuar."
+        const val MSG_OPERATION_NOT_ALLOWED = "Operação não permitida no momento."
+        const val MSG_NETWORK = "Sem conexão com a internet. Tente novamente."
+        const val MSG_USER_DISABLED = "Esta conta está desativada."
+        const val MSG_SESSION_EXPIRED = "Sua sessão expirou. Entre novamente para continuar."
+        const val MSG_PERMISSION_DENIED = "Sem permissão para acessar os dados desta conta."
+        const val MSG_INVALID_DATA = "Dados locais inválidos para sincronizar."
+        const val MSG_UNKNOWN_SCHEMA =
+            "Há dados da conta em um formato mais novo ou inválido. Atualize o app; nada foi sobrescrito."
+        const val MSG_INVALID_PROFILE = "Perfil inválido."
+        const val MSG_INVALID_DEVICE = "Dados do dispositivo inválidos."
+    }
+}

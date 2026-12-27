@@ -85,7 +85,7 @@ private fun CloudUnavailableCard() {
     AccountCard("Conta na nuvem") {
         Text("Conta na nuvem indisponível neste build", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
         Text(
-            "Este aplicativo foi compilado sem a configuração do Firebase. Tudo continua funcionando " +
+            "Este aplicativo foi compilado sem a configuração da conta na nuvem. Tudo continua funcionando " +
                 "e seus perfis, listas, histórico e preferências ficam guardados só neste aparelho.",
             color = Muted,
             fontSize = 13.sp,
@@ -111,6 +111,22 @@ private fun SignedOutCard(cloud: CloudManager) {
             fontSize = 13.sp,
             lineHeight = 18.sp,
         )
+        val pendingEmail = cloud.pendingVerificationEmail
+        if (pendingEmail != null && cloud.session == null) {
+            Text(
+                "Falta confirmar o e-mail $pendingEmail. Abra o link enviado e depois entre na conta. " +
+                    "Se não encontrou, peça para reenviar.",
+                color = Muted,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+            )
+            AccountButton(
+                text = if (busy) "Enviando..." else "Reenviar e-mail de confirmação",
+                onClick = { cloud.resendVerification() },
+                enabled = !busy && !cloud.busy,
+                primary = false,
+            )
+        }
         when (mode) {
             AuthMode.SignIn -> {
                 AccountTextField(
