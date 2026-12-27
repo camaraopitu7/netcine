@@ -73,8 +73,21 @@ class AddonHealthPolicyTest {
         assertTrue(SpeedTuning.DIRECT_WAIT_MS <= 1_500L)
         assertTrue(SpeedTuning.QUALITY_WAIT_MS <= 1_000L)
         assertEquals(900L, SpeedTuning.DUB_WAIT_MS)
-        assertEquals(1_200L, SpeedTuning.DIRECT_WAIT_MS)
-        assertEquals(900L, SpeedTuning.QUALITY_WAIT_MS)
+        assertEquals(600L, SpeedTuning.DIRECT_WAIT_MS)
+        assertEquals(450L, SpeedTuning.QUALITY_WAIT_MS)
+    }
+
+    @Test
+    fun directSourceOnPreferredQualityStartsWithoutWaiting() {
+        assertEquals(0L, StreamWaitPolicy.waitMs(1, directAny = true, directMeetsFloor = true, onlyTorrents = false))
+        // Fonte em qualidade baixa ainda espera um instante por 720p/1080p/4K.
+        assertEquals(StreamWaitPolicy.LOW_QUALITY_WAIT_MS, StreamWaitPolicy.waitMs(1, directAny = true, directMeetsFloor = false, onlyTorrents = false))
+        // Só torrents: espera curta por um link direto.
+        assertEquals(StreamWaitPolicy.TORRENT_ONLY_WAIT_MS, StreamWaitPolicy.waitMs(1, directAny = false, directMeetsFloor = false, onlyTorrents = true))
+        // Só fonte em outro idioma (sem dublagem): mantém a espera de idioma.
+        assertEquals(StreamWaitPolicy.LANGUAGE_WAIT_MS, StreamWaitPolicy.waitMs(1, directAny = false, directMeetsFloor = false, onlyTorrents = false))
+        // Lote sem nada tocável (ex.: só CAM): espera curta por uma fonte válida.
+        assertEquals(StreamWaitPolicy.NO_PLAYABLE_WAIT_MS, StreamWaitPolicy.waitMs(0, directAny = false, directMeetsFloor = false, onlyTorrents = false))
     }
 }
 
@@ -116,6 +129,8 @@ class CachePolicyTest {
         assertTrue(SpeedTuning.trailerListCache.maxStaleMs > SpeedTuning.trailerListCache.hardTtlMs)
         assertEquals(CacheVerdict.FRESH, SpeedTuning.catalogCache.verdict(60_000))
         assertTrue(SpeedTuning.catalogCache.needsRefresh(10 * 60_000L))
+        assertEquals(CacheVerdict.FRESH, SpeedTuning.manifestCache.verdict(10 * 60_000L))
+        assertTrue(SpeedTuning.manifestCache.needsRefresh(2 * 3600_000L))
     }
 }
 

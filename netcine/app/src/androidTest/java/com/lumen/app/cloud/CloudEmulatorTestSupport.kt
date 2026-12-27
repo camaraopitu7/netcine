@@ -16,8 +16,10 @@ import com.lumen.app.UserData
 import com.lumen.app.UserStore
 import com.lumen.app.WatchEntry
 import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertTrue
@@ -165,6 +167,24 @@ internal object CloudEmu {
     }
 
     fun defaultPassword(): String = PASSWORD
+
+    /**
+     * Marca a conta como verificada no Auth Emulator (endpoint administrativo com
+     * `Bearer owner`, exclusivo do emulador). As regras do Firestore e o app exigem
+     * `email_verified == true`; sem isso o sync é bloqueado como deve ser.
+     */
+    fun verifyAccount(uid: String) {
+        val url = "http://$host:$authPort/identitytoolkit.googleapis.com/v1/projects/$PROJECT_ID/accounts:update?key=$DEMO_API_KEY"
+        val body = JSONObject().put("localId", uid).put("emailVerified", true).toString()
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer owner")
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        http.newCall(request).execute().use { resp ->
+            assertTrue("não foi possível verificar a conta de teste no emulador (HTTP ${resp.code})", resp.isSuccessful)
+        }
+    }
 
     // ---------------------------------------------------------------- fixtures de perfil
 

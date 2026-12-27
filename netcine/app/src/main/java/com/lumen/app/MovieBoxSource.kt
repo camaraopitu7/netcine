@@ -945,5 +945,30 @@ object MovieBoxSource {
             .put("title", m.title)
             .put("at", m.at)
         prefs?.edit()?.putString(MATCH_PREFIX + baseKey, o.toString())?.apply()
+        if (memMatches.size > 300) pruneMatches()
+    }
+
+    /** Remove matches vencidos (memória e prefs) para as chaves `mbm::` não crescerem sem limite. */
+    private fun pruneMatches() {
+        val now = System.currentTimeMillis()
+        val cutoff = now - MATCH_TTL_MS
+        memMatches.keys.toList().forEach { k ->
+            if (now - (memMatches[k]?.at ?: 0L) > MATCH_TTL_MS) memMatches.remove(k)
+        }
+        val p = prefs ?: return
+        runCatching {
+            val ed = p.edit()
+            var changed = false
+            for (k in p.all.keys) {
+                if (!k.startsWith(MATCH_PREFIX)) continue
+                val raw = p.getString(k, null) ?: continue
+                val at = runCatching { JSONObject(raw).optLong("at", 0L) }.getOrDefault(0L)
+                if (at <= 0L || at < cutoff) {
+                    ed.remove(k)
+                    changed = true
+                }
+            }
+            if (changed) ed.apply()
+        }
     }
 }

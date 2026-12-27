@@ -525,7 +525,7 @@ private fun PickerTitleLogo(
     Box(modifier.fillMaxWidth().heightIn(min = 34.dp, max = 44.dp), contentAlignment = Alignment.CenterStart) {
         if (logoUrl != null && !failed) {
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(logoUrl).crossfade(true).build(),
+                model = ImageRequest.Builder(LocalContext.current).data(logoUrl).build(),
                 contentDescription = title,
                 contentScale = ContentScale.Fit,
                 alignment = Alignment.CenterStart,
@@ -582,7 +582,6 @@ private fun CharacterTile(
         AsyncImage(
             model = ImageRequest.Builder(LocalContext.current)
                 .data(character.url)
-                .crossfade(true)
                 .build(),
             contentDescription = character.name,
             contentScale = ContentScale.Crop,

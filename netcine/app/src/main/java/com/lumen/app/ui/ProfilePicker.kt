@@ -122,9 +122,12 @@ private sealed class PickerDialog {
 
 private val AVATAR = 78.dp
 
-/** A abertura espera a primeira capa aparecer (no máximo uns 2 s) para a tela de perfis não abrir preta. */
+/** A abertura espera a primeira capa aparecer (no máximo alguns instantes) para a tela de perfis não abrir preta. */
 object StartupGate {
     var bannerReady by mutableStateOf(false)
+
+    /** Chamado a cada abertura nova do app: a espera da capa volta a valer só nesta sessão. */
+    fun reset() { bannerReady = false }
 }
 
 private val Soft = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
@@ -185,7 +188,7 @@ private fun bannerQuality(m: Meta): Int {
     return s
 }
 
-private fun pickBanners(rows: List<HomeRow>, day: Long): List<Meta> {
+internal fun pickBanners(rows: List<HomeRow>, day: Long): List<Meta> {
     fun key(m: Meta) = SearchRank.norm(m.name).ifEmpty { m.id }
     fun daily(m: Meta): Long = ((m.id.hashCode().toLong() * 31 + day) * 2654435761L) and 0xffffL
     fun choose(pool: List<Meta>): List<Meta> {
@@ -227,7 +230,7 @@ private fun pickBanners(rows: List<HomeRow>, day: Long): List<Meta> {
  * Guarda as capas da última vez em que o catálogo carregou, para a tela de escolha de perfil
  * já abrir com imagens de verdade assim que o app inicia, antes da internet responder.
  */
-private object BannerStore {
+internal object BannerStore {
     private const val PREFS = "netcine_picker"
     private const val KEY = "banners_v2"
 
@@ -280,6 +283,15 @@ private object BannerStore {
                 .edit().putString(KEY, arr.toString()).apply()
         } catch (_: Throwable) {
         }
+    }
+}
+
+/** Atualiza em segundo plano as capas da próxima abertura com os catálogos recém-carregados. */
+internal fun updateBannerStore(ctx: Context, rows: List<HomeRow>) {
+    if (BuildConfig.TV || rows.isEmpty()) return
+    runCatching {
+        val picked = pickBanners(rows, System.currentTimeMillis() / 86_400_000L)
+        if (picked.isNotEmpty()) BannerStore.save(ctx, picked)
     }
 }
 
@@ -363,8 +375,15 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     val seed = remember { Random(System.nanoTime()) }
     var idx by remember { mutableStateOf(0) }
     // Na televisão a tela de perfis é fundo preto liso: nada de capas atrás dos perfis.
-    var banners by remember {
-        mutableStateOf(if (BuildConfig.TV) emptyList() else BannerStore.load(ctx).shuffled(seed))
+    var banners by remember { mutableStateOf(emptyList<Meta>()) }
+    // Ler e decodificar o JSON guardado fica fora da thread principal: a abertura não espera por ele.
+    LaunchedEffect(Unit) {
+        if (BuildConfig.TV) return@LaunchedEffect
+        val stored = withContext(Dispatchers.IO) { BannerStore.load(ctx) }
+        if (stored.isNotEmpty() && banners.isEmpty() && chosen == null) {
+            banners = stored.shuffled(seed)
+            idx = 0
+        }
     }
     // A escolha das capas varre todos os catálogos e normaliza URLs: fica fora da
     // thread principal para não disputar CPU com a abertura e a primeira capa.

@@ -334,7 +334,7 @@ private fun HistoryPage(vm: AppViewModel) {
                 Box(Modifier.width(120.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp))) {
                     Cover(
                         e.background, vm.title(e.name, e.id), Modifier.fillMaxSize(),
-                        fallbackUrl = Artwork.poster(e.poster), id = e.id, kind = "background",
+                        fallbackUrl = Artwork.poster(e.poster), id = e.id, kind = "thumb",
                     )
                     ProgressLine(if (e.done) 1f else frac, Modifier.align(Alignment.BottomCenter))
                 }

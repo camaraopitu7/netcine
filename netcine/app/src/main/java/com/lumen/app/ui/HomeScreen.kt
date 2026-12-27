@@ -82,29 +82,38 @@ fun HomeScreen(vm: AppViewModel) {
     // linha que carregava já trocava o título em cena e a abertura parecia quebrada.
     // O destaque e as sugestões ficam no ViewModel: trocar de aba não recria
     // a abertura nem apaga a linha "Porque você...".
-    LaunchedEffect(ranked, rows, vm.homeLoading, vm.homeFeedReady, hasTaste) {
-        if (vm.homeLoading || (!vm.homeFeedReady && catalogRows.isNotEmpty())) return@LaunchedEffect
+    // Enquanto o feed curado não está pronto, as linhas já guardadas/em cache aparecem
+    // na hora (dados locais primeiro); quando a curadoria termina, o feed a substitui.
+    val feedRows = remember(rows, catalogRows, vm.homeFeedReady) {
+        if (rows.isNotEmpty() || vm.homeFeedReady) rows else catalogRows
+    }
+    LaunchedEffect(feedRows, ranked, vm.homeLoading, vm.homeFeedReady, hasTaste) {
+        if (feedRows.isEmpty() && ranked.isEmpty()) return@LaunchedEffect
         // Perfil novo: o destaque é o primeiro título real de "Em alta".
         // Com sinais de gosto: o primeiro das escolhas personalizadas.
         val pick = if (!hasTaste) {
-            rows.firstOrNull { HomeCurator.isTrending(it) }
+            feedRows.firstOrNull { HomeCurator.isTrending(it) }
                 ?.items?.firstOrNull { !Artwork.isChannel(it) }
-                ?: rows.firstNotNullOfOrNull { row -> row.items.firstOrNull { !Artwork.isChannel(it) } }
+                ?: feedRows.firstNotNullOfOrNull { row -> row.items.firstOrNull { !Artwork.isChannel(it) } }
                 ?: ranked.firstOrNull { !Artwork.isChannel(it) }
         } else {
             // O destaque precisa de um fundo bonito de verdade: nada de canal de TV nem capa só vertical.
             ranked.firstOrNull { !Artwork.isChannel(it) && !it.background.isNullOrBlank() }
                 ?: ranked.firstOrNull { !Artwork.isChannel(it) && (it.poster != null || it.background != null) }
                 ?: ranked.firstOrNull()
+                ?: feedRows.firstOrNull { HomeCurator.isTrending(it) }
+                    ?.items?.firstOrNull { !Artwork.isChannel(it) }
+                ?: feedRows.firstNotNullOfOrNull { row -> row.items.firstOrNull { !Artwork.isChannel(it) } }
         }
-        if (pick != null) vm.updateHomeHero(pick)
+        if (pick != null) {
+            val settled = !vm.homeLoading && (vm.homeFeedReady || feedRows.isEmpty())
+            // Com a Home já carregando em segundo plano, não troca o destaque já visível a cada lote.
+            if (vm.homeHero == null || settled) vm.updateHomeHero(pick)
+        }
     }
     val featured = vm.homeHero?.takeIf { vm.allowsMeta(it) }
     val tint = featured?.let { hueColor(it.name, 0.25f) } ?: Color.Black
     val filter = vm.homeFilter
-    // Primeira abertura: enquanto os catálogos/feed não chegam, mostra o esqueleto da
-    // tela em vez de meia tela com uma rodinha no fim (o "Início bugado").
-    val initial = vm.homeLoading || (!vm.homeFeedReady && catalogRows.isNotEmpty())
 
     // Estas contas varrem histórico e catálogos: antes rodavam a cada recomposição
     // dentro da lista (travando a rolagem); agora só quando os dados mudam.
@@ -131,9 +140,9 @@ fun HomeScreen(vm: AppViewModel) {
     val contUnique = remember(cont) { cont.distinctBy { it.key } }
     // Fileiras podem repetir o mesmo título (catálogos diferentes). A chave ganha um
     // sufixo por ocorrência para a LazyColumn não descartar nenhuma delas.
-    val rowKeys = remember(rows) {
+    val rowKeys = remember(feedRows) {
         val seen = HashMap<String, Int>()
-        rows.map { row ->
+        feedRows.map { row ->
             val n = (seen[row.title] ?: 0) + 1
             seen[row.title] = n
             (row.title + "#" + n) to row
@@ -146,6 +155,8 @@ fun HomeScreen(vm: AppViewModel) {
             else -> pool.filter { it.type == filter }
         }
     }
+    // Dividir em linhas da grade é barato, mas não precisa ser refeito a cada recomposição.
+    val gridChunks = remember(shown) { shown.chunked(if (BuildConfig.TV) 6 else 3) }
     val sim = vm.homeSimilar
     LaunchedEffect(lw, pool) {
         if (lw == null) {
@@ -154,7 +165,7 @@ fun HomeScreen(vm: AppViewModel) {
             vm.updateHomeSimilar(withContext(Dispatchers.Default) { Recs.similar(lw.toMeta(), pool, alreadyUnique = true) })
         }
     }
-    HomePreload(rows, ranked)
+    HomePreload(feedRows, ranked)
 
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxWidth().height(260.dp).background(Brush.verticalGradient(listOf(tint, Color.Black))))
@@ -189,14 +200,13 @@ fun HomeScreen(vm: AppViewModel) {
                 }
             }
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 130.dp)) {
-            if (initial) {
-                item { HomeSkeleton() }
-            } else {
-            item { Chips(vm) }
+            // A estrutura (cabeçalho/abas e o que já existe localmente) aparece na hora;
+            // só os blocos sem dados ainda mostram esqueleto, sem esconder a Home inteira.
+            item(key = "chips") { Chips(vm) }
 
             if (filter != null) {
-                item {
-                    if (shown.isEmpty()) {
+                if (shown.isEmpty() && !vm.homeLoading) {
+                    item(key = "grid_empty") {
                         Text(
                             if (filter == "list") "Sua lista está vazia. Toque em “Minha lista” em qualquer título."
                             else "Nada para mostrar ainda.",
@@ -204,13 +214,16 @@ fun HomeScreen(vm: AppViewModel) {
                         )
                     }
                 }
-                gridRows(shown, vm)
+                gridRows(gridChunks, vm)
             } else {
-                item { if (featured != null) HeroCard(featured, vm) }
+                when {
+                    featured != null -> item(key = "hero") { HeroCard(featured, vm) }
+                    vm.homeLoading || !vm.homeFeedReady -> item(key = "hero_loading") { HeroSkeleton() }
+                }
 
                 if (cont.isNotEmpty()) {
-                    item { SectionTitle("Continuar assistindo") }
-                    item {
+                    item(key = "continue_title") { SectionTitle("Continuar assistindo") }
+                    item(key = "continue_row") {
                         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(contUnique, key = { it.key }, contentType = { "continue" }) { e -> ContinueCard(e, vm) }
                         }
@@ -230,13 +243,17 @@ fun HomeScreen(vm: AppViewModel) {
                         item { PosterRow(sim, vm) }
                     }
                 }
-                items(rowKeys, key = { it.first }, contentType = { "row" }) { (_, row) ->
-                    Column {
-                        SectionTitle(row.title)
-                        PosterRow(row.items, vm)
+                if (feedRows.isNotEmpty()) {
+                    items(rowKeys, key = { it.first }, contentType = { "row" }) { (_, row) ->
+                        Column {
+                            SectionTitle(row.title)
+                            PosterRow(row.items, vm)
+                        }
                     }
+                } else if (vm.homeLoading || !vm.homeFeedReady) {
+                    item(key = "rows_loading") { HomeRowsSkeleton() }
                 }
-                if (!vm.homeLoading && vm.homeFeedReady && rows.isEmpty()) item {
+                if (!vm.homeLoading && vm.homeFeedReady && rows.isEmpty() && feedRows.isEmpty()) item(key = "empty") {
                     Text(
                         when {
                             catalogRows.isEmpty() -> "Não consegui carregar os catálogos agora. Os servidores dos add-ons podem estar fora do ar — puxe para atualizar ou instale outro add-on em Minha Netcine > Add-ons."
@@ -248,24 +265,29 @@ fun HomeScreen(vm: AppViewModel) {
                 }
             }
             }
-            }
         }
     }
 }
 
-/** Esqueleto do Início enquanto os primeiros catálogos não chegam. */
+/** Esqueleto só do destaque enquanto nenhum dado local/de rede chegou. */
 @Composable
-private fun HomeSkeleton() {
+private fun HeroSkeleton() {
+    Box(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = if (BuildConfig.TV) 48.dp else 16.dp, vertical = if (BuildConfig.TV) 18.dp else 16.dp)
+            .aspectRatio(if (BuildConfig.TV) 16f / 6.5f else 4f / 5f)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color.White.copy(alpha = 0.055f)),
+    )
+}
+
+/** Esqueleto das primeiras fileiras quando ainda não há catálogo em cache. */
+@Composable
+private fun HomeRowsSkeleton() {
     Column {
         Box(
-            Modifier.fillMaxWidth()
-                .padding(horizontal = if (BuildConfig.TV) 48.dp else 16.dp, vertical = 18.dp)
-                .aspectRatio(if (BuildConfig.TV) 16f / 6.5f else 4f / 5f)
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color.White.copy(alpha = 0.055f)),
-        )
-        Box(
-            Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp).width(150.dp).height(18.dp)
+            Modifier.padding(start = if (BuildConfig.TV) 48.dp else 16.dp, top = 12.dp, bottom = 12.dp)
+                .width(150.dp).height(18.dp)
                 .clip(RoundedCornerShape(4.dp))
                 .background(Color.White.copy(alpha = 0.08f)),
         )
@@ -283,12 +305,11 @@ private fun HomeSkeleton() {
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.gridRows(list: List<Meta>, vm: AppViewModel) {
+private fun androidx.compose.foundation.lazy.LazyListScope.gridRows(chunks: List<List<Meta>>, vm: AppViewModel) {
     // Três colunas feitas com linhas, para continuar dentro da mesma lista rolável.
     // Na televisão cabem seis colunas. A fileira inteira usa uma só geometria
     // (deitada quando canal é maioria): nada de retângulo alto ao lado de um baixo.
     val cols = if (BuildConfig.TV) 6 else 3
-    val chunks = list.chunked(cols)
     items(chunks.size, key = { i -> "grid$i" }, contentType = { "grid" }) { i ->
         val land = chunks[i].count { Artwork.isChannel(it) } > chunks[i].size / 2
         Row(
@@ -501,9 +522,9 @@ private fun ContinueCard(e: WatchEntry, vm: AppViewModel) {
     Column(Modifier.bounceClick { vm.quickPlay(e.toMeta()) }.width(if (BuildConfig.TV) 300.dp else 210.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))) {
             Cover(
-                Artwork.background(e.background) ?: Artwork.poster(e.poster),
+                e.background ?: e.poster,
                 vm.title(e.name, e.id), Modifier.fillMaxSize(),
-                fallbackUrl = Artwork.poster(e.poster), id = e.id, kind = "background",
+                fallbackUrl = Artwork.poster(e.poster), id = e.id, kind = "thumb",
             )
             if (hasArt) Box(Modifier.align(Alignment.Center)) { PlayCircle(40.dp) }
             ProgressLine(frac, Modifier.align(Alignment.BottomCenter))

@@ -1,8 +1,15 @@
 package com.lumen.app
 
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -316,7 +323,11 @@ object AddonApi {
      * Aceita qualquer link de add-on: manifest direto, link stremio:// ou a página
      * do add-on no navegador. Nesse último caso procura o manifest real no HTML.
      */
-    suspend fun fetchManifestWithRaw(rawInput: String): Pair<Addon, String> {
+    suspend fun fetchManifestWithRaw(rawInput: String): Pair<Addon, String> =
+        withContext(Dispatchers.IO) { fetchManifestInner(rawInput) }
+
+    // Download + parse do manifest ficam fora da thread principal (abertura/busca).
+    private suspend fun fetchManifestInner(rawInput: String): Pair<Addon, String> {
         // Só HTTPS público: o link pode vir de fora (stremio://) ou de um HTML salvo.
         val directUrl = AddonUrlPolicy.validateForFetch(normalizeUrl(rawInput))
         val direct = runCatching { Http.get(directUrl) }.getOrNull()
@@ -563,25 +574,64 @@ object AddonApi {
 
     // Guarda o Cinemeta consultado (rápido ou como add-on) para não repetir a
     // mesma chamada ao completar elenco/direção poucos instantes depois.
+    // Também deduplica chamadas simultâneas para o mesmo título (single-flight).
     private val cinemetaCache = java.util.concurrent.ConcurrentHashMap<String, Meta>()
+    private val cinemetaCacheAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val cinemetaInflight = java.util.concurrent.ConcurrentHashMap<String, Deferred<Meta?>>()
+    private val cinemetaScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private const val CINEMETA_TTL_MS = 30 * 60_000L
+
+    private suspend fun awaitCinemeta(d: Deferred<Meta?>): Meta? = try {
+        d.await()
+    } catch (e: CancellationException) {
+        if (!currentCoroutineContext().isActive) throw e
+        null
+    } catch (_: Exception) {
+        null
+    }
 
     /** Metadados completos do Cinemeta pelo id IMDb: caminho rápido para os episódios de uma série. */
     suspend fun cinemetaMeta(type: String, id: String): Meta? =
         withContext(Dispatchers.Default) {
             val key = "$type:$id"
-            cinemetaCache[key]?.let { return@withContext it }
-            runCatching {
-                val body = Http.get("https://v3-cinemeta.strem.io/meta/$type/${pathId(id)}.json", retries = 1)
-                val o = JSONObject(body).optJSONObject("meta") ?: return@runCatching null
-                parseMeta(o, type)?.let { m ->
-                    m.copy(
-                        poster = m.poster?.let { Artwork.poster(it) },
-                        background = m.background?.let { Artwork.background(it) },
-                        logo = m.logo?.let { Artwork.logo(it) },
-                    )
+            val now = System.currentTimeMillis()
+            cinemetaCache[key]?.let { cached ->
+                val at = cinemetaCacheAt[key] ?: 0L
+                if (now - at <= CINEMETA_TTL_MS) return@withContext cached
+            }
+            cinemetaInflight[key]?.let { existing ->
+                return@withContext awaitCinemeta(existing)
+            }
+            val job = cinemetaScope.async { fetchCinemetaMeta(type, id) }
+            val prev = cinemetaInflight.putIfAbsent(key, job)
+            if (prev != null) {
+                job.cancel()
+                return@withContext awaitCinemeta(prev)
+            }
+            job.invokeOnCompletion { cinemetaInflight.remove(key, job) }
+            val fetched = awaitCinemeta(job)
+            if (fetched != null) {
+                if (cinemetaCache.size > 400) {
+                    cinemetaCache.clear()
+                    cinemetaCacheAt.clear()
                 }
-            }.getOrNull()?.also { cinemetaCache[key] = it }
+                cinemetaCache[key] = fetched
+                cinemetaCacheAt[key] = System.currentTimeMillis()
+            }
+            fetched
         }
+
+    private suspend fun fetchCinemetaMeta(type: String, id: String): Meta? = runCatching {
+        val body = Http.get("https://v3-cinemeta.strem.io/meta/$type/${pathId(id)}.json", retries = 1)
+        val o = JSONObject(body).optJSONObject("meta") ?: return@runCatching null
+        parseMeta(o, type)?.let { m ->
+            m.copy(
+                poster = m.poster?.let { Artwork.poster(it) },
+                background = m.background?.let { Artwork.background(it) },
+                logo = m.logo?.let { Artwork.logo(it) },
+            )
+        }
+    }.getOrNull()
 
     /** Monta a URL de um recurso mantendo a configuração que vem depois de "?" no manifest. */
     private fun endpoint(a: Addon, path: String): String {

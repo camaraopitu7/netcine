@@ -96,7 +96,7 @@ private fun NotifRow(vm: AppViewModel, n: NotifItem) {
         ) {
             Cover(
                 n.thumb, vm.title(n.meta).ifBlank { n.title }, Modifier.fillMaxSize(),
-                fallbackUrl = n.meta.poster, id = n.id, kind = "background",
+                fallbackUrl = n.meta.poster, id = n.id, kind = "thumb",
             )
         }
         Column(Modifier.weight(1f).padding(start = 14.dp)) {

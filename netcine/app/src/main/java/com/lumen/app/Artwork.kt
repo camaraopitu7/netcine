@@ -10,7 +10,7 @@ package com.lumen.app
 object Artwork {
     private val TMDB = Regex("^(?:https?:)?//image\\.tmdb\\.org/t/p/[^/]+/(.+)$")
     private val METAHUB = Regex("^(?:https?:)?//(?:images|live)\\.metahub\\.space/(poster|background|logo)/(?:small|medium|large)/([^/]+)/img.*$")
-    private val JUSTWATCH = Regex("^(?:https?:)?//images\\.justwatch\\.com/(poster/[^/]+)/s\\d+(/.*)?$")
+    private val JUSTWATCH = Regex("^(?:https?:)?//images\\.justwatch\\.com/((?:poster|backdrop)/[^/]+)/s\\d+(/.*)?$")
     private val IMDB = Regex("^tt\\d{5,}$")
 
     /** Geometria do cartão de capa: canal de TV usa 16:9; o resto, pôster 2:3. */
@@ -23,6 +23,8 @@ object Artwork {
     fun poster(url: String?): String? = normalize(url, "poster")
     fun background(url: String?): String? = normalize(url, "background")
     fun logo(url: String?): String? = normalize(url, "logo")
+    /** Miniatura 16:9 (episódios, busca, continuar assistindo): não baixa arte em tamanho de fundo. */
+    fun thumb(url: String?): String? = normalize(url, "thumb")
 
     /** Id do IMDb dentro do id do título (tt1234567) ou do episódio (tt1234567:2:5). */
     fun imdbId(id: String?): String? {
@@ -75,7 +77,7 @@ object Artwork {
         add(url)
         add(fallbackUrl)
         val list = when (kind) {
-            "background" -> backgroundFallbacks(id)
+            "background", "thumb" -> backgroundFallbacks(id)
             "logo" -> logoFallbacks(id)
             else -> posterFallbacks(id)
         }
@@ -83,17 +85,20 @@ object Artwork {
         return out
     }
 
-    private fun normalize(raw: String?, kind: String): String? {
+    internal fun normalize(raw: String?, kind: String, tv: Boolean = BuildConfig.TV): String? {
         var u = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         if (u.startsWith("//")) u = "https:$u"
         else if (u.startsWith("http://", true)) u = "https://" + u.substring(7)
 
+        val wide = kind == "background"
+        val thumb = kind == "thumb"
         TMDB.matchEntire(u)?.let { m ->
-            // w500 é nítido nas capas (118 dp) e w1280 nos fundos, sem baixar originais enormes.
-            // Na televisão a capa é bem maior: w780 mantém a imagem nítida de longe.
+            // Tamanho conforme o destino: miniatura/capa w500 no celular e w780 na TV,
+            // fundo w1280. Evita baixar e decodificar originais enormes.
             val size = when {
-                kind == "background" -> "w1280"
-                BuildConfig.TV -> "w780"
+                wide -> "w1280"
+                thumb -> if (tv) "w780" else "w500"
+                tv -> "w780"
                 else -> "w500"
             }
             return "https://image.tmdb.org/t/p/$size/${m.groupValues[1]}"
@@ -105,18 +110,18 @@ object Artwork {
             // Na televisão usa o tamanho grande das capas e dos fundos, para não pixelar na tela grande.
             return when {
                 path == "background" ->
-                    if (BuildConfig.TV) "https://live.metahub.space/background/large/$id/img"
+                    if (tv) "https://live.metahub.space/background/large/$id/img"
                     else "https://live.metahub.space/background/medium/$id/img"
                 path == "logo" -> "https://images.metahub.space/logo/medium/$id/img"
                 else ->
-                    if (BuildConfig.TV) "https://images.metahub.space/poster/large/$id/img"
+                    if (tv) "https://images.metahub.space/poster/large/$id/img"
                     else "https://images.metahub.space/poster/medium/$id/img"
             }
         }
         JUSTWATCH.matchEntire(u)?.let { m ->
-            // s332 era o que vinha no catálogo; s592 deixa a capa nítida na tela do celular.
+            // s332 era o que vinha no catálogo; capas/backdrops maiores só quando o destino pede.
             val tail = m.groupValues[2].ifBlank { "/img" }
-            val size = if (kind == "background" || BuildConfig.TV) "s718" else "s592"
+            val size = if (wide || tv) "s718" else "s592"
             return "https://images.justwatch.com/${m.groupValues[1]}/$size$tail"
         }
         return u

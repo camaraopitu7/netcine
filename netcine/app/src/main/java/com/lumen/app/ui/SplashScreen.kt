@@ -61,6 +61,9 @@ private const val BTT = 3 // base → topo
 private const val SLIDE_MS = 1540f
 private const val TIMELINE_MS = 1860f
 private const val START_SHIFT = 0.43f // deslocamento inicial para a direita (fração da largura)
+// Depois que o logo/vídeo termina, espera no máximo isto pela primeira capa: a imagem
+// remota nunca segura a abertura (a tela de perfis entra com o degradê e a capa chega logo).
+private const val BANNER_GRACE_MS = 450L
 
 private val SlideEase = CubicBezierEasing(0.33f, 0f, 0.25f, 1f)
 private val RevealEase = CubicBezierEasing(0.22f, 0.61f, 0.36f, 1f)
@@ -87,7 +90,7 @@ fun SplashScreen(onHandoff: () -> Unit = {}, onDone: () -> Unit) {
     // Com vídeo: ele termina no logo; segura o último quadro até a primeira capa estar pronta e some.
     LaunchedEffect(introDone) {
         if (!introDone || !hasVideo) return@LaunchedEffect
-        withTimeoutOrNull(2400) { snapshotFlow { StartupGate.bannerReady }.first { it } }
+        withTimeoutOrNull(BANNER_GRACE_MS) { snapshotFlow { StartupGate.bannerReady }.first { it } }
         // TV: a escolha de perfil já começa a entrar enquanto o preto some (cruzamento suave e rápido).
         onHandoff()
         fade.animateTo(0f, tween(380, easing = FastOutSlowInEasing))
@@ -98,8 +101,8 @@ fun SplashScreen(onHandoff: () -> Unit = {}, onDone: () -> Unit) {
         if (hasVideo) return@LaunchedEffect
         delay(60)
         time.animateTo(TIMELINE_MS, tween(TIMELINE_MS.toInt(), easing = LinearEasing))
-        // segura o logo até a primeira capa estar pronta, para não aparecer tela preta
-        withTimeoutOrNull(2400) { snapshotFlow { StartupGate.bannerReady }.first { it } }
+        // segura o logo no máximo um instante pela primeira capa; se a rede demorar, a tela de perfis abre mesmo assim
+        withTimeoutOrNull(BANNER_GRACE_MS) { snapshotFlow { StartupGate.bannerReady }.first { it } }
         // A escolha de perfil já começa a entrar enquanto o preto some
         // (cruzamento suave, sem piscar a tela de perfis depois). No celular,
         // deixamos os perfis começarem a subir um instante antes do fade: o

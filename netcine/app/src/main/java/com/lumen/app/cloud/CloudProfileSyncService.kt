@@ -9,6 +9,21 @@ import com.lumen.app.canonicalStateKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/**
+ * Serializa leitura/aplicação do sync com a fila de gravações assíncrona do app.
+ * A implementação do app ([com.lumen.app.AppViewModel]) drena as gravações pendentes do
+ * perfil e executa o bloco sob a mesma trava de disco usada pelas gravações locais.
+ */
+interface CloudProfileWriteGate {
+    fun <T> withProfile(profileId: String, block: () -> T): T
+
+    companion object {
+        val DIRECT: CloudProfileWriteGate = object : CloudProfileWriteGate {
+            override fun <T> withProfile(profileId: String, block: () -> T): T = block()
+        }
+    }
+}
+
 /** Resultado da aplicação local de um ciclo de sync (usado pelo gerenciador e pela UI). */
 data class AppliedSyncResult(
     val profileId: String,
@@ -34,12 +49,16 @@ data class AppliedSyncResult(
 class CloudProfileSyncService(
     private val users: UserStore,
     private val storage: AndroidCloudStorage,
+    private val writeGate: CloudProfileWriteGate = CloudProfileWriteGate.DIRECT,
 ) {
 
     private fun now(): Long = System.currentTimeMillis()
 
     /** Snapshot local de um perfil existente (nome do índice, UserData e prefs allowlist). */
-    fun snapshot(profileId: String): LocalProfileSnapshot? {
+    fun snapshot(profileId: String): LocalProfileSnapshot? =
+        writeGate.withProfile(profileId) { snapshotLocked(profileId) }
+
+    private fun snapshotLocked(profileId: String): LocalProfileSnapshot? {
         if (!ProfileIdentity.isValidId(profileId)) return null
         val name = users.nameFor(profileId) ?: return null
         val data = users.loadById(profileId) ?: return null
@@ -102,12 +121,40 @@ class CloudProfileSyncService(
         val outcome = engine.syncProfile(uid, initial, source)
         if (outcome.detached) {
             // Perfil removido na nuvem: nunca apaga dados locais; apenas desvincula.
-            storage.unlinkProfile(uid, profileId)
-            storage.remove(uid, profileId)
+            writeGate.withProfile(profileId) {
+                storage.unlinkProfile(uid, profileId)
+                storage.remove(uid, profileId)
+            }
             return@withContext AppliedSyncResult(profileId, outcome, applied = false)
         }
-        val final = outcome.local ?: return@withContext AppliedSyncResult(profileId, outcome, applied = false)
-        val current = snapshot(profileId) ?: return@withContext AppliedSyncResult(profileId, outcome, applied = false)
+        writeGate.withProfile(profileId) {
+            applyOutcome(profileId, initial, outcome, metaStore)
+        }
+    }
+
+    /**
+     * Aplica o resultado do ciclo já com a fila de gravações local drenada e sob a mesma
+     * trava das gravações do app ([CloudProfileWriteGate]); relê o estado local atual para
+     * que o merge de três vias preserve edições feitas enquanto a rede respondia.
+     */
+    private fun applyOutcome(
+        profileId: String,
+        initial: LocalProfileSnapshot,
+        outcome: CloudSyncOutcome,
+        metaStore: PendingMetaStore,
+    ): AppliedSyncResult {
+        val final = outcome.local ?: return AppliedSyncResult(
+            profileId = profileId,
+            outcome = outcome,
+            applied = false,
+            warning = "Não foi possível aplicar as mudanças da nuvem neste aparelho agora. Tente novamente.",
+        )
+        val current = snapshotLocked(profileId) ?: return AppliedSyncResult(
+            profileId = profileId,
+            outcome = outcome,
+            applied = false,
+            warning = "Não foi possível ler o perfil neste aparelho para aplicar as mudanças da nuvem.",
+        )
 
         // Nome: merge de três vias (nome inicial do ciclo, remoto final e local atual).
         // - o remoto mudou e o local continua com o nome inicial => aplica o remoto;
@@ -182,7 +229,7 @@ class CloudProfileSyncService(
         if (dataChanged) {
             val saved = runCatching { users.save(nextData) }.getOrDefault(false)
             if (!saved || users.loadById(profileId) == null) {
-                return@withContext AppliedSyncResult(
+                return AppliedSyncResult(
                     profileId = profileId,
                     outcome = outcome,
                     applied = false,
@@ -208,7 +255,7 @@ class CloudProfileSyncService(
         val prefsApplied = prefApply.isEmpty() ||
             runCatching { ProfilePrefs.applySyncedPrefs(profileId, prefApply) }.getOrDefault(false)
         if (!prefsApplied) {
-            return@withContext AppliedSyncResult(
+            return AppliedSyncResult(
                 profileId = profileId,
                 outcome = outcome,
                 applied = dataChanged,
@@ -247,76 +294,76 @@ class CloudProfileSyncService(
 
     // ---------------------------------------------------------------- merge de três vias
 
-    private fun <T> diffMap(
-        before: Map<String, T>,
-        after: Map<String, T>,
-        current: Map<String, T>,
-    ): Map<String, T> {
-        val out = LinkedHashMap(current)
-        // Removidos no remoto: só remove se o local ainda era igual ao estado inicial.
-        for (k in before.keys) {
-            if (k !in after && current[k] == before[k]) out.remove(k)
-        }
-        // Alterados/novos no remoto: só aplica se o local não mudou desde o início do ciclo.
-        for ((k, v) in after) {
-            if (before[k] != v && current[k] == before[k]) out[k] = v
-        }
-        return out
-    }
-
-    private fun diffSet(before: Set<String>, after: Set<String>, current: Set<String>): Set<String> {
-        val out = LinkedHashSet(current)
-        // Removidos no remoto: só remove se o local ainda estava com o estado inicial.
-        for (k in before) {
-            if (k !in after && k in current) out.remove(k)
-        }
-        // Novos no remoto: só adiciona se o local não os tinha no início do ciclo.
-        for (k in after) {
-            if (k !in before && k !in current) out.add(k)
-        }
-        return out
-    }
-
-    private fun diffSaved(
-        before: List<SavedTitle>,
-        after: List<SavedTitle>,
-        current: List<SavedTitle>,
-    ): List<SavedTitle> {
-        val b = before.associateBy { it.canonicalStateKey() }
-        val a = after.associateBy { it.canonicalStateKey() }
-        val c = current.associateBy { it.canonicalStateKey() }
-        val out = LinkedHashMap(c)
-        var changed = false
-        for ((key, oldItem) in b) {
-            if (key !in a && c[key] == oldItem) {
-                out.remove(key)
-                changed = true
-            }
-        }
-        for ((key, newItem) in a) {
-            if (b[key] != newItem && c[key] == b[key]) {
-                out[key] = newItem
-                changed = true
-            }
-        }
-        if (!changed) return current
-        return out.values.sortedBy { it.canonicalStateKey() }
-    }
-
-    private fun mergeUserData(current: UserData, initial: UserData, remote: UserData): UserData =
-        current.copy(
-            history = diffMap(initial.history, remote.history, current.history),
-            list = diffSaved(initial.list, remote.list, current.list),
-            trailers = diffSaved(initial.trailers, remote.trailers, current.trailers),
-            ratedTitles = diffSaved(initial.ratedTitles, remote.ratedTitles, current.ratedTitles),
-            ratings = diffMap(initial.ratings, remote.ratings, current.ratings),
-            adTitles = diffSet(initial.adTitles, remote.adTitles, current.adTitles),
-            adOffTitles = diffSet(initial.adOffTitles, remote.adOffTitles, current.adOffTitles),
-        )
-
     companion object {
         /** Preferências simples (sem `adtitles`/`adofftitles`, que vivem no UserData). */
         val SIMPLE_PREFS: List<String> =
             CloudSchema.PREFERENCE_KEYS.filterNot { it in CloudSchema.LARGE_PREFERENCE_KEYS }
+
+        private fun <T> diffMap(
+            before: Map<String, T>,
+            after: Map<String, T>,
+            current: Map<String, T>,
+        ): Map<String, T> {
+            val out = LinkedHashMap(current)
+            // Removidos no remoto: só remove se o local ainda era igual ao estado inicial.
+            for (k in before.keys) {
+                if (k !in after && current[k] == before[k]) out.remove(k)
+            }
+            // Alterados/novos no remoto: só aplica se o local não mudou desde o início do ciclo.
+            for ((k, v) in after) {
+                if (before[k] != v && current[k] == before[k]) out[k] = v
+            }
+            return out
+        }
+
+        private fun diffSet(before: Set<String>, after: Set<String>, current: Set<String>): Set<String> {
+            val out = LinkedHashSet(current)
+            for (k in before) {
+                if (k !in after && k in current) out.remove(k)
+            }
+            for (k in after) {
+                if (k !in before && k !in current) out.add(k)
+            }
+            return out
+        }
+
+        private fun diffSaved(
+            before: List<SavedTitle>,
+            after: List<SavedTitle>,
+            current: List<SavedTitle>,
+        ): List<SavedTitle> {
+            val b = before.associateBy { it.canonicalStateKey() }
+            val a = after.associateBy { it.canonicalStateKey() }
+            val c = current.associateBy { it.canonicalStateKey() }
+            val out = LinkedHashMap(c)
+            var changed = false
+            for ((key, oldItem) in b) {
+                if (key !in a && c[key] == oldItem) {
+                    out.remove(key)
+                    changed = true
+                }
+            }
+            for ((key, newItem) in a) {
+                if (b[key] != newItem && c[key] == b[key]) {
+                    out[key] = newItem
+                    changed = true
+                }
+            }
+            if (!changed) return current
+            return out.values.sortedBy { it.canonicalStateKey() }
+        }
+
+        /** Merge de três vias de UserData (usado no apply do sync e na reconciliação do app). */
+        internal fun mergeUserData(current: UserData, initial: UserData, remote: UserData): UserData =
+            current.copy(
+                history = diffMap(initial.history, remote.history, current.history),
+                list = diffSaved(initial.list, remote.list, current.list),
+                trailers = diffSaved(initial.trailers, remote.trailers, current.trailers),
+                ratedTitles = diffSaved(initial.ratedTitles, remote.ratedTitles, current.ratedTitles),
+                ratings = diffMap(initial.ratings, remote.ratings, current.ratings),
+                adTitles = diffSet(initial.adTitles, remote.adTitles, current.adTitles),
+                adOffTitles = diffSet(initial.adOffTitles, remote.adOffTitles, current.adOffTitles),
+            )
     }
+
 }

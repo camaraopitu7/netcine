@@ -67,6 +67,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.lumen.app.ui.SplashScreen
+import com.lumen.app.ui.StartupGate
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.lumen.app.ui.bounceClick
@@ -122,6 +123,8 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
+        // Abertura nova: a espera pela capa do seletor de perfis recomeça zerada.
+        if (savedInstanceState == null) StartupGate.reset()
         setContent {
             NetcineTheme {
                 // O tamanho das letras não cresce com a fonte grande do sistema, para a interface ficar como no design.
@@ -154,7 +157,7 @@ class MainActivity : ComponentActivity() {
         // O som do trailer continua valendo enquanto o app fica aberto em segundo
         // plano; só é desligado no fechamento real (onDestroy com isFinishing).
         UpdateRuntime.appResumed = false
-        vm.flushPush()
+        vm.flushPush(waitForDisk = false)
         // Ao sair do app, tenta instalar em segundo plano a atualização já baixada.
         if (AppUpdateChecker.autoUpdateEnabled(this) && !UpdateRuntime.dialogActive) {
             AutoUpdate.scheduleSoon(this, 1500L)

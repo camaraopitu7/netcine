@@ -421,7 +421,7 @@ private fun TvContinueCard(e: com.lumen.app.WatchEntry, vm: AppViewModel, memory
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))) {
             Cover(
                 Artwork.background(e.background) ?: Artwork.poster(e.poster), vm.title(e.name, e.id), Modifier.fillMaxSize(),
-                fallbackUrl = Artwork.poster(e.poster), id = e.id, kind = "background",
+                fallbackUrl = Artwork.poster(e.poster), id = e.id, kind = "thumb",
             )
             Box(Modifier.align(Alignment.Center)) { PlayCircle(38.dp) }
             ProgressLine(frac, Modifier.align(Alignment.BottomCenter))
@@ -1221,7 +1221,7 @@ private fun TvEpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int, memory: Tv
                 textAlign = TextAlign.Center, modifier = Modifier.width(48.dp),
             )
             Box(Modifier.width(190.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(5.dp))) {
-                Cover(v.thumbnail ?: m.background, v.title, Modifier.fillMaxSize(), fallbackUrl = Artwork.poster(m.poster), id = v.id, kind = "background")
+                Cover(v.thumbnail ?: m.background, v.title, Modifier.fillMaxSize(), fallbackUrl = Artwork.poster(m.poster), id = v.id, kind = "thumb")
                 if (f) Box(Modifier.align(Alignment.Center)) { PlayCircle(34.dp) }
                 if (frac > 0f) ProgressLine(frac, Modifier.align(Alignment.BottomCenter))
             }

@@ -50,16 +50,18 @@ class FirebaseCloudGateway(
         requireUid(uid)
         requireProfileId(profileId)
         return mappedFirestore {
-            val profile = decodeSnapshot(
-                CloudItemKind.PROFILE,
-                profileId,
-                profileDoc(uid, profileId).get().await(),
-            )
+            val profileSnap = profileDoc(uid, profileId).get().await()
+            val profile = decodeSnapshot(CloudItemKind.PROFILE, profileId, profileSnap)
+            // Documento existente porém ilegível (esquema futuro/adulterado) NÃO é ausência:
+            // lançar erro específico impede que o sync trate como perfil removido (tombstone)
+            // ou que a migração classifique como perfil novo e tente sobrescrever.
+            if (profileSnap.exists() && profile == null) throw unknownSchema()
             val items = LinkedHashMap<CloudItemRef, CloudRecord>()
             for (kind in ITEM_KINDS) {
                 val snapshot = itemsCol(uid, profileId, kind).get().await()
                 for (doc in snapshot.documents) {
-                    val record = decodeItemSnapshot(kind, doc) ?: continue
+                    if (!doc.exists()) continue
+                    val record = decodeItemSnapshot(kind, doc) ?: throw unknownSchema()
                     items[record.ref] = record
                 }
             }
@@ -469,6 +471,8 @@ class FirebaseCloudGateway(
 
     private fun invalidData(): CloudException = CloudException("invalid_data", MSG_INVALID_DATA)
 
+    private fun unknownSchema(): CloudException = CloudException("remote_schema", MSG_UNKNOWN_SCHEMA)
+
     // ------------------------------------------------------------ tasks/erros
 
     private fun toMillis(ts: Timestamp): Long = ts.seconds * 1000L + ts.nanoseconds / 1_000_000L
@@ -508,6 +512,8 @@ class FirebaseCloudGateway(
             return when (error.code) {
                 FirebaseFirestoreException.Code.PERMISSION_DENIED ->
                     CloudException("permission_denied", MSG_PERMISSION_DENIED, error)
+                FirebaseFirestoreException.Code.UNAUTHENTICATED ->
+                    CloudException("session_expired", MSG_SESSION_EXPIRED, error)
                 FirebaseFirestoreException.Code.UNAVAILABLE,
                 FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
                     CloudException("network", MSG_NETWORK, error)
@@ -532,6 +538,9 @@ class FirebaseCloudGateway(
         val RATING_VALUES = setOf(-1, 1, 2)
 
         const val MSG_PERMISSION_DENIED = "Sem permissão para acessar os dados desta conta."
+        const val MSG_SESSION_EXPIRED = "Sua sessão expirou. Entre novamente para continuar."
+        const val MSG_UNKNOWN_SCHEMA =
+            "Há dados da conta em um formato mais novo ou inválido. Atualize o app; nada foi sobrescrito."
         const val MSG_NETWORK = "Sem conexão com a internet. Tente novamente."
         const val MSG_GENERIC = "Não foi possível acessar os dados da conta. Tente novamente."
         const val MSG_INVALID_DATA = "Dados locais inválidos para sincronizar."

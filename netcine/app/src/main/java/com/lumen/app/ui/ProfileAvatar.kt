@@ -158,7 +158,6 @@ fun AvatarSpecArt(
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
                             .data(url)
-                            .crossfade(true)
                             .build(),
                         contentDescription = seed.takeIf { it.isNotBlank() },
                         contentScale = ContentScale.Crop,

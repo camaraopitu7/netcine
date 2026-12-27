@@ -2860,7 +2860,7 @@ private fun EpisodeCard(
                 title,
                 Modifier.fillMaxSize(),
                 id = ep.id,
-                kind = "background",
+                kind = "thumb",
             )
             if (fraction > 0f) {
                 Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(4.dp).background(Color.White.copy(alpha = 0.28f))) {

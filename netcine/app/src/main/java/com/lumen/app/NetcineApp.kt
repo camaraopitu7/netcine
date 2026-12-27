@@ -46,7 +46,17 @@ class NetcineApp : Application(), ImageLoaderFactory {
         AutoUpdate.schedule(this)
     }
 
-    /** Limpa capas em memória e em disco (troca de perfil/saída), liberando armazenamento. */
+    /**
+     * Troca de perfil/saída: limpa só o cache em memória (rápido e sem tocar em disco).
+     * O cache em disco de capas é compartilhado pelo aparelho e reaproveitado.
+     */
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    fun clearImageMemory() {
+        val l = loader ?: return
+        runCatching { l.memoryCache?.clear() }
+    }
+
+    /** Limpeza completa (memória + disco), disponível para manutenção explícita. */
     @OptIn(coil.annotation.ExperimentalCoilApi::class)
     fun clearImageCaches() {
         val l = loader ?: return

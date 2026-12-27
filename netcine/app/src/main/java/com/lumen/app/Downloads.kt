@@ -34,6 +34,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.CipherOutputStream
 import javax.crypto.spec.IvParameterSpec
@@ -96,14 +97,26 @@ class Downloads(private val context: Context) {
     private val main = Handler(Looper.getMainLooper())
     /** Espelho observável para a tela de Downloads. */
     private val state = mutableStateMapOf<String, DlItem>()
+    /** Sinaliza fim da leitura inicial em segundo plano (evita mutações sobre store vazio). */
+    private val loadLatch = java.util.concurrent.CountDownLatch(1)
 
     init {
-        load()
+        // Ler o JSON de downloads e varrer a pasta de parciais é E/S: sai da thread
+        // principal e o espelho observável é preenchido nela ao terminar.
+        scope.launch {
+            try { load() } finally { loadLatch.countDown() }
+        }
+    }
+
+    /** Garante que a leitura inicial terminou antes de mutar/consultar o disco. */
+    private fun ensureLoaded() {
+        if (loadLatch.count > 0) runCatching { loadLatch.await(3, TimeUnit.SECONDS) }
     }
 
     private fun load() {
         val raw = prefs.getString("items", null) ?: return
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return
+        val loaded = ArrayList<DlItem>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val key = o.optString("key").takeIf { it.isNotBlank() } ?: continue
@@ -149,7 +162,7 @@ class Downloads(private val context: Context) {
                 profileId = o.optString("profileId").takeIf { it.isNotBlank() && it != "null" } ?: "",
             )
             store[key] = item
-            state[key] = item
+            loaded.add(item)
         }
         // Parciais (`.part`) de downloads ainda pendentes são mantidos para retomar
         // por Range na próxima tentativa. Só sobras de itens já concluídos/apagados
@@ -164,6 +177,12 @@ class Downloads(private val context: Context) {
                     val base = f.name.removeSuffix(".part.src").removeSuffix(".part")
                     if (f.isDirectory || base !in keepBases) f.deleteRecursively()
                 }
+            }
+        }
+        // Publica no mapa observável (thread principal) só o que não foi alterado/removido nesse meio-tempo.
+        main.post {
+            for (item in loaded) {
+                if (store[item.key] === item && state[item.key] == null) state[item.key] = item
             }
         }
     }
@@ -254,6 +273,7 @@ class Downloads(private val context: Context) {
 
     /** Bytes que este download já ocupa no aparelho (pronto ou da tentativa atual). */
     fun sizeBytes(key: String): Long {
+        ensureLoaded()
         val d = store[key] ?: return 0L
         if (d.status == "waiting") return 0L
         val name = d.file ?: fileNameFor(key)
@@ -272,12 +292,17 @@ class Downloads(private val context: Context) {
     }
 
     /** Espaço ocupado por todos os downloads automáticos ("Downloads para você"). */
-    fun smartBytes(): Long = store.values.filter { it.smart }.sumOf { sizeBytes(it.key) }
+    fun smartBytes(): Long {
+        ensureLoaded()
+        return store.values.filter { it.smart }.sumOf { sizeBytes(it.key) }
+    }
 
     /** Espaço ocupado pelos downloads automáticos de um perfil específico. */
-    fun smartBytesFor(profileId: String): Long =
-        if (profileId.isBlank()) 0L
-        else store.values.filter { it.smart && it.profileId == profileId }.sumOf { sizeBytes(it.key) }
+    fun smartBytesFor(profileId: String): Long {
+        if (profileId.isBlank()) return 0L
+        ensureLoaded()
+        return store.values.filter { it.smart && it.profileId == profileId }.sumOf { sizeBytes(it.key) }
+    }
 
     /** Apaga os downloads (arquivos e registros) pertencentes a um perfil excluído. */
     fun deleteOwnedBy(profileId: String) {
@@ -291,6 +316,7 @@ class Downloads(private val context: Context) {
 
     /** Marca um pedido como "Aguardando Wi-Fi": começa sozinho quando o Wi-Fi conectar. */
     fun markWaiting(key: String, m: Meta, video: Video?, profileId: String = "") {
+        ensureLoaded()
         synchronized(lifecycleLock) {
             val cur = store[key]
             if (cur?.status == "downloading" || cur?.status == "done") return
@@ -326,6 +352,7 @@ class Downloads(private val context: Context) {
 
     /** Marca como falho sem apagar da lista (ex.: pedido aguardando Wi-Fi sem fonte utilizável). */
     fun fail(key: String, message: String) {
+        ensureLoaded()
         val token = attempts[key]
         mutate(key, token, save = true) { cur ->
             cur.copy(status = "failed", progress = 0, file = null, message = message, updatedAt = System.currentTimeMillis())
@@ -349,6 +376,7 @@ class Downloads(private val context: Context) {
     ): Boolean {
         val list = sources.filter { usableSource(it) }
         if (list.isEmpty()) return false
+        ensureLoaded()
         val job: Job
         synchronized(lifecycleLock) {
             val prev = store[key]
@@ -1052,6 +1080,7 @@ class Downloads(private val context: Context) {
 
     /** Endereço local (file://) do arquivo baixado, se o download terminou. */
     fun localUri(key: String): String? {
+        ensureLoaded()
         val d = store[key] ?: return null
         if (d.status != "done") return null
         val f = File(dir, d.file ?: return null)
@@ -1064,6 +1093,7 @@ class Downloads(private val context: Context) {
     }
 
     fun isStarted(key: String): Boolean {
+        ensureLoaded()
         val st = store[key]?.status
         return st == "downloading" || st == "done"
     }
@@ -1088,6 +1118,7 @@ class Downloads(private val context: Context) {
 
     /** Apaga o arquivo interno e tira o item da lista. */
     fun delete(key: String) {
+        ensureLoaded()
         val jobToCancel: Job?
         val callToCancel: okhttp3.Call?
         synchronized(lifecycleLock) {
@@ -1154,6 +1185,7 @@ class Downloads(private val context: Context) {
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("Download concluído")
             .setContentText(d.label)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(pi)

@@ -149,7 +149,78 @@ class AndroidCloudStorage(context: Context) :
         return runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
     }
 
-    fun conflictCount(): Int = conflictsArray().length()
+    /**
+     * Conta conflitos arquivados. Com [uid], considera apenas conflitos daquela conta
+     * (isolamento: conflitos de outra conta no mesmo aparelho não aparecem na UI).
+     */
+    fun conflictCount(uid: String? = null): Int {
+        val arr = conflictsArray()
+        if (uid == null) return arr.length()
+        var count = 0
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (item.optString("uid") == uid) count++
+        }
+        return count
+    }
+
+    /**
+     * Conflitos arquivados de um perfil/conta em formato sanitizado para a UI.
+     * Nunca inclui PIN, avatar, buscas ou dados de outras contas/perfis.
+     */
+    fun conflictViews(profileId: String, uid: String): List<CloudConflictView> {
+        if (!ProfileIdentity.isValidId(profileId) || uid.isBlank()) return emptyList()
+        val arr = conflictsArray()
+        val out = ArrayList<CloudConflictView>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (item.optString("profileId") != profileId) continue
+            if (item.optString("uid") != uid) continue
+            val kind = runCatching { CloudItemKind.valueOf(item.optString("kind")) }.getOrNull() ?: continue
+            val winnerObj = item.optJSONObject("winner")
+            val loserObj = item.optJSONObject("loser")
+            out += CloudConflictView(
+                profileId = profileId,
+                kind = kind,
+                key = item.optString("key").take(300),
+                source = item.optString("source").take(40),
+                at = item.optLong("at", 0L),
+                kept = conflictVersionSummary(kind, winnerObj),
+                other = loserObj?.let { conflictVersionSummary(kind, it) },
+            )
+        }
+        return out.sortedByDescending { it.at }
+    }
+
+    private fun conflictVersionSummary(kind: CloudItemKind, version: JSONObject?): String {
+        if (version == null) return "Versão não disponível"
+        if (version.optBoolean("deleted", false)) return "Versão excluída"
+        val p = version.optJSONObject("payload") ?: return "Versão sem conteúdo"
+        fun nameOrId(): String = p.optString("name").trim().take(60)
+            .ifEmpty { p.optString("id").trim().take(60) }
+            .ifEmpty { "Título" }
+        return when (kind) {
+            CloudItemKind.PROFILE -> {
+                val n = p.optString("name").trim().take(20)
+                if (n.isEmpty()) "Nome do perfil" else "Nome “$n”"
+            }
+            CloudItemKind.HISTORY -> {
+                val s = p.optInt("season", 0)
+                val e = p.optInt("episode", 0)
+                val ep = if (s > 0 && e > 0) " (T${s}E$e)" else ""
+                val done = if (p.optBoolean("done", false)) " · concluído" else ""
+                "Progresso: ${nameOrId()}$ep$done"
+            }
+            CloudItemKind.SAVED -> "Minha lista: ${nameOrId()}"
+            CloudItemKind.RATING -> {
+                val title = p.optJSONObject("title")?.optString("name")?.trim()?.take(60)
+                    ?.ifEmpty { "Título" } ?: "Título"
+                "Avaliação ${p.optInt("value", 0)} · $title"
+            }
+            CloudItemKind.TRAILER -> "Trailer: ${nameOrId()}"
+            CloudItemKind.PREFERENCE -> "Preferência alterada"
+        }
+    }
 
     /** Cópia bruta (sem PIN/avatar) para a exportação de dados. */
     fun conflictsJson(): JSONArray = runCatching { JSONArray(conflictsArray().toString()) }.getOrDefault(JSONArray())
@@ -166,7 +237,7 @@ class AndroidCloudStorage(context: Context) :
             val item = source.optJSONObject(i) ?: continue
             if (item.optString("profileId") != profileId) continue
             val entryUid = item.optString("uid")
-            if (!uid.isNullOrBlank() && entryUid.isNotEmpty() && entryUid != uid) continue
+            if (!uid.isNullOrBlank() && entryUid != uid) continue
             out.put(item)
         }
         return out

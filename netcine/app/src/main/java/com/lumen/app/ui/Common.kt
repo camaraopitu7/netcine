@@ -8,7 +8,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import coil.request.ImageRequest
 import androidx.compose.ui.Alignment
@@ -54,7 +54,6 @@ import com.lumen.app.Artwork
 import com.lumen.app.BuildConfig
 import com.lumen.app.Meta
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.focus.onFocusChanged
 
 /** Clique com efeito de mola: o item afunda um pouco ao tocar e volta com suavidade.
@@ -110,6 +109,12 @@ fun Cover(
     // Várias fontes oficiais em sequência: se uma falhar, tenta a próxima antes do aviso.
     val chain = remember(url, fallbackUrl, id, kind) { Artwork.chain(url, fallbackUrl, id, kind) }
     var idx by remember(url, fallbackUrl, id, kind) { mutableIntStateOf(0) }
+    val loaded = remember(url, fallbackUrl, id, kind) { BooleanArray(1) }
+    fun reportLoaded() {
+        if (loaded[0]) return
+        loaded[0] = true
+        onLoaded?.invoke()
+    }
     val ctx = LocalContext.current
     val target = chain.getOrNull(idx)?.takeIf { it.isNotBlank() }
     // O pedido é montado uma vez por URL, para rolar a lista sem recriar tudo.
@@ -123,7 +128,7 @@ fun Cover(
         }
     }
     val showPlaceholder = target == null
-    if (showPlaceholder) LaunchedEffect(Unit) { onLoaded?.invoke() }
+    if (showPlaceholder) LaunchedEffect(Unit) { reportLoaded() }
     // O degradê de fundo é montado uma vez por título (antes era refeito a cada recomposição).
     val bg = remember(name, fit, plainDark) {
         when {
@@ -175,8 +180,16 @@ fun Cover(
                 contentDescription = name,
                 contentScale = if (fit) ContentScale.Fit else ContentScale.Crop,
                 alignment = Alignment.Center,
-                onSuccess = { onLoaded?.invoke() },
-                onError = { idx += 1 },
+                onSuccess = { reportLoaded() },
+                onError = {
+                    // Quando todas as fontes falham, avisa quem espera (ex.: abertura)
+                    // para não ficar preso no tempo limite; o fallback visual já ocupa o lugar.
+                    if (idx + 1 < chain.size) idx += 1
+                    else {
+                        idx = chain.size
+                        reportLoaded()
+                    }
+                },
                 modifier = (if (fit) {
                     // Canal: símbolo da emissora maior (margem mínima + leve ampliação).
                     Modifier.fillMaxSize().padding(if (plainDark) 3.dp else 6.dp)
@@ -287,11 +300,14 @@ fun ProgressLine(
  */
 @Composable
 fun TitleRow(meta: Meta, onOpen: () -> Unit, onPlay: () -> Unit, title: String = meta.name, icon: String = "play") {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    // Largura da tela vem da configuração: evita um BoxWithConstraints por linha
+    // (cada um fazia sua própria medição/subcomposição na rolagem da busca).
+    val rowW = LocalConfiguration.current.screenWidthDp.dp
+    Box(Modifier.fillMaxWidth()) {
         // Na televisão a largura é enorme: capa e botão têm tamanho fixo, senão
         // a fileira inteira vira uma capa gigante por linha.
-        val cover = if (BuildConfig.TV) 250.dp else maxWidth * 0.372f
-        val circle = if (BuildConfig.TV) 54.dp else maxWidth * 0.085f
+        val cover = if (BuildConfig.TV) 250.dp else rowW * 0.372f
+        val circle = if (BuildConfig.TV) 54.dp else rowW * 0.085f
         val channel = Artwork.isChannel(meta)
         Row(
             Modifier.fillMaxWidth().bounceClick(onClick = onOpen).padding(vertical = 4.5.dp),
@@ -300,7 +316,7 @@ fun TitleRow(meta: Meta, onOpen: () -> Unit, onPlay: () -> Unit, title: String =
             Box(Modifier.width(cover).aspectRatio(16f / 9f).clip(RoundedCornerShape(4.dp))) {
                 Cover(
                     meta.background ?: meta.poster, title, Modifier.fillMaxSize(),
-                    id = meta.id, kind = "background",
+                    fallbackUrl = Artwork.poster(meta.poster), id = meta.id, kind = "thumb",
                     fit = channel || meta.background.isNullOrBlank(),
                     plainDark = channel,
                 )

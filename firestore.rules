@@ -34,8 +34,9 @@ rules_version = '2';
 //     createdAt e deviceId imutáveis; createdAt == request.time na criação.
 //
 // Regras gerais:
-//  - Somente o dono autenticado (request.auth.uid == uid) lê ou escreve. Não exige
-//    e-mail verificado: a conta é a mesma que acabou de se cadastrar e o app avisa.
+//  - Somente o dono autenticado (request.auth.uid == uid) COM E-MAIL VERIFICADO
+//    (request.auth.token.email_verified == true) lê ou escreve. A conta recém-criada
+//    não acessa dados na nuvem até confirmar o e-mail (o app também bloqueia o sync).
 //  - Exclusão lógica = tombstone (nunca apaga fisicamente no sync); exclusão física
 //    é permitida apenas ao dono para o apagamento de dados da conta (deleteAccountData).
 //  - `updatedAt` é sempre timestamp do servidor: precisa ser igual a request.time.
@@ -49,7 +50,9 @@ service cloud.firestore {
     // ------------------------------------------------------------ helpers comuns
 
     function isOwner(uid) {
-      return request.auth != null && request.auth.uid == uid;
+      return request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.email_verified == true;
     }
 
     function isUuid(value) {

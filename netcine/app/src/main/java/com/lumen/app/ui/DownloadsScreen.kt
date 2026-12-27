@@ -341,7 +341,7 @@ private fun GroupRow(vm: AppViewModel, g: DlGroup, editing: Boolean) {
         Box(Modifier.width(150.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(3.dp)).background(Color(0xFF1C1C1C))) {
             Cover(
                 g.rep.background ?: g.rep.poster, vm.title(g.rep.name, g.rep.id), Modifier.fillMaxSize(),
-                fallbackUrl = g.rep.poster, id = g.id, kind = "background",
+                fallbackUrl = g.rep.poster, id = g.id, kind = "thumb",
             )
         }
         Column(Modifier.weight(1f).padding(start = 14.dp, end = 6.dp)) {
@@ -398,7 +398,7 @@ private fun TitleDownloads(vm: AppViewModel, id: String, onBack: () -> Unit) {
                     Box(Modifier.width(150.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(3.dp)).background(Color(0xFF1C1C1C))) {
                         Cover(
                             d.background ?: d.poster, vm.title(d.name, d.id), Modifier.fillMaxSize(),
-                            fallbackUrl = d.poster, id = d.id, kind = "background",
+                            fallbackUrl = d.poster, id = d.id, kind = "thumb",
                         )
                         if (done) Box(Modifier.align(Alignment.Center)) { PlayCircle(30.dp) }
                         if (d.status == "downloading") {

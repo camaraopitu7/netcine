@@ -55,9 +55,16 @@ object SpeedTuning {
     // Curtas de propósito: o que chegou já pode tocar, e uma fonte melhor que
     // apareça depois entra na lista para troca automática se a atual falhar.
     const val DUB_WAIT_MS = 900L
-    const val DIRECT_WAIT_MS = 1_200L
+    const val DIRECT_WAIT_MS = 600L
     // Fonte só em 480p/360p: espera um instante por 720p/1080p/4K antes de abrir.
-    const val QUALITY_WAIT_MS = 900L
+    const val QUALITY_WAIT_MS = 450L
+
+    // Cache dos manifests dos add-ons: dentro da janela curta nem toca a rede.
+    val manifestCache = CachePolicy(
+        softTtlMs = 30 * 60_000L,
+        hardTtlMs = 6 * 3600_000L,
+        maxStaleMs = 14 * 24 * 3600_000L,
+    )
 
     // Cache de links de vídeo: renovado cedo e servido vencido por até 25 min.
     val streamsCache = CachePolicy(
@@ -82,4 +89,31 @@ object SpeedTuning {
 
     // Endereço de trailer: renova quando faltam menos de 5 min para expirar.
     const val TRAILER_STREAM_REFRESH_WINDOW_MS = 5 * 60_000L
+}
+
+/**
+ * Regra pura de quanto esperar por uma fonte melhor quando um lote já trouxe
+ * algo tocável. Link direto na qualidade preferida (4K/1080p/720p/desconhecida)
+ * e no idioma preferido começa na hora; só vale a pena segurar alguns ms quando
+ * ainda não há link direto, quando a qualidade é baixa ou quando falta a dublagem.
+ */
+object StreamWaitPolicy {
+    const val READY_WAIT_MS = 0L
+    const val TORRENT_ONLY_WAIT_MS = 600L
+    const val LOW_QUALITY_WAIT_MS = 450L
+    const val LANGUAGE_WAIT_MS = 900L
+    const val NO_PLAYABLE_WAIT_MS = 900L
+
+    fun waitMs(
+        playableCount: Int,
+        directAny: Boolean,
+        directMeetsFloor: Boolean,
+        onlyTorrents: Boolean,
+    ): Long = when {
+        playableCount <= 0 -> NO_PLAYABLE_WAIT_MS
+        directMeetsFloor -> READY_WAIT_MS
+        directAny -> LOW_QUALITY_WAIT_MS
+        onlyTorrents -> TORRENT_ONLY_WAIT_MS
+        else -> LANGUAGE_WAIT_MS
+    }
 }

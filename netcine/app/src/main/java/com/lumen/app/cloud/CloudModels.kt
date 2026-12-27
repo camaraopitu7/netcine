@@ -160,6 +160,17 @@ data class CloudConflictInfo(
     val loser: ConflictVersion?,
 )
 
+/** Visão sanitizada de um conflito arquivado, exibida apenas para o perfil ativo. */
+data class CloudConflictView(
+    val profileId: String,
+    val kind: CloudItemKind,
+    val key: String,
+    val source: String,
+    val at: Long,
+    val kept: String,
+    val other: String?,
+)
+
 /** Metadados de dispositivo sem token/IP/e-mail. */
 data class CloudDevice(
     val deviceId: String,

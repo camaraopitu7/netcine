@@ -14,9 +14,13 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.lumen.app.ui.DlLook
+import com.lumen.app.ui.Preload
 import com.lumen.app.ui.dlLook
 import com.lumen.app.ui.dlLookOf
+import com.lumen.app.ui.updateBannerStore
 import com.lumen.app.cloud.CloudManager
+import com.lumen.app.cloud.CloudProfileSyncService
+import com.lumen.app.cloud.CloudProfileWriteGate
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -25,6 +29,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
@@ -100,7 +105,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         adOn = v
         appSettings.adDescription = v
         viewModelScope.launch(safeHandler) {
-            runCatching { repo.syncAdAddons(v) }
+            withContext(Dispatchers.IO) { runCatching { repo.syncAdAddons(v) } }
             clearStreamCaches()
             // Carrega os manifests dos add-ons de AD agora: assim a próxima busca
             // já inclui essas fontes, sem depender do recarregamento em segundo plano.
@@ -430,12 +435,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Idioma de áudio preferido do perfil é português (padrão). */
     private fun prefersPtAudio(): Boolean = ProfilePrefs.audioLang(user?.name) == "pt"
 
-    /** Espera curta por uma fonte dublada antes de começar com uma fonte em outro idioma. */
-    private val dubWaitMs = SpeedTuning.DUB_WAIT_MS
-
-    /** Espera curta por um link direto quando só chegaram torrents; direto tem prioridade. */
-    private val directWaitMs = SpeedTuning.DIRECT_WAIT_MS
-
     /**
      * Cache de fontes com validade curta (links de alguns add-ons, como o
      * FenixFlix, expiram). Até [SpeedTuning.streamsCache] softTtl é usado direto;
@@ -611,6 +610,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 users = users,
                 scope = viewModelScope,
                 currentProfileId = { user?.profileId },
+                writeGate = object : CloudProfileWriteGate {
+                    override fun <T> withProfile(profileId: String, block: () -> T): T =
+                        withCloudProfileWrite(profileId, block)
+                },
                 onProfileApplied = { id -> onCloudProfileApplied(id) },
                 onProfileDetached = { _ -> },
                 onProfileImported = { _ -> refreshCloudProfileList() },
@@ -636,9 +639,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // Sem credenciais configuradas no build, o provedor embutido fica desligado.
             toast("Provedor MovieBox desabilitado: credenciais não configuradas neste build.")
         }
-        reload()
-        watchNetwork()
-        startSmartLoop()
+        // Nada de catálogos/rede antes de um perfil ser escolhido: a abertura fica só
+        // com o necessário para mostrar a abertura e a tela de perfis. O carregamento
+        // da Home (cache local primeiro) começa em enterProfile.
     }
 
     fun toast(msg: String) {
@@ -664,13 +667,56 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         profilesLoaded = true
     }
 
-    /** Sync aplicou mudanças remotas no perfil ativo: recarrega os dados e o filtro parental. */
+    /**
+     * Sync aplicou mudanças remotas no perfil ativo: recarrega os dados e o filtro parental.
+     * Se o usuário editou o perfil enquanto o sync aplicava (gravação ainda na fila), faz o
+     * merge de três vias entre o estado base do sync, o estado recém-gravado (remoto
+     * aplicado) e o estado em memória, para não perder a edição local nem a mudança remota.
+     */
     private fun onCloudProfileApplied(profileId: String) {
         val cur = user
         if (cur == null || cur.profileId != profileId) return
-        val fresh = runCatching { users.loadById(profileId) }.getOrNull() ?: return
-        user = fresh
+        val state = loadCloudAppliedState(profileId)
+        val fresh = state.fresh ?: return
+        val base = state.base
+        // "applied" é o estado que o sync gravou; "fresh" pode já ter sido sobrescrito por
+        // uma gravação local feita depois que o gate foi liberado.
+        val remote = state.applied ?: fresh
+        val localChanged = state.dirty || cur != base
+        if (localChanged && base != null) {
+            val name = if (cur.name != base.name) cur.name else remote.name
+            val merged = CloudProfileSyncService.mergeUserData(cur, base, remote).copy(
+                name = name,
+                profileId = profileId,
+                searches = cur.searches,
+                ts = maxOf(cur.ts, remote.ts, System.currentTimeMillis()),
+            )
+            user = merged
+            persist(merged)
+        } else {
+            user = fresh
+        }
         refreshParental()
+    }
+
+    private data class CloudAppliedState(
+        val fresh: UserData?,
+        val base: UserData?,
+        val applied: UserData?,
+        val dirty: Boolean,
+    )
+
+    private fun loadCloudAppliedState(profileId: String): CloudAppliedState {
+        synchronized(diskLock) {
+            val fresh = runCatching { users.loadById(profileId) }.getOrNull()
+            synchronized(saveLock) {
+                val base = syncBaseByProfile[profileId]
+                val applied = syncAppliedByProfile[profileId]
+                val dirty = saveQueued.containsKey(profileId) ||
+                    (saveGen[profileId] ?: 0L) != (persistedGen[profileId] ?: 0L)
+                return CloudAppliedState(fresh, base, applied, dirty)
+            }
+        }
     }
 
     /**
@@ -1997,6 +2043,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val diskLock = Any()
     private val saveQueued = HashMap<String, UserData>()
     private val saveGen = HashMap<String, Long>()
+    /** Última geração efetivamente gravada em disco por perfil (detecta edição ainda na fila). */
+    private val persistedGen = HashMap<String, Long>()
+    /** Estado local lido pelo sync ao drenar a fila; base do merge de reconciliação. */
+    private val syncBaseByProfile = HashMap<String, UserData?>()
+    /** Estado efetivamente gravado pelo apply do sync (delta remoto para a reconciliação). */
+    private val syncAppliedByProfile = HashMap<String, UserData?>()
     private var saveRunning = false
     private val saveScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
@@ -2018,16 +2070,44 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun flushProfile(name: String?) {
         if (name.isNullOrBlank()) return
         val key = profileKey(name)
+        synchronized(diskLock) { flushKeyLocked(key) }
+    }
+
+    /** Deve ser chamado com [diskLock] adquirido. Drena a fila e grava no disco. */
+    private fun flushKeyLocked(key: String) {
+        val pending = synchronized(saveLock) { flushLocked(key, write = true) }
+        if (pending != null && runCatching { users.save(pending) }.getOrDefault(false)) {
+            synchronized(saveLock) { persistedGen[key] = saveGen[key] ?: 0L }
+        }
+    }
+
+    /**
+     * Drena a fila do perfil e executa [block] sob [diskLock]: o sync lê e aplica mudanças
+     * sem cruzar com gravações pendentes/em andamento do app.
+     */
+    private fun <T> withCloudProfileWrite(profileId: String, block: () -> T): T {
         synchronized(diskLock) {
-            val pending = synchronized(saveLock) { flushLocked(key, write = true) }
-            if (pending != null) runCatching { users.save(pending) }
+            flushKeyLocked(profileId)
+            val base = runCatching { users.loadById(profileId) }.getOrNull()
+            synchronized(saveLock) { syncBaseByProfile[profileId] = base }
+            return try {
+                block()
+            } finally {
+                val applied = runCatching { users.loadById(profileId) }.getOrNull()
+                synchronized(saveLock) { syncAppliedByProfile[profileId] = applied }
+            }
         }
     }
 
     /** Descarta gravações pendentes do perfil (usado ao excluir). */
     private fun cancelProfileSaves(name: String) {
         val key = profileKey(name)
-        synchronized(saveLock) { flushLocked(key, write = false) }
+        synchronized(saveLock) {
+            flushLocked(key, write = false)
+            persistedGen[key] = saveGen[key] ?: 0L
+            syncBaseByProfile.remove(key)
+            syncAppliedByProfile.remove(key)
+        }
     }
 
     private fun persist(n: UserData) {
@@ -2041,25 +2121,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         saveScope.launch {
             while (true) {
-                var job: Pair<String, UserData>? = null
-                var gen = 0L
-                synchronized(saveLock) {
-                    val it = saveQueued.entries.iterator()
-                    if (!it.hasNext()) {
-                        saveRunning = false
-                        return@launch
-                    }
-                    val e = it.next()
-                    it.remove()
-                    job = e.key to e.value
-                    gen = saveGen[e.key] ?: 0L
-                }
-                val next = job ?: continue
-                // Serialização + commit fora do saveLock (não travam troca/renomeação),
-                // mas sob diskLock e revalidando a geração para não sobrescrever algo mais novo.
+                // Retira da fila já com diskLock: não existe janela em que uma gravação
+                // "em voo" fique invisível para o gate do sync (que também usa diskLock).
                 synchronized(diskLock) {
+                    val picked = synchronized(saveLock) {
+                        val it = saveQueued.entries.iterator()
+                        if (!it.hasNext()) {
+                            saveRunning = false
+                            return@launch
+                        }
+                        val e = it.next()
+                        it.remove()
+                        (e.key to e.value) to (saveGen[e.key] ?: 0L)
+                    }
+                    val next = picked.first
+                    val gen = picked.second
+                    // Revalida a geração para não sobrescrever algo mais novo nem um perfil excluído.
                     val current = synchronized(saveLock) { (saveGen[next.first] ?: 0L) == gen }
-                    if (current) runCatching { users.save(next.second) }
+                    if (current && runCatching { users.save(next.second) }.getOrDefault(false)) {
+                        synchronized(saveLock) { persistedGen[next.first] = gen }
+                    }
                 }
             }
         }
@@ -2070,7 +2151,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * Roda em thread própria para não segurar a thread principal; espera no máximo um
      * tempo curto para o commit terminar. Cada perfil pendente é gravado uma única vez.
      */
-    fun flushPush() {
+    fun flushPush(waitForDisk: Boolean = true) {
         val worker = Thread({
             synchronized(diskLock) {
                 val pending = synchronized(saveLock) {
@@ -2079,11 +2160,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     entries.forEach { (k, _) -> saveGen[k] = (saveGen[k] ?: 0L) + 1L }
                     entries
                 }
-                for ((_, u) in pending) runCatching { users.save(u) }
+                for ((k, u) in pending) {
+                    if (runCatching { users.save(u) }.getOrDefault(false)) {
+                        synchronized(saveLock) { persistedGen[k] = saveGen[k] ?: 0L }
+                    }
+                }
             }
         }, "netcine-flush")
         worker.isDaemon = true
         worker.start()
+        // onStop (thread principal) não pode ficar esperando E/S de disco; onCleared
+        // ainda pede a espera curta para não perder a última gravação ao fechar de vez.
+        if (!waitForDisk) return
         runCatching { worker.join(1500L) }
     }
 
@@ -2092,6 +2180,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         cloudManager = null
         ProfilePrefs.setSyncableChangedListener(null)
         flushPush()
+        saveScope.cancel()
         super.onCleared()
     }
 
@@ -2268,6 +2357,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         homeFeed = emptyList()
         homePicks = emptyList()
         homeFeedReady = false
+        homeRows = emptyList()
+        homeLoading = true
         homeHero = null
         homeLikeLoved = emptyList()
         homeSimilar = emptyList()
@@ -2300,13 +2391,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         resetProfileSearch()
         resetProfileContent()
         if (changedProfile) {
-            (getApplication<Application>() as? NetcineApp)?.clearImageCaches()
+            // Só a memória é limpa: apagar o cache em disco de centenas de MB a cada
+            // troca de perfil forçava baixar tudo de novo e travava o armazenamento.
+            (getApplication<Application>() as? NetcineApp)?.clearImageMemory()
+            Preload.reset()
             // PIN autorizado para migração em outro perfil não vale neste.
             cloudManager?.onActiveProfileChanged()
         }
         users.signedOut = false
         users.lastUser = u.name
         user = u
+        ensureBackgroundWork()
         reload()
         consumePendingStremio()
         consumePendingClip()
@@ -2441,7 +2536,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         resetProfileContent()
         users.signedOut = true
         users.lastUser = null
-        (getApplication<Application>() as? NetcineApp)?.clearImageCaches()
+        (getApplication<Application>() as? NetcineApp)?.clearImageMemory()
+        Preload.reset()
         user = null
         signedOut = true
         cloudManager?.onActiveProfileChanged()
@@ -3058,11 +3154,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reload() {
         homeJob?.cancel()
-        // Add-ons já guardados no aparelho valem na hora; a internet atualiza em seguida.
-        val cachedAddons = runCatching { repo.cachedAddons() }.getOrDefault(addons)
-        if (cachedAddons.size > 1 || addons.size <= 1) addons = cachedAddons
+        if (user == null) return
         homeJob = viewModelScope.launch(safeHandler) {
+            val began = System.currentTimeMillis()
             if (homeRows.isEmpty()) homeLoading = true
+            // Add-ons/manifestos já guardados no aparelho valem na hora, mas a leitura
+            // e o parse do JSON ficam fora da thread principal.
+            val cachedAddons = withContext(Dispatchers.IO) {
+                runCatching { repo.cachedAddons() }.getOrDefault(addons)
+            }
+            if (cachedAddons.size > 1 || addons.size <= 1) addons = cachedAddons
             // Primeiro as linhas guardadas: a tela acende preenchida, sem esqueleto cinza.
             // A junção canônica varre centenas de títulos e fica fora da thread principal.
             val cachedRaw = runCatching { repo.cachedHomeRows(addons) }.getOrDefault(emptyList())
@@ -3075,6 +3176,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (cachedRows.isNotEmpty() && homeRows.isEmpty()) {
                 homeRows = cachedRows
                 homeLoading = false
+                val now = System.currentTimeMillis() - began
+                PerfMetrics.record("home.cache_ms", now)
+                PerfMetrics.record("home.first_rows_ms", now)
                 refreshHomePersonalization(0)
                 refreshRecs(250, force = false)
             }
@@ -3225,6 +3329,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         homeLoading = false
         if (!firstRowsRecorded) PerfMetrics.record("home.first_rows_ms", System.currentTimeMillis() - began)
         PerfMetrics.record("home.ready_ms", System.currentTimeMillis() - began)
+        // Mantém as capas da próxima abertura atualizadas fora da thread principal
+        // (o seletor de perfis pode já ter saído de cena quando os catálogos chegam).
+        if (!BuildConfig.TV && finalRows.isNotEmpty()) {
+            val appCtx = getApplication<Application>()
+            viewModelScope.launch(Dispatchers.IO) { updateBannerStore(appCtx, finalRows) }
+        }
         // Deixa os trailers dos primeiros títulos prontos em segundo plano, para
         // abrir os detalhes já tocando em vez de esperar a busca na internet.
         viewModelScope.launch(safeHandler) {
@@ -4036,19 +4146,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 }
                                 val adOk = wantsAd && playable.any { it.audioDescription }
                                 val fourKOk = hasDirect4K(r.items, wantsPt)
-                                if (fourKOk || adOk || r.final) {
+                                val waitMs = StreamWaitPolicy.waitMs(
+                                    playableCount = playable.size,
+                                    directAny = directAny,
+                                    directMeetsFloor = directOk,
+                                    onlyTorrents = playable.isNotEmpty() && playable.none { !it.torrent },
+                                )
+                                if (fourKOk || adOk || r.final || waitMs <= 0L) {
+                                    // Já existe link direto na qualidade/idioma preferidos:
+                                    // não segura o player por uma fonte que talvez nem venha.
+                                    graceJob?.cancel()
+                                    graceJob = null
                                     PerfMetrics.record("stream.first_ms", System.currentTimeMillis() - began)
                                     deferred.complete(r.items)
                                 } else if (graceJob == null) {
-                                    // 4K é a prioridade quando existe. Se só chegou 1080p/720p,
-                                    // espera um instante curto por um 4K de outro add-on; se o
-                                    // 4K chegar nesse intervalo, ele é o escolhido. Sem 4K, o
-                                    // 1080p/720p (ou o que houver) libera o player assim mesmo.
-                                    val waitMs = when {
-                                        playable.isNotEmpty() && playable.none { !it.torrent } -> directWaitMs
-                                        directOk || directAny -> SpeedTuning.QUALITY_WAIT_MS
-                                        else -> dubWaitMs
-                                    }
+                                    // Sem 4K ainda (ou só torrent/qualidade baixa): espera um
+                                    // instante curto por uma fonte melhor; o que já chegou
+                                    // libera o player se ela não aparecer nesse intervalo.
                                     graceJob = viewModelScope.launch(safeHandler) {
                                         delay(waitMs)
                                         if (!deferred.isCompleted) {
@@ -4679,16 +4793,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var backgroundWorkStarted = false
+
+    /** Liga observação de rede e loops de segundo plano só depois que há um perfil escolhido. */
+    private fun ensureBackgroundWork() {
+        watchNetwork()
+        if (backgroundWorkStarted) return
+        backgroundWorkStarted = true
+        startSmartLoop()
+    }
+
     private fun startSmartLoop() {
         startWatchdog()
         viewModelScope.launch(safeHandler) {
             delay(4_000)
+            if (user == null) return@launch
             refreshBackground()
             onWifiBack()
             while (true) {
                 delay(30_000)
-                resumeWaiting()
-                smartTick()
+                if (user != null) {
+                    resumeWaiting()
+                    smartTick()
+                }
             }
         }
     }

@@ -118,7 +118,9 @@ class CloudSyncEmulatorTest {
     private fun ensureAccountRegistered() {
         if (accountReady) return
         val seed = newApp("seed")
-        runBlocking { CloudEmu.cloudFor(seed).auth.register(email, password) }
+        val seedCloud = CloudEmu.cloudFor(seed)
+        runBlocking { seedCloud.auth.register(email, password) }
+        CloudEmu.verifyAccount(requireNotNull(seedCloud.auth.currentSession()).uid)
         accountReady = true
     }
 
@@ -189,6 +191,7 @@ class CloudSyncEmulatorTest {
     private fun registerAccountOnExtraApp(mail: String, pass: String): FirebaseCloud {
         val (app, cloud) = newCloud("extra")
         runBlocking { cloud.auth.register(mail, pass) }
+        CloudEmu.verifyAccount(requireNotNull(cloud.auth.currentSession()).uid)
         assertNotNull(app)
         return cloud
     }

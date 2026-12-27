@@ -2,11 +2,16 @@ package com.lumen.app
 
 import android.content.Context
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collect
@@ -274,15 +279,26 @@ class Repository(private val context: Context) {
     // O manifest fica guardado no aparelho. Se a internet falhar na abertura do app,
     // o add-on continua instalado com os recursos que já conhecemos.
     private fun cacheKey(url: String) = "m::$url"
+    private fun cacheAtKey(url: String) = "mat::$url"
 
     private fun cacheManifest(url: String, raw: String) {
-        prefs.edit().putString(cacheKey(url), raw).apply()
+        prefs.edit()
+            .putString(cacheKey(url), raw)
+            .putLong(cacheAtKey(url), System.currentTimeMillis())
+            .apply()
     }
 
     private fun cachedAddon(url: String): Addon? {
         val raw = prefs.getString(cacheKey(url), null) ?: return null
         return runCatching { AddonApi.parseManifest(url, raw) }.getOrNull()
     }
+
+    /** Manifest guardado e há quanto tempo (Long.MAX_VALUE quando não há registro de data). */
+    private fun cachedAddonAge(url: String): Long = runCatching {
+        val raw = prefs.getString(cacheKey(url), null) ?: return Long.MAX_VALUE
+        val at = prefs.getLong(cacheAtKey(url), 0L)
+        if (at <= 0L) Long.MAX_VALUE else (System.currentTimeMillis() - at).coerceAtLeast(0L)
+    }.getOrDefault(Long.MAX_VALUE)
 
     /** Add-on que não respondeu e não tem cache: aparece na lista para poder tentar de novo. */
     private fun offlineAddon(url: String): Addon {
@@ -307,11 +323,20 @@ class Repository(private val context: Context) {
     fun cachedAddons(): List<Addon> =
         (builtinAddons + installedUrls().mapNotNull { cachedAddon(it) }).distinctBy { it.transportUrl }
 
-    /** Embutido + instalados. Add-on que não responde usa o último manifest guardado. */
-    suspend fun loadAddons(): List<Addon> = coroutineScope {
+    /**
+     * Embutido + instalados. Manifest guardado há pouco tempo (janela curta de
+     * [SpeedTuning.manifestCache]) é usado sem tocar a rede; um manifest vencido
+     * é buscado de novo e, se a internet falhar, o último guardado continua valendo.
+     */
+    suspend fun loadAddons(): List<Addon> = withContext(Dispatchers.IO) { coroutineScope {
         val remote = installedUrls()
             .map { url ->
                 async {
+                    val cached = cachedAddon(url)
+                    val age = cachedAddonAge(url)
+                    if (cached != null && SpeedTuning.manifestCache.verdict(age) == CacheVerdict.FRESH) {
+                        return@async cached
+                    }
                     val t0 = System.nanoTime()
                     val fetched = runCatching {
                         limited(8_000) { AddonApi.fetchManifestWithRaw(url) }
@@ -323,13 +348,13 @@ class Repository(private val context: Context) {
                         fetched.first
                     } else {
                         addonHealth.record(url, elapsed, ok = false)
-                        cachedAddon(url) ?: offlineAddon(url)
+                        cached ?: offlineAddon(url)
                     }
                 }
             }
             .awaitAll()
         (builtinAddons + remote).distinctBy { it.transportUrl }
-    }
+    } }
 
     /** Guarda nome e ano do título para os provedores nativos (MovieBox) o acharem pelo id IMDb/TMDB. */
     fun rememberTitle(type: String, id: String, name: String, releaseInfo: String?) {
@@ -362,7 +387,7 @@ class Repository(private val context: Context) {
             val kept = auto.filter { it != transportUrl }
             prefs.edit().putString("ad_auto_addons", JSONArray(kept).toString()).apply()
         }
-        prefs.edit().remove(cacheKey(transportUrl)).apply()
+        prefs.edit().remove(cacheKey(transportUrl)).remove(cacheAtKey(transportUrl)).apply()
     }
 
     private fun adAutoUrls(): List<String> {
@@ -396,7 +421,7 @@ class Repository(private val context: Context) {
                 val gone = removable.toSet()
                 val kept = urls.filter { it !in gone }
                 if (kept.size != urls.size) save(kept)
-                removable.forEach { prefs.edit().remove(cacheKey(it)).apply() }
+                removable.forEach { prefs.edit().remove(cacheKey(it)).remove(cacheAtKey(it)).apply() }
             }
             prefs.edit()
                 .putString("ad_auto_addons", "[]")
@@ -409,11 +434,11 @@ class Repository(private val context: Context) {
      * Catálogo completo: a lista oficial do Stremio mais a lista comunitária
      * embutida no app. Nada é filtrado: todo add-on aparece e pode ser instalado.
      */
-    suspend fun directory(): List<DirEntry> {
+    suspend fun directory(): List<DirEntry> = withContext(Dispatchers.IO) {
         val official = runCatching {
             limited(20_000) { AddonApi.directory() }
         }.getOrNull().orEmpty()
-        return (official + bundledDirectory()).distinctBy { it.url }
+        (official + bundledDirectory()).distinctBy { it.url }
     }
 
     /** Lê a lista comunitária que vem dentro do APK, para funcionar mesmo sem internet. */
@@ -491,7 +516,40 @@ class Repository(private val context: Context) {
         return external.take(26)
     }
 
+    // Um mesmo catálogo pode ser pedido por Home, busca e seletores ao mesmo tempo:
+    // compartilha a requisição em andamento em vez de duplicar a rede.
+    private val fetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val catalogInflight = ConcurrentHashMap<String, Deferred<List<Meta>>>()
+
     suspend fun fetchCatalog(ref: CatalogRef, search: String? = null, skip: Int = 0): List<Meta> {
+        val key = "${ref.addon.transportUrl}|${ref.catalog.type}|${ref.catalog.id}|${search.orEmpty()}|$skip"
+        while (true) {
+            catalogInflight[key]?.let { existing ->
+                return try {
+                    existing.await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+            val job = fetchScope.async { fetchCatalogInner(ref, search, skip) }
+            val prev = catalogInflight.putIfAbsent(key, job)
+            if (prev == null) {
+                job.invokeOnCompletion { catalogInflight.remove(key, job) }
+                return try {
+                    job.await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+            job.cancel()
+        }
+    }
+
+    private suspend fun fetchCatalogInner(ref: CatalogRef, search: String?, skip: Int): List<Meta> {
         val items = limited(10_000) {
             if (ref.addon.builtin) {
                 ArchiveSource.catalog(ref.catalog.id, search, skip)
@@ -506,12 +564,34 @@ class Repository(private val context: Context) {
         return items.orEmpty()
     }
 
+    /** Escrita atômica em disco: um arquivo parcial nunca substitui o cache válido. */
+    private fun writeAtomic(file: java.io.File, text: String) {
+        runCatching {
+            file.parentFile?.mkdirs()
+            val tmp = java.io.File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(text)
+            if (!tmp.renameTo(file)) {
+                file.delete()
+                if (!tmp.renameTo(file)) {
+                    file.writeText(text)
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
     // ---- catálogos guardados no aparelho (abertura instantânea e capas já em cache)
 
     private fun catalogFile(ref: CatalogRef): java.io.File {
         val key = "${ref.addon.transportUrl}|${ref.catalog.type}|${ref.catalog.id}"
-        return java.io.File(context.filesDir, "cat_" + Integer.toHexString(key.hashCode()) + ".json")
+        return java.io.File(context.filesDir, "cat_" + safeHash(key) + ".json")
     }
+
+    /** Nome de arquivo estável e sem colisões de hashCode (SHA-256 truncado, só hex). */
+    private fun safeHash(text: String): String = runCatching {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        md.digest(text.toByteArray(Charsets.UTF_8)).take(16).joinToString("") { "%02x".format(it) }
+    }.getOrDefault(Integer.toHexString(text.hashCode()))
 
     private fun metaToJson(m: Meta): JSONObject = JSONObject().apply {
         put("id", m.id)
@@ -562,7 +642,25 @@ class Repository(private val context: Context) {
             if (list.isEmpty()) return
             val arr = JSONArray()
             list.take(120).forEach { arr.put(metaToJson(it)) }
-            catalogFile(ref).writeText(arr.toString())
+            writeAtomic(catalogFile(ref), arr.toString())
+            pruneCatalogFiles()
+        }
+    }
+
+    /** Mantém no máximo 160 catálogos em disco: remove os mais antigos e `.tmp` órfãos. */
+    private fun pruneCatalogFiles() {
+        runCatching {
+            val files = context.filesDir.listFiles { f ->
+                f.isFile && (f.name.startsWith("cat_") || f.name.endsWith(".tmp"))
+            } ?: return
+            val now = System.currentTimeMillis()
+            for (f in files) {
+                if (f.name.endsWith(".tmp") && now - f.lastModified() > 60_000L) f.delete()
+            }
+            val cats = files.filter { it.name.startsWith("cat_") && it.name.endsWith(".json") }
+            if (cats.size > 160) {
+                cats.sortedBy { it.lastModified() }.take(cats.size - 160).forEach { it.delete() }
+            }
         }
     }
 
@@ -629,10 +727,11 @@ class Repository(private val context: Context) {
         if (rows.isEmpty()) return@withContext null
         val current = canonicalCachedRows().ifEmpty { canonicalAssetRows() }
         if (rows == current) {
-            runCatching { file.writeText(raw) }
+            writeAtomic(file, raw)
             return@withContext null
         }
-        runCatching { file.writeText(raw) }.getOrElse { return@withContext null }
+        writeAtomic(file, raw)
+        if (!file.exists()) return@withContext null
         rows
     }
 
@@ -731,7 +830,7 @@ class Repository(private val context: Context) {
     ): List<Meta> = coroutineScope {
         val refs = searchRefs(addons)
         val lists = refs
-            .map { ref -> async { runCatching { fetchCatalog(ref, query) }.getOrDefault(emptyList()) } }
+            .map { ref -> async { runCatching { searchCatalog(ref, query) }.getOrDefault(emptyList()) } }
             .awaitAll()
         // Canônico: o mesmo filme/série com ids ou nomes diferentes entre add-ons
         // aparece uma vez só, já com o nome em pt-BR e os melhores metadados.
@@ -753,7 +852,49 @@ class Repository(private val context: Context) {
     private fun metaOrder(a: Addon): Int =
         if ((a.id + a.name).contains("tmdb", ignoreCase = true) || (a.id + a.name).contains("movie database", ignoreCase = true)) 0 else 1
 
-    suspend fun meta(addons: List<Addon>, type: String, id: String): Meta? = coroutineScope {
+    // Detalhes completos: cache curto + single-flight para Home/detalhes/elenco não
+    // repetirem a mesma consulta a cada abertura da tela.
+    private val metaCache = ConcurrentHashMap<String, Meta>()
+    private val metaCacheAt = ConcurrentHashMap<String, Long>()
+    private val metaInflight = ConcurrentHashMap<String, Deferred<Meta?>>()
+    private const val META_TTL_MS = 10 * 60_000L
+
+    private suspend fun awaitMeta(d: Deferred<Meta?>): Meta? = try {
+        d.await()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    suspend fun meta(addons: List<Addon>, type: String, id: String): Meta? {
+        val key = addons.map { it.transportUrl }.sorted().joinToString("|") + "|" + type + "|" + id
+        val now = System.currentTimeMillis()
+        metaCache[key]?.let { cached ->
+            val at = metaCacheAt[key] ?: 0L
+            if (now - at <= META_TTL_MS) return cached
+        }
+        metaInflight[key]?.let { return awaitMeta(it) }
+        val job = fetchScope.async { metaUncached(addons, type, id) }
+        val prev = metaInflight.putIfAbsent(key, job)
+        if (prev != null) {
+            job.cancel()
+            return awaitMeta(prev)
+        }
+        job.invokeOnCompletion { metaInflight.remove(key, job) }
+        val fetched = awaitMeta(job)
+        if (fetched != null) {
+            if (metaCache.size > 300) {
+                metaCache.clear()
+                metaCacheAt.clear()
+            }
+            metaCache[key] = fetched
+            metaCacheAt[key] = System.currentTimeMillis()
+        }
+        return fetched
+    }
+
+    private suspend fun metaUncached(addons: List<Addon>, type: String, id: String): Meta? = coroutineScope {
         val candidates = pick(addons, "meta", type, id).sortedBy { metaOrder(it) }
         // Consulta todos ao mesmo tempo: o detalhe abre no ritmo do mais rápido, não
         // na soma dos tempos de cada add-on.
@@ -1102,9 +1243,9 @@ class Repository(private val context: Context) {
                     val elapsed = (System.nanoTime() - t0) / 1_000_000L
                     addonHealth.record(a.transportUrl, elapsed, ok = r != null)
                     PerfMetrics.record("stream.addon.${a.name}", elapsed)
-                    var firstResponse = false
-                    var lastResponse = false
-                    val snap = synchronized(lock) {
+                    // O ranking (JNI + JSON) roda FORA do lock: um add-on lento não
+                    // segura os demais nem a emissão dos lotes já prontos.
+                    val toRank: List<JSONObject> = synchronized(lock) {
                         if (r == null) {
                             failed++
                         } else {
@@ -1114,10 +1255,18 @@ class Repository(private val context: Context) {
                         }
                         if (a.transportUrl in AD_ADDONS) adDone++
                         done++
-                        if (raw.size != rankedCount) {
-                            rankedCache = rankStreams(raw)
-                            rankedCount = raw.size
+                        if (raw.size != rankedCount) raw.toList() else emptyList()
+                    }
+                    if (toRank.isNotEmpty()) {
+                        val fresh = rankStreams(toRank)
+                        synchronized(lock) {
+                            rankedCache = fresh
+                            rankedCount = toRank.size
                         }
+                    }
+                    var firstResponse = false
+                    var lastResponse = false
+                    val snap = synchronized(lock) {
                         firstResponse = done == 1
                         lastResponse = done == asked.size
                         StreamsResult(

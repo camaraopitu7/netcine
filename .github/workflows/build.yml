@@ -93,6 +93,20 @@ jobs:
         working-directory: netcine
     steps:
       - uses: actions/checkout@v4
+      - name: Configurar Firebase (opcional nesta fase)
+        working-directory: .
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.NETCINE_GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "::warning::Secret NETCINE_GOOGLE_SERVICES_JSON ausente; gerando APK sem google-services.json (Firebase opcional, app funciona localmente)."
+            exit 0
+          fi
+          umask 077
+          printf '%s' "$GOOGLE_SERVICES_JSON" > netcine/app/google-services.json
+          test -s netcine/app/google-services.json
+          echo "google-services.json gravado fora do Git."
       - name: Preparar assinatura
         working-directory: .
         env:
@@ -163,22 +177,29 @@ jobs:
         run: |
           cp app/build/outputs/apk/phone/release/app-phone-release.apk netcine.apk
           cp app/build/outputs/apk/tv/release/app-tv-release.apk netcine-tv.apk
+          sha256sum netcine.apk > netcine.apk.sha256
+          sha256sum netcine-tv.apk > netcine-tv.apk.sha256
+          cat netcine.apk.sha256 netcine-tv.apk.sha256
       - name: Conferir assinatura
         run: |
           set -euo pipefail
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | tail -1)
           test -n "$APKSIGNER"
-          "$APKSIGNER" verify --print-certs netcine.apk | head -15
-          "$APKSIGNER" verify --print-certs netcine-tv.apk | head -15
+          "$APKSIGNER" verify --print-certs netcine.apk
+          "$APKSIGNER" verify --print-certs netcine-tv.apk
       - uses: actions/upload-artifact@v4
         with:
           name: netcine-apk
-          path: netcine/netcine.apk
+          path: |
+            netcine/netcine.apk
+            netcine/netcine.apk.sha256
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: netcine-apk-tv
-          path: netcine/netcine-tv.apk
+          path: |
+            netcine/netcine-tv.apk
+            netcine/netcine-tv.apk.sha256
           if-no-files-found: error
       - name: Enviar o log
         if: always()
@@ -209,7 +230,7 @@ jobs:
       - name: Executar testes das regras e do Auth nos emuladores
         run: |
           set -o pipefail
-          npx -y firebase-tools@latest emulators:exec --only auth,firestore --project demo-netcine "node firebase-tests/run.js" 2>&1 | tee firebase-tests.log
+          npx -y firebase-tools@16.0.1 emulators:exec --only auth,firestore --project demo-netcine "node firebase-tests/run.js" 2>&1 | tee firebase-tests.log
       - name: Enviar log dos testes Firebase
         if: always()
         uses: actions/upload-artifact@v4
@@ -319,7 +340,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none -camera-front none
-          script: npx -y firebase-tools@latest emulators:exec --only auth,firestore --project demo-netcine "cd netcine && JAVA_HOME='${{ steps.java17.outputs.path }}' PATH='${{ steps.java17.outputs.path }}/bin:$PATH' ./gradlew -Pnetcine.testAbi=x86_64 :app:connectedPhoneDebugAndroidTest --no-daemon --stacktrace"
+          script: npx -y firebase-tools@16.0.1 emulators:exec --only auth,firestore --project demo-netcine "cd netcine && JAVA_HOME='${{ steps.java17.outputs.path }}' PATH='${{ steps.java17.outputs.path }}/bin:$PATH' ./gradlew -Pnetcine.testAbi=x86_64 :app:connectedPhoneDebugAndroidTest --no-daemon --stacktrace"
       - name: Enviar relatórios dos testes
         if: always()
         uses: actions/upload-artifact@v4
@@ -341,6 +362,20 @@ jobs:
         working-directory: netcine
     steps:
       - uses: actions/checkout@v4
+      - name: Configurar Firebase (opcional nesta fase)
+        working-directory: .
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.NETCINE_GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "::warning::Secret NETCINE_GOOGLE_SERVICES_JSON ausente; gerando APK R8 sem google-services.json (Firebase opcional, app funciona localmente)."
+            exit 0
+          fi
+          umask 077
+          printf '%s' "$GOOGLE_SERVICES_JSON" > netcine/app/google-services.json
+          test -s netcine/app/google-services.json
+          echo "google-services.json gravado fora do Git."
       - name: Preparar assinatura
         working-directory: .
         env:
@@ -400,15 +435,23 @@ jobs:
           set -euo pipefail
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | tail -1)
           test -n "$APKSIGNER"
-          "$APKSIGNER" verify --print-certs app/build/outputs/apk/phone/release/app-phone-release.apk | head -5
-          "$APKSIGNER" verify --print-certs app/build/outputs/apk/tv/release/app-tv-release.apk | head -5
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/phone/release/app-phone-release.apk
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/tv/release/app-tv-release.apk
+      - name: Calcular SHA-256 dos APKs R8
+        run: |
+          set -euo pipefail
+          sha256sum app/build/outputs/apk/phone/release/app-phone-release.apk > app/build/outputs/apk/phone/release/app-phone-release.apk.sha256
+          sha256sum app/build/outputs/apk/tv/release/app-tv-release.apk > app/build/outputs/apk/tv/release/app-tv-release.apk.sha256
+          cat app/build/outputs/apk/phone/release/app-phone-release.apk.sha256 app/build/outputs/apk/tv/release/app-tv-release.apk.sha256
       - name: Guardar APKs R8 para teste manual
         uses: actions/upload-artifact@v4
         with:
           name: netcine-apk-r8
           path: |
             netcine/app/build/outputs/apk/phone/release/app-phone-release.apk
+            netcine/app/build/outputs/apk/phone/release/app-phone-release.apk.sha256
             netcine/app/build/outputs/apk/tv/release/app-tv-release.apk
+            netcine/app/build/outputs/apk/tv/release/app-tv-release.apk.sha256
           if-no-files-found: error
       - name: Enviar log do R8
         if: always()

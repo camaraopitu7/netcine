@@ -117,7 +117,9 @@ class CloudMigrationEmulatorTest {
     private fun ensureAccountRegistered(mail: String) {
         if (mail in registered) return
         val seed = newApp("seed")
-        runBlocking { CloudEmu.cloudFor(seed).auth.register(mail, password) }
+        val seedCloud = CloudEmu.cloudFor(seed)
+        runBlocking { seedCloud.auth.register(mail, password) }
+        CloudEmu.verifyAccount(requireNotNull(seedCloud.auth.currentSession()).uid)
         registered += mail
     }
 
@@ -125,6 +127,7 @@ class CloudMigrationEmulatorTest {
         val app = newApp("extra")
         val cloud = CloudEmu.cloudFor(app)
         runBlocking { cloud.auth.register(mail, password) }
+        CloudEmu.verifyAccount(requireNotNull(cloud.auth.currentSession()).uid)
         registered += mail
         return cloud
     }

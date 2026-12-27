@@ -363,7 +363,7 @@ private fun RecentTile(vm: AppViewModel, e: WatchEntry, w: Dp) {
         Box(Modifier.fillMaxWidth().aspectRatio(RECENT_RATIO).clip(RoundedCornerShape(4.dp)).bounceClick { vm.openDetail(e.toMeta()) }) {
             Cover(
                 e.background, vm.title(e.name, e.id), Modifier.fillMaxSize(),
-                fallbackUrl = e.poster, id = e.id, kind = "background",
+                fallbackUrl = e.poster, id = e.id, kind = "thumb",
             )
             Row(Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.clickable { vm.share(e.toMeta()) }.padding(8.dp)) { LIcon("share", Color.White, 24.dp, stroke = 1.8f) }

@@ -104,10 +104,12 @@ object TrailerSources {
         titleCache.clear()
         filmstripCache.evictAll()
         filmstripFailed.clear()
+        filmstripInflight.clear()
         ytFailStreak = 0
         ytBlockedUntil = 0L
         ytSearchFailStreak = 0
         ytSearchBlockedUntil = 0L
+        lastPrefsPrune = 0L
         if (clearPrefs) prefs?.edit()?.clear()?.commit()
     }
 
@@ -166,6 +168,7 @@ object TrailerSources {
     private const val RESOLVE_TIMEOUT_MS = 8_000L
     private val filmstripCache = LruCache<String, Bitmap>(8)
     private val filmstripFailed = ConcurrentHashMap<String, Long>()
+    private val filmstripInflight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
     private const val FILMSTRIP_DISK_MAX = 24
     @Volatile private var appContext: android.content.Context? = null
 
@@ -181,6 +184,56 @@ object TrailerSources {
         pruneQueryCache(queryCache)
         pruneQueryCache(ownerQueryCache)
         pruneQueryCache(ytQueryCache)
+        prunePrefs(now)
+    }
+
+    @Volatile private var lastPrefsPrune = 0L
+
+    /**
+     * Remove das preferências listas de trailers vencidas e títulos localizados
+     * antigos: sem isso as chaves `l6:`, `listAt:` e `tt_` ficavam para sempre.
+     * Roda no máximo a cada 6 h e sempre fora da thread principal (chamado por pruneCaches).
+     */
+    private fun prunePrefs(now: Long) {
+        val p = prefs ?: return
+        if (now - lastPrefsPrune < 6 * 3600_000L) return
+        lastPrefsPrune = now
+        runCatching {
+            val all = p.all
+            val ed = p.edit()
+            var changed = false
+            val listCut = now - SpeedTuning.trailerListCache.maxStaleMs
+            val titleCut = now - 30L * 24 * 3600_000L
+            for (k in all.keys) {
+                when {
+                    k.startsWith("list:l6:") -> {
+                        val key = k.removePrefix("list:l6:")
+                        val at = p.getLong("listAt:l6:$key", 0L)
+                        if (at > 0L && at < listCut) {
+                            ed.remove(k).remove("listAt:l6:$key")
+                            changed = true
+                        }
+                    }
+                    k.startsWith("listAt:l6:") -> {
+                        val key = k.removePrefix("listAt:l6:")
+                        val v = runCatching { all[k] as? Long }.getOrNull() ?: 0L
+                        if (v > 0L && v < listCut) {
+                            ed.remove(k).remove("list:l6:$key")
+                            changed = true
+                        }
+                    }
+                    k.startsWith("tt_") -> {
+                        val key = k.removePrefix("tt_")
+                        val at = p.getLong("ta_$key", 0L)
+                        if (at > 0L && at < titleCut) {
+                            ed.remove(k).remove("ta_$key")
+                            changed = true
+                        }
+                    }
+                }
+            }
+            if (changed) ed.apply()
+        }
     }
 
     private fun pruneQueryCache(map: ConcurrentHashMap<String, CachedQuery>) {
@@ -658,28 +711,38 @@ object TrailerSources {
         }
         val bad = filmstripFailed[p.url]
         if (bad != null && System.currentTimeMillis() - bad < 10 * 60_000L) return null
-        val got = withContext(Dispatchers.IO) {
-            runCatching {
-                val b = Request.Builder().url(p.url)
-                p.headers.forEach { (k, v) -> b.header(k, v) }
-                mediaClient.newCall(b.build()).execute().use { r ->
-                    if (!r.isSuccessful) return@use null
-                    val bytes = r.body?.boundedBytes() ?: return@use null
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
-                    if (disk != null) runCatching {
-                        disk.parentFile?.mkdirs()
-                        disk.writeBytes(bytes)
-                        trimFilmstripDisk(disk.parentFile!!)
+        // Single-flight: duas telas/pedidos do mesmo filme não baixam a folha duas vezes.
+        val mine = CompletableDeferred<Bitmap?>()
+        val existing = filmstripInflight.putIfAbsent(p.url, mine)
+        if (existing != null) return existing.await()
+        var got: Bitmap? = null
+        try {
+            got = withContext(Dispatchers.IO) {
+                runCatching {
+                    val b = Request.Builder().url(p.url)
+                    p.headers.forEach { (k, v) -> b.header(k, v) }
+                    mediaClient.newCall(b.build()).execute().use { r ->
+                        if (!r.isSuccessful) return@use null
+                        val bytes = r.body?.boundedBytes(4L * 1024L * 1024L) ?: return@use null
+                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
+                        if (disk != null) runCatching {
+                            disk.parentFile?.mkdirs()
+                            disk.writeBytes(bytes)
+                            trimFilmstripDisk(disk.parentFile!!)
+                        }
+                        bmp
                     }
-                    bmp
-                }
-            }.getOrNull()
+                }.getOrNull()
+            }
+            if (got != null) filmstripCache.put(p.url, got) else {
+                filmstripFailed[p.url] = System.currentTimeMillis()
+                pruneCaches()
+            }
+            return got
+        } finally {
+            mine.complete(got)
+            filmstripInflight.remove(p.url, mine)
         }
-        if (got != null) filmstripCache.put(p.url, got) else {
-            filmstripFailed[p.url] = System.currentTimeMillis()
-            pruneCaches()
-        }
-        return got
     }
 
     /** Quadro [index] (0..99) recortado da folha 10x10, ou null se a imagem não servir. */

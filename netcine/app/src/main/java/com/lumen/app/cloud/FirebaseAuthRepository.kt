@@ -48,14 +48,9 @@ class FirebaseAuthRepository(private val app: FirebaseApp) : CloudAuthRepository
     override suspend fun register(email: String, password: String) {
         val clean = requireEmail(email)
         val result = mapped { requireAuth().createUserWithEmailAndPassword(clean, password) }
-        val user = result.user ?: throw CloudException("auth_error", MSG_GENERIC)
-        try {
-            awaitTask(user.sendEmailVerification())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            // A conta já foi criada; o envio pode ser repetido com sendVerificationEmail().
-        }
+        result.user ?: throw CloudException("auth_error", MSG_GENERIC)
+        // O envio do e-mail de verificação é feito uma única vez pelo CloudManager,
+        // que informa com honestidade se o envio falhou (nada de sucesso presumido).
     }
 
     override suspend fun signIn(email: String, password: String) {
@@ -89,7 +84,13 @@ class FirebaseAuthRepository(private val app: FirebaseApp) : CloudAuthRepository
         val firebaseAuth = requireAuth()
         val user = firebaseAuth.currentUser ?: return null
         mapped { user.reload() }
-        return sessionOf(firebaseAuth.currentUser)
+        val refreshed = firebaseAuth.currentUser
+        if (refreshed?.isEmailVerified == true) {
+            // Força um token novo para que as claims (email_verified) reflitam a
+            // verificação imediatamente nas próximas chamadas ao Firestore.
+            runCatching { awaitTask(refreshed.getIdToken(true)) }
+        }
+        return sessionOf(refreshed)
     }
 
     override suspend fun reauthenticate(email: String, password: String) {
@@ -166,6 +167,9 @@ class FirebaseAuthRepository(private val app: FirebaseApp) : CloudAuthRepository
                 CODE_REQUIRES_RECENT_LOGIN -> CloudException("requires_recent_login", MSG_RECENT_LOGIN)
                 CODE_OPERATION_NOT_ALLOWED -> CloudException("operation_not_allowed", MSG_OPERATION_NOT_ALLOWED)
                 CODE_USER_DISABLED -> CloudException("user_disabled", MSG_USER_DISABLED)
+                CODE_USER_TOKEN_EXPIRED,
+                CODE_INVALID_USER_TOKEN,
+                CODE_USER_MISMATCH -> CloudException("session_expired", MSG_SESSION_EXPIRED)
                 CODE_NETWORK_REQUEST_FAILED -> CloudException("network", MSG_NETWORK)
                 else -> CloudException("auth_error", MSG_GENERIC)
             }
@@ -191,6 +195,7 @@ class FirebaseAuthRepository(private val app: FirebaseApp) : CloudAuthRepository
         const val MSG_OPERATION_NOT_ALLOWED = "Operação não permitida no momento."
         const val MSG_NETWORK = "Sem conexão com a internet. Tente novamente."
         const val MSG_USER_DISABLED = "Esta conta está desativada."
+        const val MSG_SESSION_EXPIRED = "Sua sessão expirou. Entre novamente para continuar."
 
         const val CODE_INVALID_EMAIL = "ERROR_INVALID_EMAIL"
         const val CODE_WRONG_PASSWORD = "ERROR_WRONG_PASSWORD"
@@ -203,6 +208,9 @@ class FirebaseAuthRepository(private val app: FirebaseApp) : CloudAuthRepository
         const val CODE_REQUIRES_RECENT_LOGIN = "ERROR_REQUIRES_RECENT_LOGIN"
         const val CODE_OPERATION_NOT_ALLOWED = "ERROR_OPERATION_NOT_ALLOWED"
         const val CODE_USER_DISABLED = "ERROR_USER_DISABLED"
+        const val CODE_USER_TOKEN_EXPIRED = "ERROR_USER_TOKEN_EXPIRED"
+        const val CODE_INVALID_USER_TOKEN = "ERROR_INVALID_USER_TOKEN"
+        const val CODE_USER_MISMATCH = "ERROR_USER_MISMATCH"
         const val CODE_NETWORK_REQUEST_FAILED = "ERROR_NETWORK_REQUEST_FAILED"
     }
 }

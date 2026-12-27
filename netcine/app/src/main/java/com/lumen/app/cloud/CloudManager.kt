@@ -41,12 +41,16 @@ import org.json.JSONObject
  *   tenta de novo com backoff em falhas de rede;
  * - perfil remoto apagado apenas desvincula; perfil local apagado vira tombstone remoto.
  */
+/** Motivo do último ciclo de sync malsucedido, exibido como estado explícito na UI. */
+enum class CloudSyncFailure { OFFLINE, ERROR, SESSION_EXPIRED }
+
 class CloudManager(
     context: Context,
     private val users: UserStore,
     private val scope: CoroutineScope,
     private val currentProfileId: () -> String? = { null },
     private val cloudProvider: (Context) -> FirebaseCloud? = { FirebaseBootstrap.cloud(it) },
+    private val writeGate: CloudProfileWriteGate = CloudProfileWriteGate.DIRECT,
     private val onProfileApplied: (profileId: String) -> Unit = {},
     private val onProfileDetached: (profileId: String) -> Unit = {},
     private val onProfileImported: (profileId: String) -> Unit = {},
@@ -55,7 +59,7 @@ class CloudManager(
 ) {
     private val appContext: Context = context.applicationContext ?: context
     private val storage = AndroidCloudStorage(appContext)
-    private val service = CloudProfileSyncService(users, storage)
+    private val service = CloudProfileSyncService(users, storage, writeGate)
     private val migrationLocal = AndroidCloudMigrationPort(users, storage, service)
     private val cloud: FirebaseCloud? = runCatching { cloudProvider(appContext) }.getOrNull()
     private val mutex = Mutex()
@@ -80,10 +84,19 @@ class CloudManager(
     var lastSyncAt by mutableLongStateOf(0L); private set
     var statusMessage by mutableStateOf<String?>(null); private set
     var errorMessage by mutableStateOf<String?>(null); private set
+    /** Último erro de sincronização classificado (sem conexão, erro permanente ou sessão expirada). */
+    var syncFailure by mutableStateOf<CloudSyncFailure?>(null); private set
+    /** Há alteração local aguardando o debounce/retry do próximo ciclo de sync. */
+    var pendingLocalChanges by mutableStateOf(false); private set
+    private var localChangeSeq = 0L
     var remoteProfiles by mutableStateOf<List<CloudRecord>>(emptyList()); private set
     var devices by mutableStateOf<List<CloudDevice>>(emptyList()); private set
     var pendingCount by mutableIntStateOf(0); private set
     var conflictCount by mutableIntStateOf(0); private set
+    /** Conflitos arquivados do perfil ativo na conta atual (nunca de outro perfil/conta). */
+    var conflicts by mutableStateOf<List<CloudConflictView>>(emptyList()); private set
+    var remoteProfilesLoading by mutableStateOf(false); private set
+    var devicesLoading by mutableStateOf(false); private set
 
     // ---------------------------------------------------------------- migração (estado observável)
 
@@ -147,13 +160,16 @@ class CloudManager(
     }
 
     private suspend fun refreshCounts(uid: String?) {
+        val active = currentProfileId()?.takeIf { ProfileIdentity.isValidId(it) }
         val counts = withContext(Dispatchers.IO) {
-            val conflicts = runCatching { storage.conflictCount() }.getOrDefault(0)
+            val conflictViews = if (uid.isNullOrBlank() || active == null) emptyList()
+            else runCatching { storage.conflictViews(active, uid) }.getOrDefault(emptyList())
             val pending = if (uid.isNullOrBlank()) 0
             else runCatching { storage.pendingDeletions(uid).size }.getOrDefault(0)
-            conflicts to pending
+            conflictViews to pending
         }
-        conflictCount = counts.first
+        conflicts = counts.first
+        conflictCount = counts.first.size
         pendingCount = counts.second
     }
 
@@ -164,29 +180,37 @@ class CloudManager(
         if (newSession == null) {
             session = null
             linkedCache = emptySet()
+            remoteProfiles = emptyList()
+            devices = emptyList()
+            remoteProfilesLoading = false
+            devicesLoading = false
+            pendingLocalChanges = false
             cancelAllSyncJobs()
             cancelMigrationJobs()
             clearMigrationMemory()
-            if (old != null) {
-                remoteProfiles = emptyList()
-                devices = emptyList()
-                refreshCounts(null)
-                if (errorMessage == null && statusMessage == null) {
-                    statusMessage = "Você saiu da conta. Seus dados continuam neste aparelho."
-                }
+            refreshCounts(null)
+            if (old != null && errorMessage == null && statusMessage == null) {
+                statusMessage = "Você saiu da conta. Seus dados continuam neste aparelho."
             }
             return
         }
-        // Mesma conta: só atualiza os dados da sessão, sem disparar outro ciclo de sync.
+        // Mesma conta: atualiza os dados da sessão. Se o e-mail acabou de ser verificado,
+        // inicia o primeiro ciclo de sync (antes disso, nenhum dado vai para a nuvem).
         if (old != null && old.uid == newSession.uid) {
+            val becameVerified = !old.emailVerified && newSession.emailVerified
             session = newSession
+            if (becameVerified) scope.launch { onAccountActive(newSession) }
             return
         }
         session = newSession
         errorMessage = null
         statusMessage = null
+        syncFailure = null
+        pendingLocalChanges = false
         remoteProfiles = emptyList()
         devices = emptyList()
+        remoteProfilesLoading = false
+        devicesLoading = false
         linkedCache = emptySet()
         retryAttempt = 0
         migrationRetryAttempt = 0
@@ -194,6 +218,15 @@ class CloudManager(
         cancelMigrationJobs()
         clearMigrationMemory()
         onAccountActive(newSession)
+    }
+
+    /** Confirma que existe sessão com e-mail verificado antes de qualquer leitura/escrita na nuvem. */
+    private fun isCloudReady(): Boolean = session?.emailVerified == true
+
+    private fun requireVerifiedForCloud(messages: Boolean = true): Boolean {
+        if (isCloudReady()) return true
+        if (messages) errorMessage = VERIFY_EMAIL_MESSAGE
+        return false
     }
 
     private suspend fun onAccountActive(s: CloudSession) {
@@ -208,12 +241,19 @@ class CloudManager(
         linkedCache = withContext(Dispatchers.IO) {
             runCatching { storage.linkedProfiles(s.uid) }.getOrDefault(emptySet())
         }
-        pendingMigrationIds = withContext(Dispatchers.IO) {
-            runCatching {
-                storage.loadMigrationState(s.uid)?.pending?.map { it.profileId }?.toSet()
-            }.getOrNull() ?: emptySet()
+        pendingMigrationIds = if (s.emailVerified) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    storage.loadMigrationState(s.uid)?.pending?.map { it.profileId }?.toSet()
+                }.getOrNull() ?: emptySet()
+            }
+        } else {
+            emptySet()
         }
         refreshCounts(s.uid)
+        // Enquanto o e-mail não for confirmado, nada é lido/escrito na nuvem e os dados
+        // locais ficam intactos. A UI mostra o cartão de verificação e o estado pendente.
+        if (!s.emailVerified) return
         scope.launch { tryRefreshRemote(c, s.uid) }
         scope.launch { tryRefreshDevices(c, s.uid) }
         requestSyncAll(0L)
@@ -230,6 +270,7 @@ class CloudManager(
     fun linkCurrentProfile(profileId: String) {
         val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
         val s = session ?: run { errorMessage = "Entre na sua conta primeiro."; return }
+        if (!s.emailVerified) { errorMessage = VERIFY_EMAIL_MESSAGE; return }
         if (!ProfileIdentity.isValidId(profileId)) { errorMessage = "Perfil inválido."; return }
         val active = runCatching { currentProfileId() }.getOrNull()
         if (active == null || active != profileId) {
@@ -290,6 +331,7 @@ class CloudManager(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {
+                            if (handleSessionExpired(c, e)) return@withLock
                             errorMessage = friendly(e, "Não foi possível vincular este perfil agora. Tente novamente.")
                             return@withLock
                         }
@@ -322,6 +364,7 @@ class CloudManager(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
+                        if (handleSessionExpired(c, e)) return@withLock
                         errorMessage = friendly(e, "Não foi possível vincular este perfil agora. Tente novamente.")
                         null
                     }
@@ -371,7 +414,9 @@ class CloudManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                errorMessage = friendly(e, "Não foi possível vincular este perfil agora. Tente novamente.")
+                if (!handleSessionExpired(c, e)) {
+                    errorMessage = friendly(e, "Não foi possível vincular este perfil agora. Tente novamente.")
+                }
             } finally {
                 busy = false
             }
@@ -482,6 +527,11 @@ class CloudManager(
         val c = cloud ?: return
         val s = session ?: return
         if (deleting || migrating || migrationConfirming) return
+        if (!s.emailVerified) {
+            migrationCandidates = emptyList()
+            migrationLoading = false
+            return
+        }
         val uid = s.uid
         if (clearError) migrationError = null
         migrationLoadJob?.cancel()
@@ -508,7 +558,7 @@ class CloudManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                if (session?.uid == uid && !deleting) {
+                if (!handleSessionExpired(c, e) && session?.uid == uid && !deleting) {
                     migrationError = friendly(
                         e,
                         "Não foi possível verificar os perfis na nuvem agora. Tente novamente.",
@@ -532,6 +582,7 @@ class CloudManager(
     fun startMigration(selectedIds: Set<String>) {
         val c = cloud ?: run { migrationError = UNAVAILABLE_MESSAGE; return }
         val s = session ?: run { migrationError = "Entre na sua conta primeiro."; return }
+        if (!s.emailVerified) { migrationError = VERIFY_EMAIL_MESSAGE; return }
         if (deleting || migrating || migrationLoading || busy) return
         if (selectedIds.isEmpty()) {
             migrationError = "Selecione pelo menos um perfil para migrar."
@@ -573,7 +624,7 @@ class CloudManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                if (session?.uid == uid && !deleting) {
+                if (!handleSessionExpired(c, e) && session?.uid == uid && !deleting) {
                     migrationError = friendly(
                         e,
                         "Não foi possível verificar os perfis na nuvem agora. Tente novamente.",
@@ -601,6 +652,7 @@ class CloudManager(
     fun resumeMigration() {
         val c = cloud ?: return
         val s = session ?: return
+        if (!s.emailVerified) return
         if (deleting || migrating || migrationLoading || migrationConfirming) return
         migrationRetryAttempt = 0
         cancelMigrationRetry()
@@ -608,7 +660,7 @@ class CloudManager(
     }
 
     private fun beginMigrationRun(uid: String, c: FirebaseCloud, clearError: Boolean): Boolean {
-        if (migrating || deleting) return false
+        if (migrating || deleting || !isCloudReady()) return false
         migrating = true
         if (clearError) migrationError = null
         val collector = MigrationSyncCollector()
@@ -637,7 +689,9 @@ class CloudManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                if (session?.uid == uid && !deleting) {
+                if (handleSessionExpired(c, e)) {
+                    // Sessão encerrada com aviso; não trata como falha transitória.
+                } else if (session?.uid == uid && !deleting) {
                     failure = friendly(e, "Não foi possível continuar a migração agora. Tente novamente.")
                     failedTransient = isTransientSyncError(e)
                 }
@@ -897,6 +951,8 @@ class CloudManager(
         migrationLoading = false
         migrationConfirming = false
         migrationCandidates = emptyList()
+        // Conflitos exibidos são os do perfil ativo: recarrega ao trocar de perfil.
+        scope.launch { refreshCounts(session?.uid) }
     }
 
     /** Reabre a oferta (botão "Migrar perfis locais") e atualiza a classificação. */
@@ -976,18 +1032,24 @@ class CloudManager(
         scope.launch {
             busy = true
             try {
+                var verificationSent = false
                 withContext(Dispatchers.IO) {
                     c.auth.register(mail, password)
                     val justIn = runCatching { c.auth.currentSession() }.getOrNull()
                     if (justIn != null && !justIn.emailVerified) {
-                        runCatching { c.auth.sendVerificationEmail() }
+                        // Envio único: só anunciamos sucesso se o próprio Auth confirmar o envio.
+                        verificationSent = runCatching { c.auth.sendVerificationEmail() }.isSuccess
                     }
                 }
                 val current = withContext(Dispatchers.IO) { runCatching { c.auth.currentSession() }.getOrNull() }
                 if (current != null) {
                     applySession(current)
                     if (!current.emailVerified) {
-                        statusMessage = "Conta criada. Enviamos um e-mail de verificação para $mail."
+                        statusMessage = if (verificationSent) {
+                            "Conta criada. Enviamos um e-mail de verificação para $mail."
+                        } else {
+                            "Conta criada, mas não foi possível enviar o e-mail de verificação agora. Toque em “Reenviar e-mail”."
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -1028,16 +1090,19 @@ class CloudManager(
         val mail = email.trim()
         if (!validEmail(mail)) { errorMessage = "Digite um e-mail válido."; return }
         errorMessage = null
+        statusMessage = null
         scope.launch {
             busy = true
             try {
                 withContext(Dispatchers.IO) { c.auth.sendPasswordReset(mail) }
+                // O repositório já traduz "user-not-found" em sucesso (anti-enumeração).
+                // Erros de rede/serviço NÃO são mascarados como sucesso.
+                statusMessage = GENERIC_RESET_MESSAGE
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
-                // Anti-enumeração: resposta idêntica exista ou não a conta.
+            } catch (e: Throwable) {
+                errorMessage = friendly(e, "Não foi possível enviar as instruções agora. Tente novamente.")
             } finally {
-                statusMessage = GENERIC_RESET_MESSAGE
                 busy = false
             }
         }
@@ -1072,10 +1137,22 @@ class CloudManager(
             busy = true
             try {
                 val s = withContext(Dispatchers.IO) { c.auth.reloadSession() }
-                val next = s ?: current
-                session = next
-                if (next.emailVerified) {
+                if (s == null) {
+                    // A sessão deixou de existir no Auth: encerra localmente sem apagar dados.
+                    signedOutByExpiration()
+                    return@launch
+                }
+                val wasVerified = session?.emailVerified == true
+                session = s
+                if (s.emailVerified) {
                     statusMessage = "E-mail verificado."
+                    errorMessage = null
+                    if (!wasVerified) {
+                        // Primeiro ciclo após verificar: lista remota, dispositivos e perfis.
+                        scope.launch { tryRefreshRemote(c, s.uid) }
+                        scope.launch { tryRefreshDevices(c, s.uid) }
+                        refreshMigrationOffer()
+                    }
                     requestSyncAll(0L)
                 } else {
                     statusMessage = "Ainda não verificamos seu e-mail. Abra o link enviado e toque de novo aqui."
@@ -1083,7 +1160,9 @@ class CloudManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                errorMessage = friendly(e, "Não foi possível verificar seu e-mail agora. Tente novamente.")
+                if (!handleSessionExpired(c, e)) {
+                    errorMessage = friendly(e, "Não foi possível verificar seu e-mail agora. Tente novamente.")
+                }
             } finally {
                 busy = false
             }
@@ -1103,7 +1182,7 @@ class CloudManager(
             return
         }
         if (busy) return
-        if (deleting || migrating || migrationLoading || migrationConfirming) {
+        if (deleting || migrating || migrationLoading || migrationConfirming || migrationState?.hasPending == true) {
             errorMessage = "Aguarde a migração de perfis terminar (ou cancele as pendências) antes de excluir a conta."
             return
         }
@@ -1115,12 +1194,11 @@ class CloudManager(
         scope.launch {
             busy = true
             var authDeleteStarted = false
-            var resync = false
+            var failed = false
             try {
                 mutex.withLock {
                     if (session?.uid != s.uid) {
                         errorMessage = "Sua sessão mudou. Entre novamente para excluir a conta."
-                        resync = session != null
                         return@withLock
                     }
                     withContext(Dispatchers.IO) {
@@ -1148,12 +1226,15 @@ class CloudManager(
                         e,
                         "Não foi possível excluir a conta agora. Sua sessão foi mantida para você tentar de novo.",
                     )
-                    resync = still != null
+                    statusMessage = null
+                    failed = true
                 }
             } finally {
                 deleting = false
                 busy = false
-                if (resync && session != null) requestSyncAll(0L)
+                // Não dispara sync automático imediatamente após falha: ele limparia o erro
+                // antes de o usuário conseguir lê-lo. O próximo foreground/alteração retoma.
+                if (failed && session != null) cancelBackgroundSync()
             }
         }
     }
@@ -1178,13 +1259,14 @@ class CloudManager(
     fun refreshDevices() {
         val c = cloud ?: return
         val s = session ?: return
+        if (!s.emailVerified) { errorMessage = VERIFY_EMAIL_MESSAGE; return }
         scope.launch {
             try {
                 refreshDevicesInternal(c, s.uid)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                if (session?.uid == s.uid) {
+                if (!handleSessionExpired(c, e) && session?.uid == s.uid) {
                     errorMessage = friendly(e, "Não foi possível carregar os dispositivos agora.")
                 }
             }
@@ -1194,6 +1276,7 @@ class CloudManager(
     fun revokeDevice(deviceId: String) {
         val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
         val s = session ?: run { errorMessage = "Entre na sua conta primeiro."; return }
+        if (!s.emailVerified) { errorMessage = VERIFY_EMAIL_MESSAGE; return }
         if (deviceId.isBlank() || busy) return
         errorMessage = null
         scope.launch {
@@ -1213,7 +1296,9 @@ class CloudManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                errorMessage = friendly(e, "Não foi possível revogar o dispositivo agora. Tente novamente.")
+                if (!handleSessionExpired(c, e)) {
+                    errorMessage = friendly(e, "Não foi possível revogar o dispositivo agora. Tente novamente.")
+                }
             } finally {
                 busy = false
             }
@@ -1223,6 +1308,7 @@ class CloudManager(
     fun removeDevice(deviceId: String) {
         val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
         val s = session ?: run { errorMessage = "Entre na sua conta primeiro."; return }
+        if (!s.emailVerified) { errorMessage = VERIFY_EMAIL_MESSAGE; return }
         if (deviceId.isBlank() || busy) return
         errorMessage = null
         scope.launch {
@@ -1234,7 +1320,9 @@ class CloudManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                errorMessage = friendly(e, "Não foi possível remover o dispositivo agora. Tente novamente.")
+                if (!handleSessionExpired(c, e)) {
+                    errorMessage = friendly(e, "Não foi possível remover o dispositivo agora. Tente novamente.")
+                }
             } finally {
                 busy = false
             }
@@ -1246,14 +1334,20 @@ class CloudManager(
             refreshDevicesInternal(c, uid)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            handleSessionExpired(c, e)
         }
     }
 
     private suspend fun refreshDevicesInternal(c: FirebaseCloud, uid: String) {
-        val list = withContext(Dispatchers.IO) { c.gateway.listDevices(uid) }
-        if (session?.uid != uid) return
-        devices = list.sortedBy { it.createdAt }
+        devicesLoading = true
+        try {
+            val list = withContext(Dispatchers.IO) { c.gateway.listDevices(uid) }
+            if (session?.uid != uid) return
+            devices = list.sortedBy { it.createdAt }
+        } finally {
+            if (session?.uid == uid) devicesLoading = false
+        }
     }
 
     // ---------------------------------------------------------------- perfis remotos e exportação
@@ -1261,13 +1355,14 @@ class CloudManager(
     fun refreshRemoteProfiles() {
         val c = cloud ?: return
         val s = session ?: return
+        if (!s.emailVerified) { errorMessage = VERIFY_EMAIL_MESSAGE; return }
         scope.launch {
             try {
                 refreshRemoteProfilesInternal(c, s.uid)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                if (session?.uid == s.uid) {
+                if (!handleSessionExpired(c, e) && session?.uid == s.uid) {
                     errorMessage = friendly(e, "Não foi possível carregar os perfis da nuvem agora.")
                 }
             }
@@ -1279,14 +1374,20 @@ class CloudManager(
             refreshRemoteProfilesInternal(c, uid)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            handleSessionExpired(c, e)
         }
     }
 
     private suspend fun refreshRemoteProfilesInternal(c: FirebaseCloud, uid: String) {
-        val list = withContext(Dispatchers.IO) { c.gateway.listProfiles(uid) }
-        if (session?.uid != uid) return
-        remoteProfiles = list.filter { !it.deleted && it.payload is CloudPayload.ProfileName }
+        remoteProfilesLoading = true
+        try {
+            val list = withContext(Dispatchers.IO) { c.gateway.listProfiles(uid) }
+            if (session?.uid != uid) return
+            remoteProfiles = list.filter { !it.deleted && it.payload is CloudPayload.ProfileName }
+        } finally {
+            if (session?.uid == uid) remoteProfilesLoading = false
+        }
     }
 
     /**
@@ -1297,6 +1398,7 @@ class CloudManager(
     fun importProfile(remoteId: String) {
         val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
         val s = session ?: run { errorMessage = "Entre na sua conta para importar perfis."; return }
+        if (!s.emailVerified) { errorMessage = VERIFY_EMAIL_MESSAGE; return }
         if (!ProfileIdentity.isValidId(remoteId)) { errorMessage = "Perfil remoto inválido."; return }
         if (busy) return
         if (deleting || migrating || migrationConfirming) {
@@ -1424,7 +1526,9 @@ class CloudManager(
                     } catch (e: Throwable) {
                         if (createdNow) rollbackImport(uid, remoteId, createdName)
                         createdName = null
-                        errorMessage = friendly(e, "Não foi possível importar o perfil agora. Tente novamente.")
+                        if (!handleSessionExpired(c, e)) {
+                            errorMessage = friendly(e, "Não foi possível importar o perfil agora. Tente novamente.")
+                        }
                         return@withLock
                     }
                     if (res == null || res.outcome.detached) {
@@ -1450,7 +1554,20 @@ class CloudManager(
                     handleResult(uid, res, tally)
                     lastSyncAt = maxOf(lastSyncAt, System.currentTimeMillis())
                     retryAttempt = 0
-                    errorMessage = null
+                    val applyWarning = res.warning?.takeIf { !res.applied }
+                    if (applyWarning != null) {
+                        errorMessage = applyWarning
+                        syncFailure = CloudSyncFailure.ERROR
+                        statusMessage = null
+                    } else {
+                        errorMessage = null
+                        syncFailure = null
+                        statusMessage = if (tally.pushed == 0 && tally.pulled == 0) {
+                            "Tudo sincronizado."
+                        } else {
+                            "Sincronizado: ${tally.pushed} enviado(s), ${tally.pulled} recebido(s)."
+                        }
+                    }
                     refreshCounts(uid)
                     if (createdNow) {
                         onProfileImported(remoteId)
@@ -1459,11 +1576,6 @@ class CloudManager(
                         onNotice("Perfil atualizado pela nuvem.")
                     }
                     onProfilesChanged()
-                    statusMessage = if (tally.pushed == 0 && tally.pulled == 0) {
-                        "Tudo sincronizado."
-                    } else {
-                        "Sincronizado: ${tally.pushed} enviado(s), ${tally.pulled} recebido(s)."
-                    }
                 }
                 if (session?.uid == uid && !deleting) {
                     tryRefreshRemote(c, uid)
@@ -1479,7 +1591,9 @@ class CloudManager(
                     }
                     if (!stillLinked) rollbackImport(uid, remoteId, pendingName)
                 }
-                errorMessage = friendly(e, "Não foi possível importar o perfil agora. Tente novamente.")
+                if (!handleSessionExpired(c, e)) {
+                    errorMessage = friendly(e, "Não foi possível importar o perfil agora. Tente novamente.")
+                }
             } finally {
                 busy = false
             }
@@ -1513,8 +1627,9 @@ class CloudManager(
         // Só o perfil ativo pode ser exportado; se um chamador pedir outro UUID, nada local
         // desse perfil (nem conflitos) é incluído.
         val current = runCatching { currentProfileId() }.getOrNull()
+        // Sem perfil ativo não há exportação de perfil (nem por UUID arbitrário do chamador).
         val active = (profileId ?: current)
-            ?.takeIf { ProfileIdentity.isValidId(it) && (current == null || it == current) }
+            ?.takeIf { current != null && ProfileIdentity.isValidId(it) && it == current }
         val root = JSONObject()
         root.put("schemaVersion", CloudSchema.VERSION)
         root.put("exportedAt", System.currentTimeMillis())
@@ -1569,7 +1684,7 @@ class CloudManager(
     suspend fun exportJsonFresh(profileId: String? = null): String {
         val c = cloud
         val uid = session?.uid
-        if (c != null && uid != null && !deleting) {
+        if (c != null && uid != null && !deleting && isCloudReady()) {
             runCatching { tryRefreshRemote(c, uid) }
         }
         return withContext(Dispatchers.IO) { exportJson(profileId) }
@@ -1581,16 +1696,19 @@ class CloudManager(
     fun syncNow() {
         if (cloud == null) { errorMessage = UNAVAILABLE_MESSAGE; return }
         if (session == null) { errorMessage = "Entre na sua conta para sincronizar."; return }
+        if (!requireVerifiedForCloud()) return
         if (deleting) return
         retryAttempt = 0
         retryJob?.cancel()
         retryJob = null
-        scope.launch { performSync(manual = true, refreshRemote = true) }
+        foregroundJob?.cancel()
+        foregroundJob = scope.launch { performSync(manual = true) }
     }
 
     /** Chamado ao voltar para o app (MainActivity onStart/onResume). */
     fun onForeground() {
         if (cloud == null || session == null) return
+        if (!isCloudReady()) return
         retryAttempt = 0
         retryJob?.cancel()
         retryJob = null
@@ -1608,9 +1726,12 @@ class CloudManager(
     fun onLocalDataChanged(profileId: String) {
         if (profileId.isBlank()) return
         if (cloud == null) return
+        if (!isCloudReady()) return
         val uid = session?.uid ?: return
         if (profileId in pendingMigrationIds) return
         if (profileId !in linkedCache) return
+        localChangeSeq++
+        pendingLocalChanges = true
         synchronized(debounceLock) {
             debounceJobs.remove(profileId)?.cancel()
             debounceJobs[profileId] = scope.launch {
@@ -1631,10 +1752,10 @@ class CloudManager(
             debounceJobs.remove(profileId)?.cancel()
         }
         linkedCache = linkedCache - profileId
-        val c = cloud ?: return
+        val c = cloud
         val uid = session?.uid
         scope.launch {
-            if (uid != null && profileId in pendingMigrationIds) {
+            if (c != null && uid != null && profileId in pendingMigrationIds) {
                 val updated = mutex.withLock {
                     runCatching { migrationEngine(c).markLocalMissing(uid, profileId) }.getOrNull()
                 }
@@ -1654,16 +1775,17 @@ class CloudManager(
                 }
             }
             refreshCounts(session?.uid)
-            if (session != null && !deleting) requestSyncAll(150L)
+            if (c != null && session != null && !deleting) requestSyncAll(150L)
         }
     }
 
     private fun requestSyncAll(delayMs: Long = 0L) {
         if (cloud == null || session == null || deleting) return
+        if (!isCloudReady()) return
         foregroundJob?.cancel()
         foregroundJob = scope.launch {
             if (delayMs > 0L) delay(delayMs)
-            if (session != null && !deleting) performSync(manual = false, refreshRemote = false)
+            if (session != null && !deleting && isCloudReady()) performSync(manual = false)
         }
     }
 
@@ -1682,7 +1804,7 @@ class CloudManager(
         if (retryAttempt < RETRY_DELAYS.size - 1) retryAttempt++
         retryJob = scope.launch {
             delay(wait)
-            if (session != null) performSync(manual = false, refreshRemote = false)
+            if (session != null && isCloudReady()) performSync(manual = false)
         }
     }
 
@@ -1716,10 +1838,11 @@ class CloudManager(
 
     private suspend fun syncSingleProfile(uid: String, profileId: String) {
         val c = cloud ?: return
-        if (session?.uid != uid || deleting) return
+        if (session?.uid != uid || deleting || !isCloudReady()) return
         if (profileId in pendingMigrationIds) return
+        val seqAtStart = localChangeSeq
         mutex.withLock {
-            if (session?.uid != uid || deleting) return
+            if (session?.uid != uid || deleting || !isCloudReady()) return
             if (profileId in pendingMigrationIds) return
             val linked = withContext(Dispatchers.IO) { profileId in storage.linkedProfiles(uid) }
             if (!linked) return
@@ -1735,30 +1858,34 @@ class CloudManager(
                 if (tally.applied) onProfilesChanged()
                 lastSyncAt = maxOf(lastSyncAt, System.currentTimeMillis())
                 refreshCounts(uid)
-                errorMessage = null
-                retryAttempt = 0
-                val currentJob = currentCoroutineContext()[Job]
-                if (retryJob !== currentJob) retryJob?.cancel()
-                retryJob = null
-                if (tally.pushed > 0 || tally.pulled > 0) {
-                    statusMessage = "Sincronizado: ${tally.pushed} enviado(s), ${tally.pulled} recebido(s)."
-                } else if (pendingMigrationIds.isEmpty()) {
-                    statusMessage = "Tudo sincronizado."
+                val applyWarning = res.warning?.takeIf { !res.applied }
+                if (applyWarning != null) {
+                    // A nuvem respondeu, mas nada pôde ser aplicado neste aparelho: não
+                    // anunciar "Tudo sincronizado" nem limpar o aviso.
+                    errorMessage = applyWarning
+                    syncFailure = CloudSyncFailure.ERROR
+                    statusMessage = null
+                    retryJob?.cancel()
+                    retryJob = null
+                } else {
+                    errorMessage = null
+                    syncFailure = null
+                    retryAttempt = 0
+                    val currentJob = currentCoroutineContext()[Job]
+                    if (retryJob !== currentJob) retryJob?.cancel()
+                    retryJob = null
+                    if (localChangeSeq == seqAtStart) pendingLocalChanges = false
+                    if (tally.pushed > 0 || tally.pulled > 0) {
+                        statusMessage = "Sincronizado: ${tally.pushed} enviado(s), ${tally.pulled} recebido(s)."
+                    } else if (pendingMigrationIds.isEmpty() && !pendingLocalChanges) {
+                        statusMessage = "Tudo sincronizado."
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                if (session?.uid == uid) {
-                    val msg = (e as? CloudException)?.userMessage
-                    if (msg != null) errorMessage = msg
-                    statusMessage = OFFLINE_MESSAGE
-                    refreshCounts(uid)
-                    if (isTransientSyncError(e)) {
-                        scheduleRetry()
-                    } else {
-                        retryJob?.cancel()
-                        retryJob = null
-                    }
+                if (session?.uid == uid || (e as? CloudException)?.code == "session_expired") {
+                    handleSyncFailure(c, uid, e)
                 }
             } finally {
                 syncing = false
@@ -1766,15 +1893,39 @@ class CloudManager(
         }
     }
 
-    private suspend fun performSync(manual: Boolean, refreshRemote: Boolean) {
+    /** Classifica a falha do ciclo: sessão expirada, sem conexão (com retry) ou erro permanente. */
+    private suspend fun handleSyncFailure(c: FirebaseCloud, uid: String, e: Throwable) {
+        val code = (e as? CloudException)?.code
+        if (handleSessionExpired(c, e)) return
+        if (session?.uid != uid) return
+        val transient = isTransientSyncError(e)
+        val msg = (e as? CloudException)?.userMessage
+        if (msg != null) errorMessage = msg
+        refreshCounts(uid)
+        if (transient) {
+            syncFailure = CloudSyncFailure.OFFLINE
+            statusMessage = OFFLINE_MESSAGE
+            scheduleRetry()
+        } else {
+            syncFailure = CloudSyncFailure.ERROR
+            // Nunca dizer "será sincronizado depois" para erro permanente.
+            statusMessage = null
+            retryJob?.cancel()
+            retryJob = null
+        }
+    }
+
+    private suspend fun performSync(manual: Boolean) {
         val c = cloud ?: return
         val s = session ?: return
-        if (deleting) return
+        if (deleting || !isCloudReady()) return
         val uid = s.uid
+        val seqAtStart = localChangeSeq
         mutex.withLock {
-            if (session?.uid != uid || deleting) return
+            if (session?.uid != uid || deleting || !isCloudReady()) return
             syncing = true
             if (manual) errorMessage = null
+            var applyWarning: String? = null
             try {
                 if (!syncDevicesAndCheckRevoked(c, uid)) return
                 val tally = SyncTally()
@@ -1800,13 +1951,12 @@ class CloudManager(
                     }
                     val res = service.syncProfile(c.gateway, uid, pid, "device")
                     if (res == null) {
-                        withContext(Dispatchers.IO) {
-                            storage.unlinkProfile(uid, pid)
-                            storage.addPendingDeletion(uid, pid)
-                        }
+                        // Falha de leitura local NÃO é exclusão: jamais apagar o remoto por isso.
+                        errorMessage = "Não foi possível ler um perfil neste aparelho. Nada foi apagado na nuvem."
                         continue
                     }
                     handleResult(uid, res, tally)
+                    if (!res.applied && res.warning != null) applyWarning = res.warning
                 }
                 // Exclusões enfileiradas durante o ciclo (perfis locais ausentes).
                 val pendingAfter = withContext(Dispatchers.IO) { storage.pendingDeletions(uid) }
@@ -1817,31 +1967,36 @@ class CloudManager(
                 if (tally.applied) onProfilesChanged()
                 lastSyncAt = maxOf(lastSyncAt, System.currentTimeMillis())
                 refreshCounts(uid)
-                if (refreshRemote) tryRefreshRemote(c, uid)
-                errorMessage = null
-                retryAttempt = 0
-                val currentJob = currentCoroutineContext()[Job]
-                if (retryJob !== currentJob) retryJob?.cancel()
-                retryJob = null
-                if (tally.pushed > 0 || tally.pulled > 0) {
-                    statusMessage = "Sincronizado: ${tally.pushed} enviado(s), ${tally.pulled} recebido(s)."
-                } else if (pendingMigrationIds.isEmpty()) {
-                    statusMessage = "Tudo sincronizado."
+                // Sempre atualiza a lista remota: perfis criados em outro aparelho aparecem
+                // também após um ciclo automático (foreground/retry), não só no botão manual.
+                tryRefreshRemote(c, uid)
+                if (applyWarning != null) {
+                    errorMessage = applyWarning
+                    syncFailure = CloudSyncFailure.ERROR
+                    statusMessage = null
+                    retryJob?.cancel()
+                    retryJob = null
+                } else {
+                    // Um erro de leitura local não é apagado por um ciclo que não visitou o perfil.
+                    if (errorMessage == null) {
+                        syncFailure = null
+                    }
+                    retryAttempt = 0
+                    val currentJob = currentCoroutineContext()[Job]
+                    if (retryJob !== currentJob) retryJob?.cancel()
+                    retryJob = null
+                    if (localChangeSeq == seqAtStart) pendingLocalChanges = false
+                    if (tally.pushed > 0 || tally.pulled > 0) {
+                        statusMessage = "Sincronizado: ${tally.pushed} enviado(s), ${tally.pulled} recebido(s)."
+                    } else if (pendingMigrationIds.isEmpty() && !pendingLocalChanges) {
+                        statusMessage = "Tudo sincronizado."
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                if (session?.uid == uid) {
-                    val msg = (e as? CloudException)?.userMessage
-                    if (msg != null) errorMessage = msg
-                    statusMessage = OFFLINE_MESSAGE
-                    refreshCounts(uid)
-                    if (isTransientSyncError(e)) {
-                        scheduleRetry()
-                    } else {
-                        retryJob?.cancel()
-                        retryJob = null
-                    }
+                if (session?.uid == uid || (e as? CloudException)?.code == "session_expired") {
+                    handleSyncFailure(c, uid, e)
                 }
             } finally {
                 syncing = false
@@ -1913,10 +2068,46 @@ class CloudManager(
         linkedCache = emptySet()
         remoteProfiles = emptyList()
         devices = emptyList()
+        remoteProfilesLoading = false
+        devicesLoading = false
         errorMessage = REVOKED_MESSAGE
         statusMessage = null
         refreshCounts(null)
         onNotice(REVOKED_MESSAGE)
+    }
+
+    /**
+     * Sessão expirada/inválida no Firebase (token revogado/expirado ou conta removida):
+     * encerra a sessão local com aviso explícito, em vez de insistir em retry infinito.
+     */
+    private suspend fun signedOutByExpiration() {
+        val currentJob = currentCoroutineContext()[Job]
+        cancelAllSyncJobs(except = currentJob)
+        cancelMigrationJobs(except = currentJob)
+        clearMigrationMemory()
+        session = null
+        linkedCache = emptySet()
+        remoteProfiles = emptyList()
+        devices = emptyList()
+        remoteProfilesLoading = false
+        devicesLoading = false
+        pendingLocalChanges = false
+        syncFailure = CloudSyncFailure.SESSION_EXPIRED
+        statusMessage = null
+        errorMessage = SESSION_EXPIRED_MESSAGE
+        refreshCounts(null)
+        onNotice(SESSION_EXPIRED_MESSAGE)
+    }
+
+    /**
+     * Trata erro de sessão expirada vindo de qualquer chamada à nuvem. Retorna true se
+     * tratou (e o chamador não deve exibir outra mensagem).
+     */
+    private suspend fun handleSessionExpired(c: FirebaseCloud, e: Throwable): Boolean {
+        if ((e as? CloudException)?.code != "session_expired") return false
+        signedOutByExpiration()
+        withContext(Dispatchers.IO) { runCatching { c.auth.signOut() } }
+        return true
     }
 
     private fun cancelBackgroundSync(except: Job? = null) {
@@ -2007,6 +2198,10 @@ class CloudManager(
         private const val DEVICE_REFRESH_MS = 24L * 60L * 60L * 1000L
         const val UNAVAILABLE_MESSAGE = "Conta na nuvem indisponível neste build."
         const val REVOKED_MESSAGE = "Este aparelho foi desconectado da conta. Entre novamente para continuar sincronizando."
+        const val VERIFY_EMAIL_MESSAGE =
+            "Confirme seu e-mail para ativar a sincronização na nuvem. Toque em “Já verifiquei” depois de abrir o link enviado."
+        const val SESSION_EXPIRED_MESSAGE =
+            "Sua sessão expirou. Entre novamente para continuar sincronizando."
         const val GENERIC_RESET_MESSAGE =
             "Se houver uma conta com esse e-mail, enviaremos as instruções para redefinir a senha."
         private const val OFFLINE_MESSAGE =

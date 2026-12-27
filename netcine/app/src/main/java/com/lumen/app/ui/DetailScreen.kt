@@ -1110,7 +1110,7 @@ private fun EpisodeRow(vm: AppViewModel, m: Meta, v: Video, n: Int) {
             Box(Modifier.width(if (BuildConfig.TV) 220.dp else 142.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(4.dp))) {
                 Cover(
                     v.thumbnail ?: m.background, v.title, Modifier.fillMaxSize(),
-                    fallbackUrl = Artwork.poster(m.poster), id = v.id, kind = "background",
+                    fallbackUrl = Artwork.poster(m.poster), id = v.id, kind = "thumb",
                 )
                 Box(Modifier.align(Alignment.Center)) { PlayCircle(if (BuildConfig.TV) 34.dp else 32.dp) }
                 if (frac > 0f) ProgressLine(

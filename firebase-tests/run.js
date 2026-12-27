@@ -77,8 +77,9 @@ async function test(name, fn) {
 
 // O contexto de regras já devolve uma instância do Firestore ligada ao emulador
 // com o token do usuário (ou sem autenticação); não passar por getFirestore().
-function firestoreFor(uid) {
-  return testEnv.authenticatedContext(uid).firestore();
+function firestoreFor(uid, emailVerified = true) {
+  // As regras exigem request.auth.token.email_verified == true (gate de verificação).
+  return testEnv.authenticatedContext(uid, { email_verified: emailVerified }).firestore();
 }
 
 function anonFirestore() {
@@ -734,6 +735,22 @@ async function runFirestoreTests() {
       deleted: true,
       updatedAt: serverTimestamp(),
     }));
+  });
+
+  await test('regras: conta sem e-mail verificado não lê nem grava dados', async () => {
+    const dbUnverified = firestoreFor(UID_A, false);
+    const fresh = '88888888-9999-4aaa-8bbb-cccccccccccc';
+    await assertFails(getDoc(doc(dbUnverified, profilePath(UID_A, fresh))));
+    await assertFails(setDoc(doc(dbUnverified, profilePath(UID_A, fresh)), profileDoc(UID_A, {}, fresh)));
+    await assertFails(setDoc(
+      doc(dbUnverified, itemPath(UID_A, 'preferences', 'audio', fresh)),
+      base(UID_A, 'preferences', 'audio', { value: 'en' }, fresh),
+    ));
+    await assertFails(deleteDoc(doc(dbUnverified, profilePath(UID_A, fresh))));
+    // O mesmo UID com e-mail verificado continua autorizado.
+    const dbVerified = firestoreFor(UID_A, true);
+    await assertSucceeds(setDoc(doc(dbVerified, profilePath(UID_A, fresh)), profileDoc(UID_A, {}, fresh)));
+    await assertSucceeds(getDoc(doc(dbVerified, profilePath(UID_A, fresh))));
   });
 }
 
