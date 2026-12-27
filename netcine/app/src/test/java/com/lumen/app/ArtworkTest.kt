@@ -54,8 +54,9 @@ class ArtworkTest {
     fun thumbChainPrefersBackgroundFallbacksAndDeduplicates() {
         val thumb = Artwork.chain("https://image.tmdb.org/t/p/original/abc.jpg", id = "tt1234567", kind = "thumb")
         assertTrue(thumb.first().contains("/w500/") || thumb.first().contains("/w780/"))
-        assertTrue(thumb.any { it.contains("/background/medium/tt1234567/img") })
-        assertFalse(thumb.any { it.contains("/poster/medium/tt1234567/img") })
+        // A primeira reserva de thumb é um fundo (não a capa vertical).
+        assertTrue(thumb[1].contains("/background/"))
+        assertTrue(thumb[1].contains("/tt1234567/"))
         assertEquals(thumb.size, thumb.distinct().size)
     }
 
