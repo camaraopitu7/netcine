@@ -128,7 +128,7 @@ class CloudProfileSyncService(
             return@withContext AppliedSyncResult(profileId, outcome, applied = false)
         }
         writeGate.withProfile(profileId) {
-            applyOutcome(profileId, initial, outcome, metaStore)
+            applyOutcome(uid, profileId, initial, outcome, metaStore)
         }
     }
 
@@ -138,6 +138,7 @@ class CloudProfileSyncService(
      * que o merge de três vias preserve edições feitas enquanto a rede respondia.
      */
     private fun applyOutcome(
+        uid: String,
         profileId: String,
         initial: LocalProfileSnapshot,
         outcome: CloudSyncOutcome,
@@ -272,7 +273,7 @@ class CloudProfileSyncService(
             null
         }
 
-        AppliedSyncResult(
+        return AppliedSyncResult(
             profileId = profileId,
             outcome = outcome,
             applied = dataChanged || nameChanged || prefApply.isNotEmpty(),

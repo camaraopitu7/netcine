@@ -474,16 +474,16 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                         }
                     }
                 }
-                // A arte some num degradê quase preto antes do painel de perfis, como na referência.
+                // A arte some num degradê até o preto puro do fundo do app antes do painel de perfis.
                 Box(
                     Modifier.fillMaxSize().background(
                         Brush.verticalGradient(
                             0f to Color.Black.copy(alpha = 0.5f),
                             panelFrac * 0.32f to Color.Transparent,
                             panelFrac * 0.58f to Color.Transparent,
-                            panelFrac * 0.84f to Color(0xFF0A0702).copy(alpha = 0.72f),
-                            panelFrac to Color(0xFF0A0702).copy(alpha = 0.96f),
-                            1f to Color(0xFF0A0702),
+                            panelFrac * 0.84f to Color.Black.copy(alpha = 0.72f),
+                            panelFrac to Color.Black.copy(alpha = 0.96f),
+                            1f to Color.Black,
                         ),
                     ),
                 )
@@ -505,36 +505,8 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
             if (profiles.isNotEmpty() && !editing) add(Tile.Edit)
         }
         val totalTiles = if (BuildConfig.TV) tvRow.size else topRow.size + bottomRow.size
-        if (!BuildConfig.TV) {
-            // Painel curvo do fundo dos perfis: domo raso (sobe ~14dp no centro) e gradiente
-            // quente quase preto (#26201c -> #382c24), sempre visível, igual à referência.
-            Canvas(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .height(panelH)
-                    .graphicsLayer { alpha = uiAlpha.value },
-            ) {
-                val w = size.width
-                val rise = 14.dp.toPx()
-                val path = Path().apply {
-                    moveTo(0f, rise)
-                    quadraticBezierTo(w / 2f, -rise, w, rise)
-                    lineTo(w, size.height)
-                    lineTo(0f, size.height)
-                    close()
-                }
-                drawPath(
-                    path,
-                    Brush.verticalGradient(
-                        0f to Color(0xFF26201C),
-                        0.28f to Color(0xFF2B241E),
-                        0.60f to Color(0xFF302720),
-                        1f to Color(0xFF382C24),
-                        startY = 0f,
-                        endY = size.height,
-                    ),
-                )
-            }
-        }
+        // Fundo principal do app em preto puro (sem painel quente): os cartões e opções
+        // de perfil mantêm suas próprias cores.
         Column(
             Modifier
                 .fillMaxSize()

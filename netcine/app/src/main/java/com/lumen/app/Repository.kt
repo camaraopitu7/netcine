@@ -857,7 +857,7 @@ class Repository(private val context: Context) {
     private val metaCache = ConcurrentHashMap<String, Meta>()
     private val metaCacheAt = ConcurrentHashMap<String, Long>()
     private val metaInflight = ConcurrentHashMap<String, Deferred<Meta?>>()
-    private const val META_TTL_MS = 10 * 60_000L
+    private val META_TTL_MS = 10 * 60_000L
 
     private suspend fun awaitMeta(d: Deferred<Meta?>): Meta? = try {
         d.await()
