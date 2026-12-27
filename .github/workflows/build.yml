@@ -333,21 +333,14 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - uses: gradle/actions/setup-gradle@v4
-      - name: Gerar vídeo HLS de teste
+      - name: Conferir vídeo HLS de teste
         run: |
-          if ! command -v ffmpeg >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y ffmpeg
-          fi
-          mkdir -p app/src/androidTest/assets/hls
-          ffmpeg -y -loglevel error \
-            -f lavfi -i "color=c=blue:s=320x180:r=24:d=3" \
-            -f lavfi -i "sine=frequency=440:duration=3" \
-            -c:v libx264 -profile:v baseline -level 3.0 -pix_fmt yuv420p -g 24 -keyint_min 24 \
-            -c:a aac -b:a 64k \
-            -f hls -hls_time 1 -hls_playlist_type vod \
-            -hls_segment_filename app/src/androidTest/assets/hls/seg%03d.ts \
-            app/src/androidTest/assets/hls/index.m3u8
+          # Fixture versionado (3 s, 320x180, H.264 baseline + AAC) gerado uma vez
+          # com ffmpeg; evita depender de apt-get/ffmpeg a cada execução do CI.
+          test -s app/src/androidTest/assets/hls/index.m3u8
+          test -s app/src/androidTest/assets/hls/seg000.ts
+          test -s app/src/androidTest/assets/hls/seg001.ts
+          test -s app/src/androidTest/assets/hls/seg002.ts
           ls -la app/src/androidTest/assets/hls
       - name: Testes instrumentados no emulador Android (com Supabase local)
         uses: reactivecircus/android-emulator-runner@v2
