@@ -353,8 +353,7 @@ jobs:
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -camera-back none -camera-front none
           script: |
             cd "$GITHUB_WORKSPACE/netcine"
-            JAVA_HOME='${{ steps.java17.outputs.path }}' PATH='${{ steps.java17.outputs.path }}/bin:$PATH' \
-              ./gradlew -Pnetcine.testAbi=x86_64 :app:connectedPhoneDebugAndroidTest --no-daemon --stacktrace
+            JAVA_HOME='${{ steps.java17.outputs.path }}' PATH='${{ steps.java17.outputs.path }}/bin:$PATH' ./gradlew -Pnetcine.testAbi=x86_64 :app:connectedPhoneDebugAndroidTest --no-daemon --stacktrace
       - name: Enviar relatórios dos testes
         if: always()
         uses: actions/upload-artifact@v4
