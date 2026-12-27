@@ -296,6 +296,11 @@ class CloudManager(
                         when (confirmed) {
                             is CloudMigrationConfirmResult.Accepted -> {
                                 if (session?.uid != uid) return@withLock
+                                // O perfil ativo já desbloqueado é autorizado individualmente nesta
+                                // sessão (o resume exige o UUID em unlocked para perfis com PIN).
+                                if (profileId !in migrationUnlockedIds) {
+                                    migrationUnlockedIds = migrationUnlockedIds + profileId
+                                }
                                 applyMigrationState(uid, confirmed.state)
                             }
                             is CloudMigrationConfirmResult.Rejected -> {
