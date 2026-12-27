@@ -111,7 +111,9 @@ class CloudManager(
     private var migrationLoadJob: Job? = null
     private var migrationRetryJob: Job? = null
     private var migrationRetryAttempt = 0
-    private var migrationConfirming = false
+    /** Confirmação de migração aberta (somente leitura fora do gerenciador; escrita interna). */
+    var migrationConfirming = false
+        private set
     private var removeSessionListener: (() -> Unit)? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
