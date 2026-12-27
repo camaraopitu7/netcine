@@ -2299,7 +2299,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         resetProfilePlayback()
         resetProfileSearch()
         resetProfileContent()
-        if (changedProfile) (getApplication<Application>() as? NetcineApp)?.clearImageCaches()
+        if (changedProfile) {
+            (getApplication<Application>() as? NetcineApp)?.clearImageCaches()
+            // PIN autorizado para migração em outro perfil não vale neste.
+            cloudManager?.onActiveProfileChanged()
+        }
         users.signedOut = false
         users.lastUser = u.name
         user = u
@@ -2440,6 +2444,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         (getApplication<Application>() as? NetcineApp)?.clearImageCaches()
         user = null
         signedOut = true
+        cloudManager?.onActiveProfileChanged()
         refreshBackground()
         cloudManager?.onForeground()
     }
@@ -2728,6 +2733,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Itens de download observáveis pela tela: baixando, baixados e falhos do perfil atual. */
     fun downloadItems(): List<DlItem> = downloads.items().filter { ownDownload(it) }
+
+    /** Downloads em andamento de qualquer perfil: o serviço não pode parar ao trocar/sair de perfil. */
+    fun activeDownloads(): List<DlItem> = downloads.items().filter { it.status == "downloading" }
+
+    /** Texto da notificação de download sem expor o título de outro perfil. */
+    fun downloadNotificationText(active: List<DlItem>): String = when {
+        active.isEmpty() -> "Baixando…"
+        active.size == 1 && ownDownload(active[0]) -> "Baixando ${title(active[0].name, active[0].id)}"
+        active.size == 1 -> "Baixando 1 título"
+        else -> "Baixando ${active.size} títulos"
+    }
 
     /** Bytes já no aparelho para um download (pronto ou parcial). */
     fun dlBytes(key: String): Long = downloads.sizeBytes(key)

@@ -487,6 +487,15 @@ class CloudMigrationEmulatorTest {
         assertTrue("PIN correto durante bloqueio continua bloqueado", duringLock is PinResult.Locked)
         assertFalse(CloudEmu.onMain { carla in m.migrationUnlockedIds })
 
+        // Trocar/sair de perfil local limpa autorizações de PIN e o plano em memória.
+        CloudEmu.onMain { m.onActiveProfileChanged() }
+        assertTrue(CloudEmu.onMain { m.migrationUnlockedIds.isEmpty() })
+        assertTrue(CloudEmu.onMain { m.migrationCandidates.isEmpty() })
+        assertTrue("Bia precisa de novo PIN após troca de perfil", authorize(m, bia, "9876") is PinResult.Ok)
+        CloudEmu.awaitUntil("Bia reautorizada após troca de perfil", 15_000) {
+            CloudEmu.onMain { m.migrationUnlockedIds == setOf(bia) }
+        }
+
         // Bia (já autorizada) migra normalmente; PIN nunca sai do aparelho.
         CloudEmu.onMain { m.startMigration(setOf(bia)) }
         awaitMigrationDone(m, bia)

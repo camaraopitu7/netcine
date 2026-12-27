@@ -799,27 +799,43 @@ class CloudManager(
         migrationRetryAttempt = 0
         migrationError = null
         scope.launch {
-            val updated = try {
-                withContext(Dispatchers.IO) {
-                    migrationEngine(cloud ?: return@withContext null).cancelPending(uid)
+            var updated: CloudMigrationState? = null
+            var failed = false
+            // Serializa com sync/retomada/vínculo para não intercalar escritas do estado de migração.
+            mutex.withLock {
+                if (session?.uid != uid || deleting) return@withLock
+                updated = try {
+                    withContext(Dispatchers.IO) {
+                        migrationEngine(cloud ?: return@withContext null).cancelPending(uid)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                null
+                if (session?.uid != uid) {
+                    updated = null
+                    return@withLock
+                }
+                val state = updated
+                if (state == null) {
+                    failed = true
+                } else {
+                    linkedCache = withContext(Dispatchers.IO) {
+                        runCatching { storage.linkedProfiles(uid) }.getOrDefault(linkedCache)
+                    }
+                    applyMigrationState(uid, state)
+                    if (state.hasPending) {
+                        migrationError = "Não foi possível cancelar todos os perfis agora. Tente novamente."
+                    }
+                }
             }
             if (session?.uid != uid) return@launch
-            if (updated == null) {
+            if (failed) {
                 migrationError = "Não foi possível cancelar a migração agora. Tente novamente."
                 return@launch
             }
-            linkedCache = withContext(Dispatchers.IO) {
-                runCatching { storage.linkedProfiles(uid) }.getOrDefault(linkedCache)
-            }
-            applyMigrationState(uid, updated)
-            if (updated.hasPending) {
-                migrationError = "Não foi possível cancelar todos os perfis agora. Tente novamente."
-            }
+            if (updated == null) return@launch
             runCatching { refreshCounts(uid) }
             onProfilesChanged()
         }
@@ -833,23 +849,34 @@ class CloudManager(
         cancelMigrationRetry()
         migrationRetryAttempt = 0
         scope.launch {
-            val ok = try {
-                withContext(Dispatchers.IO) {
-                    migrationEngine(cloud ?: return@withContext false).dismiss(uid)
+            var ok = false
+            // Mesmo mutex da retomada/confirmação: nunca apaga estado enquanto uma execução roda.
+            mutex.withLock {
+                if (session?.uid != uid || deleting) return@withLock
+                ok = try {
+                    withContext(Dispatchers.IO) {
+                        migrationEngine(cloud ?: return@withContext false).dismiss(uid)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    false
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                false
+                if (session?.uid != uid) {
+                    ok = false
+                    return@withLock
+                }
+                if (ok) {
+                    applyMigrationState(uid, null)
+                    migrationNotice = null
+                    migrationError = null
+                }
             }
             if (session?.uid != uid) return@launch
             if (!ok) {
                 migrationError = "Ainda há perfis aguardando migração. Retome ou cancele antes de concluir."
                 return@launch
             }
-            applyMigrationState(uid, null)
-            migrationNotice = null
-            migrationError = null
             runCatching { refreshCounts(uid) }
             refreshMigrationOffer()
         }
@@ -859,6 +886,17 @@ class CloudManager(
     fun dismissMigrationOffer() {
         migrationOfferDismissed = true
         migrationError = null
+    }
+
+    /** Troca/saída de perfil local: PIN autorizado para migração não vale para outro perfil. */
+    fun onActiveProfileChanged() {
+        migrationUnlockedIds = emptySet()
+        // Plano em andamento pode ter sido montado com o PIN do perfil anterior: descarta.
+        migrationLoadJob?.cancel()
+        migrationLoadJob = null
+        migrationLoading = false
+        migrationConfirming = false
+        migrationCandidates = emptyList()
     }
 
     /** Reabre a oferta (botão "Migrar perfis locais") e atualiza a classificação. */

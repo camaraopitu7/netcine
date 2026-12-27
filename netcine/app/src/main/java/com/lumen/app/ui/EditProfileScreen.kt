@@ -209,10 +209,11 @@ private fun EditProfileScreenContent(
     fun finishEdit() {
         val n = ProfilePrefs.normalizeName(nameInput)
         if (n.isNotEmpty() && n != name) {
-            if (vm.renameProfile(name, n, authPin)) onBack()
-        } else {
-            onBack()
+            // Ao voltar, tenta salvar o nome; se for inválido/repetido/PIN recusado, sai sem
+            // renomear em vez de prender o botão Voltar (o Salvar explícito continua exigindo sucesso).
+            vm.renameProfile(name, n, authPin)
         }
+        onBack()
     }
 
     fun pinHome() = if (hasPin) "manage" else "intro"

@@ -133,14 +133,15 @@ class DownloadService : Service() {
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 while (true) {
                     val vm = AppVm.get(application)
-                    val active = vm.downloadItems().filter { it.status == "downloading" }
+                    // Todos os perfis: trocar/sair de perfil não pode derrubar o serviço em primeiro plano.
+                    val active = vm.activeDownloads()
                     if (active.isEmpty()) {
                         if (++idle >= 3) break
                     } else {
                         idle = 0
                         val known = active.filter { it.progress >= 0 }
                         val pct = if (known.isEmpty()) -1 else known.sumOf { it.progress } / known.size
-                        val text = if (active.size == 1) "Baixando ${vm.title(active[0].name, active[0].id)}" else "Baixando ${active.size} títulos"
+                        val text = vm.downloadNotificationText(active)
                         runCatching { nm.notify(NOTIF_ID, build(text, pct)) }
                     }
                     delay(1500)

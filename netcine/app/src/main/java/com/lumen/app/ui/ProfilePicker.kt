@@ -745,8 +745,12 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         delay(380)
         if (!vm.user?.name.equals(name, true)) {
             if (!vm.enterProfile(name, chosenPin)) {
+                // Entrada recusada: restaura o seletor em vez de escondê-lo e deixar a tela preta.
+                uiAlpha.snapTo(1f)
+                sel.snapTo(0f)
                 chosen = null
                 chosenPin = null
+                return@LaunchedEffect
             }
         } else {
             vm.showProfileSheet = false
