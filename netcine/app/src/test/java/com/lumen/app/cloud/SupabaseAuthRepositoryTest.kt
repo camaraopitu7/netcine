@@ -445,7 +445,7 @@ class SupabaseAuthRepositoryTest {
         assertEquals(UA, req.getHeader("User-Agent"))
         val body = JSONObject(req.body.readUtf8())
         assertEquals("signup", body.getString("type"))
-        assertEquals(EMAIL, body.getString("email"))
+        assertEquals("Ana@Example.com", body.getString("email"))
         assertEquals("123456", body.getString("token"))
 
         val session = repo.currentSession()
