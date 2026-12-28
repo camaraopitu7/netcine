@@ -108,6 +108,7 @@ private fun SignedOutCard(cloud: CloudManager) {
     val busy = cloud.busy
     val check = cloud.accountCheck
     val lookup = check?.lookup
+    val context = LocalContext.current
 
     fun clearFields() {
         password = ""
@@ -213,7 +214,7 @@ private fun SignedOutCard(cloud: CloudManager) {
                         onClick = {
                             localError = null
                             cloud.clearMessages()
-                            cloud.startGoogleSignIn()
+                            cloud.startGoogleSignIn(context)
                         },
                         enabled = !busy,
                         primary = false,
@@ -269,7 +270,7 @@ private fun SignedOutCard(cloud: CloudManager) {
                         onClick = {
                             localError = null
                             cloud.clearMessages()
-                            cloud.startGoogleSignIn()
+                            cloud.startGoogleSignIn(context)
                         },
                         enabled = !busy,
                         primary = !canUsePassword,
@@ -289,8 +290,13 @@ private fun SignedOutCard(cloud: CloudManager) {
 
             AuthMode.Create -> {
                 Text(
-                    "Ainda não há conta com este e-mail. Crie uma senha com pelo menos 6 caracteres. " +
-                        "Depois enviaremos um link de confirmação para ativar sua conta.",
+                    if (cloud.emailConfirmationRequired) {
+                        "Ainda não há conta com este e-mail. Crie uma senha com pelo menos 6 caracteres. " +
+                            "Depois enviaremos um link de confirmação para ativar sua conta."
+                    } else {
+                        "Ainda não há conta com este e-mail. Crie uma senha com pelo menos 6 caracteres " +
+                            "para ativar sua conta agora."
+                    },
                     color = Muted,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,

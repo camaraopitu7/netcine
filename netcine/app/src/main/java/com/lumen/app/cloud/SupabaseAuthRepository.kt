@@ -180,23 +180,44 @@ internal class SupabaseAuthRepository(
 
     // ---------------------------------------------------------------- Google OAuth (PKCE)
 
-    override suspend fun isGoogleEnabled(): Boolean {
-        if (!config.isConfigured) return false
+    override suspend fun isGoogleEnabled(): Boolean = authSettings().googleEnabled
+
+    override suspend fun authSettings(): CloudAuthSettings {
+        if (!config.isConfigured) return CloudAuthSettings()
         return try {
             val res = http.authRequest("GET", "auth/v1/settings")
-            if (!res.ok) return false
-            res.json()?.optJSONObject("external")?.optBoolean("google", false) == true
+            if (!res.ok) return CloudAuthSettings()
+            val json = res.json() ?: return CloudAuthSettings()
+            CloudAuthSettings(
+                googleEnabled = json.optJSONObject("external")?.optBoolean("google", false) == true,
+                // `mailer_autoconfirm=true` desliga temporariamente a confirmação de e-mail:
+                // o cadastro por senha já devolve sessão confirmada.
+                emailConfirmationRequired = !json.optBoolean("mailer_autoconfirm", false),
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
-            false
+            CloudAuthSettings()
         }
     }
 
-    override suspend fun authSettings(): CloudAuthSettings = CloudAuthSettings()
-
     override suspend fun signInWithGoogleIdToken(idToken: String) {
-        throw CloudException("google_error", MSG_GOOGLE_ERROR)
+        requireAvailable()
+        val token = idToken.trim()
+        if (token.isEmpty()) throw CloudException("google_error", MSG_GOOGLE_ERROR)
+        val res = http.authRequest(
+            "POST",
+            "auth/v1/token",
+            query = listOf("grant_type" to "id_token"),
+            json = JSONObject().put("provider", "google").put("id_token", token),
+        )
+        if (!res.ok) {
+            if (res.code in 400..499) throw CloudException("google_error", MSG_GOOGLE_ERROR)
+            throw mapAuthError(res)
+        }
+        val body = res.json() ?: throw CloudException("auth_error", MSG_GENERIC)
+        val parsed = parseSession(body)
+        adoptSession(parsed, notify = true)
     }
 
     override suspend fun startGoogleSignIn(): String {

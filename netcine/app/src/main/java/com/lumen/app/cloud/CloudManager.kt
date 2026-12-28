@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.lumen.app.BuildConfig
 import com.lumen.app.PinResult
 import com.lumen.app.ProfileIdentity
 import com.lumen.app.ProfilePrefs
@@ -50,6 +51,7 @@ class CloudManager(
     private val scope: CoroutineScope,
     private val currentProfileId: () -> String? = { null },
     private val cloudProvider: (Context) -> CloudBackend? = { SupabaseBootstrap.cloud(it) },
+    private val googleIdTokenProvider: GoogleIdTokenProvider = AndroidGoogleIdTokenProvider(),
     private val writeGate: CloudProfileWriteGate = CloudProfileWriteGate.DIRECT,
     private val onProfileApplied: (profileId: String) -> Unit = {},
     private val onProfileDetached: (profileId: String) -> Unit = {},
@@ -128,6 +130,8 @@ class CloudManager(
     var passwordResetEmail by mutableStateOf<String?>(null); private set
     /** Provedor Google disponível no projeto Supabase (lido de /auth/v1/settings). */
     var googleAvailable by mutableStateOf(false); private set
+    /** Servidor exige confirmação de e-mail no cadastro (false quando `mailer_autoconfirm=true`). */
+    var emailConfirmationRequired by mutableStateOf(false); private set
     private var googleCheckStarted = false
 
     // ---------------------------------------------------------------- trabalho em segundo plano
@@ -1031,16 +1035,18 @@ class CloudManager(
 
     // ---------------------------------------------------------------- entrada (e-mail/senha/Google)
 
-    /** Consulta uma vez por processo se o provedor Google está habilitado no Supabase. */
+    /** Consulta uma vez por processo a configuração pública do Auth (Google e confirmação de e-mail). */
     fun refreshGoogleAvailability(force: Boolean = false) {
         if (!available) return
         val c = cloud ?: return
         if (googleCheckStarted && !force) return
         googleCheckStarted = true
         scope.launch {
-            googleAvailable = withContext(Dispatchers.IO) {
-                runCatching { c.auth.isGoogleEnabled() }.getOrDefault(false)
+            val settings = withContext(Dispatchers.IO) {
+                runCatching { c.auth.authSettings() }.getOrDefault(CloudAuthSettings())
             }
+            googleAvailable = settings.googleEnabled
+            emailConfirmationRequired = settings.emailConfirmationRequired
         }
     }
 
@@ -1175,8 +1181,12 @@ class CloudManager(
         }
     }
 
-    /** Inicia o fluxo Google (PKCE) abrindo a página de autorização no navegador. */
-    fun startGoogleSignIn() {
+    /**
+     * Inicia o login Google. No celular usa o seletor nativo de contas (Credential Manager)
+     * e troca o ID token no Supabase; na TV, sem Play Services ou sem Activity usa o
+     * OAuth web/PKCE como alternativa (abre o navegador).
+     */
+    fun startGoogleSignIn(activityContext: Context? = null) {
         val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
         if (busy) return
         errorMessage = null
@@ -1184,6 +1194,30 @@ class CloudManager(
         scope.launch {
             busy = true
             try {
+                val nativeContext = activityContext?.takeIf {
+                    !BuildConfig.TV && runCatching { googleIdTokenProvider.isAvailable(it) }.getOrDefault(false)
+                }
+                if (nativeContext != null) {
+                    try {
+                        val idToken = googleIdTokenProvider.getIdToken(nativeContext)
+                        if (idToken == null) {
+                            // Cancelou o seletor de contas: não abrir o navegador.
+                            return@launch
+                        }
+                        withContext(Dispatchers.IO) { c.auth.signInWithGoogleIdToken(idToken) }
+                        val current = withContext(Dispatchers.IO) {
+                            runCatching { c.auth.currentSession() }.getOrNull()
+                        }
+                        accountCheck = null
+                        pendingVerificationEmail = null
+                        if (current != null) applySession(current)
+                        return@launch
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: GoogleNativeUnavailableException) {
+                        // Sem seletor nativo utilizável: segue para o OAuth web abaixo.
+                    }
+                }
                 val url = withContext(Dispatchers.IO) { c.auth.startGoogleSignIn() }
                 val intent = android.content.Intent(
                     android.content.Intent.ACTION_VIEW,

@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -74,31 +76,31 @@ import kotlinx.coroutines.delay
 /** Crédito discreto do desenvolvedor nas telas iniciais (nome do GitHub, sem @). */
 internal const val NC_DEV_CREDIT = "camaraopitu7"
 
-internal const val NC_WELCOME_EXISTING_TITLE = "Agora o Netcine tem sincronização na nuvem"
-internal const val NC_WELCOME_EXISTING_BODY =
-    "Entre ou crie sua conta para levar seus perfis, listas e histórico para qualquer aparelho. " +
-        "Seus dados continuam salvos neste aparelho."
-internal const val NC_WELCOME_NEW_TITLE = "Tudo pronto para assistir?"
-internal const val NC_WELCOME_NEW_BODY =
-    "Crie sua conta para sincronizar perfis, listas, histórico e continuar de onde parou no " +
-        "celular e na TV. Entre com o Google ou com e-mail e senha."
+internal const val NC_WELCOME_TITLE = "Filmes, séries e muito mais, sem limites."
+internal const val NC_WELCOME_BODY = "Assista onde e quando quiser, direto no seu celular."
+internal const val NC_LOCAL_ONLY_TITLE = "Continuar sem conta?"
+internal const val NC_LOCAL_ONLY_BODY =
+    "Sem uma conta, seus perfis, listas, histórico e preferências ficam salvos apenas neste " +
+        "aparelho e não são sincronizados na nuvem."
 
 private val OnboardingFieldBg = Color(0xFF161616)
 private val OnboardingBorder = Color(0xFF6A6A6A)
 private val OnboardingGradient = Color(0xFF3C0A0E)
 private val OnboardingGradientMid = Color(0xFF190406)
 
-private enum class AuthScreen { Welcome, Email, Login, Create, ConfirmEmail }
+private enum class AuthScreen { Welcome, Email, Login, Create, ConfirmEmail, LocalOnly }
 
 /**
  * Porta de entrada da conta na nuvem (somente celular e somente com Supabase configurado).
  *
- * - Sem sessão: boas-vindas (texto diferente para quem já tem perfis locais) → e-mail →
- *   (conta existente) senha ou (conta nova) criar senha → confirmação por link no e-mail.
+ * - Sem sessão: boas-vindas → e-mail/Google → (conta existente) senha ou (conta nova)
+ *   criar senha → confirmação por link no e-mail quando o servidor exige confirmação.
+ * - "Continuar sem conta" (abaixo do Google) abre uma confirmação explícita antes de
+ *   seguir só com os dados locais.
  * - Com sessão vinda deste fluxo: se houver perfis locais, mostra a oferta/resultado de
  *   migração antes do seletor; sem perfis locais (ou ao pular), segue para o seletor.
- * - "Agora não" e a seta de voltar da tela de e-mail encerram o fluxo sem persistir dispensa:
- *   a cada abertura sem sessão o onboarding aparece de novo.
+ * - "Continuar sem conta" e a seta de voltar da tela de e-mail encerram o fluxo sem persistir
+ *   dispensa: a cada abertura sem sessão o onboarding aparece de novo.
  */
 @Composable
 internal fun CloudOnboardingGate(
@@ -135,6 +137,7 @@ private fun CloudAuthFlow(
     var localError by remember { mutableStateOf<String?>(null) }
     val busy = cloud.busy
     val hasLocalProfiles = vm.profiles.isNotEmpty()
+    val context = LocalContext.current
     val emailFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
     val confirmFocus = remember { FocusRequester() }
@@ -210,11 +213,18 @@ private fun CloudAuthFlow(
         screen = AuthScreen.Email
     }
 
+    fun goToWelcome() {
+        cloud.clearAccountCheck()
+        cloud.clearMessages()
+        resetFields()
+        screen = AuthScreen.Welcome
+    }
+
     BackHandler(enabled = screen != AuthScreen.Welcome) {
         when (screen) {
-            AuthScreen.Email -> onSkip()
+            AuthScreen.Email -> goToWelcome()
             AuthScreen.ConfirmEmail -> goToEmail(clearPending = true)
-            AuthScreen.Login, AuthScreen.Create -> goToEmail()
+            AuthScreen.Login, AuthScreen.Create, AuthScreen.LocalOnly -> goToEmail()
             AuthScreen.Welcome -> Unit
         }
     }
@@ -229,7 +239,6 @@ private fun CloudAuthFlow(
                         cloud.clearMessages()
                         screen = AuthScreen.Email
                     },
-                    onSkip = onSkip,
                 )
 
                 AuthScreen.Email -> EmailStep(
@@ -244,13 +253,20 @@ private fun CloudAuthFlow(
                     googleAvailable = cloud.googleAvailable,
                     error = cloud.errorMessage,
                     status = cloud.statusMessage,
-                    onBack = onSkip,
+                    onBack = { goToWelcome() },
                     onSubmit = { submitEmail() },
+                    onContinueWithoutAccount = {
+                        if (!busy) {
+                            localError = null
+                            cloud.clearMessages()
+                            screen = AuthScreen.LocalOnly
+                        }
+                    },
                     onGoogle = {
                         if (!busy) {
                             localError = null
                             cloud.clearMessages()
-                            cloud.startGoogleSignIn()
+                            cloud.startGoogleSignIn(context)
                         }
                     },
                 )
@@ -283,7 +299,7 @@ private fun CloudAuthFlow(
                         if (!busy) {
                             localError = null
                             cloud.clearMessages()
-                            cloud.startGoogleSignIn()
+                            cloud.startGoogleSignIn(context)
                         }
                     },
                 )
@@ -298,6 +314,7 @@ private fun CloudAuthFlow(
                     confirmFocus = confirmFocus,
                     localError = localError,
                     busy = busy,
+                    emailConfirmationRequired = cloud.emailConfirmationRequired,
                     error = cloud.errorMessage,
                     onBack = { goToEmail() },
                     onChangeEmail = { goToEmail() },
@@ -323,6 +340,11 @@ private fun CloudAuthFlow(
                         screen = AuthScreen.Login
                     },
                     onChangeEmail = { goToEmail(clearPending = true) },
+                )
+
+                AuthScreen.LocalOnly -> LocalOnlyStep(
+                    onBack = { goToEmail() },
+                    onConfirm = { if (!busy) onSkip() },
                 )
             }
         }
@@ -450,7 +472,6 @@ internal fun PasswordResetGate(cloud: CloudManager) {
 private fun WelcomeStep(
     hasLocalProfiles: Boolean,
     onContinue: () -> Unit,
-    onSkip: () -> Unit,
 ) {
     Column(
         Modifier
@@ -459,31 +480,71 @@ private fun WelcomeStep(
             .navigationBarsPadding()
             .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 22.dp),
+            .padding(horizontal = 24.dp),
     ) {
         Spacer(Modifier.height(20.dp))
-        NetcineLogo(height = 27.dp)
-        Spacer(Modifier.height(56.dp))
+        NetcineLogo(height = 30.dp)
+        Spacer(Modifier.height(64.dp))
         Text(
-            text = if (hasLocalProfiles) NC_WELCOME_EXISTING_TITLE else NC_WELCOME_NEW_TITLE,
+            text = "BEM-VINDO AO NETCINE",
+            color = Gold,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 2.4.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = NC_WELCOME_TITLE,
             color = Color.White,
-            fontSize = 31.sp,
-            lineHeight = 35.sp,
+            fontSize = 38.sp,
+            lineHeight = 42.sp,
             fontWeight = FontWeight.ExtraBold,
-            letterSpacing = (-0.4).sp,
+            letterSpacing = (-0.8).sp,
         )
         Spacer(Modifier.height(16.dp))
         Text(
-            text = if (hasLocalProfiles) NC_WELCOME_EXISTING_BODY else NC_WELCOME_NEW_BODY,
+            text = NC_WELCOME_BODY,
             color = Muted,
-            fontSize = 16.sp,
-            lineHeight = 23.sp,
+            fontSize = 17.sp,
+            lineHeight = 24.sp,
         )
+        Spacer(Modifier.height(30.dp))
+        WelcomeHighlight("Grátis e sem anúncios")
+        WelcomeHighlight("Perfis separados para cada pessoa")
+        WelcomeHighlight("Assista no celular e continue na TV")
         Spacer(Modifier.height(36.dp))
-        OnboardingPrimaryButton(text = "Entrar ou criar conta", onClick = onContinue)
-        Spacer(Modifier.height(8.dp))
-        OnboardingSecondaryButton(text = "Agora não", onClick = onSkip)
-        Spacer(Modifier.height(56.dp))
+        OnboardingPrimaryButton(text = "Vamos lá", onClick = onContinue)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = if (hasLocalProfiles) {
+                "Seus perfis e histórico deste aparelho continuam salvos. Entre para sincronizar."
+            } else {
+                "Na próxima tela você entra, cria sua conta ou continua sem conta."
+            },
+            color = Subtle,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(64.dp))
+    }
+}
+
+@Composable
+private fun WelcomeHighlight(text: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = "✓",
+            color = Gold,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(end = 10.dp),
+        )
+        Text(text, color = Muted, fontSize = 15.sp, lineHeight = 21.sp)
     }
 }
 
@@ -499,6 +560,7 @@ private fun EmailStep(
     status: String?,
     onBack: () -> Unit,
     onSubmit: () -> Unit,
+    onContinueWithoutAccount: () -> Unit,
     onGoogle: () -> Unit,
 ) {
     Column(
@@ -513,7 +575,7 @@ private fun EmailStep(
         OnboardingTopBar(onBack = onBack)
         Spacer(Modifier.height(40.dp))
         Text(
-            text = "Qual é o seu e-mail?",
+            text = "Entre ou crie sua conta",
             color = Color.White,
             fontSize = 31.sp,
             lineHeight = 35.sp,
@@ -522,8 +584,7 @@ private fun EmailStep(
         )
         Spacer(Modifier.height(14.dp))
         Text(
-            text = "Vamos verificar se você já tem conta no Netcine. Se tiver, é só entrar com sua senha; " +
-                "se ainda não tiver, você cria uma agora.",
+            text = "Digite seu e-mail para entrar ou criar sua conta. Você também pode continuar com o Google.",
             color = Muted,
             fontSize = 16.sp,
             lineHeight = 23.sp,
@@ -570,6 +631,55 @@ private fun EmailStep(
             Spacer(Modifier.height(10.dp))
             GoogleCard(enabled = !busy, onClick = onGoogle)
         }
+        Spacer(Modifier.height(10.dp))
+        OnboardingSecondaryButton(
+            text = "Continuar sem conta",
+            enabled = !busy,
+            onClick = onContinueWithoutAccount,
+        )
+        Spacer(Modifier.height(52.dp))
+    }
+}
+
+@Composable
+private fun LocalOnlyStep(
+    onBack: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 22.dp),
+    ) {
+        OnboardingTopBar(onBack = onBack)
+        Spacer(Modifier.height(40.dp))
+        Text(
+            text = NC_LOCAL_ONLY_TITLE,
+            color = Color.White,
+            fontSize = 31.sp,
+            lineHeight = 35.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = (-0.4).sp,
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = NC_LOCAL_ONLY_BODY,
+            color = Muted,
+            fontSize = 16.sp,
+            lineHeight = 23.sp,
+        )
+        Spacer(Modifier.height(18.dp))
+        WelcomeHighlight("Seus dados ficam salvos somente neste aparelho.")
+        WelcomeHighlight("Se trocar de aparelho ou desinstalar o aplicativo, perfis, listas e histórico não serão recuperados.")
+        WelcomeHighlight("Você pode criar sua conta depois, quando quiser.")
+        Spacer(Modifier.height(28.dp))
+        OnboardingPrimaryButton(text = "Continuar sem conta", onClick = onConfirm)
+        Spacer(Modifier.height(10.dp))
+        OnboardingSecondaryButton(text = "Voltar e criar conta", onClick = onBack)
         Spacer(Modifier.height(52.dp))
     }
 }
@@ -732,6 +842,7 @@ private fun CreateStep(
     confirmFocus: FocusRequester,
     localError: String?,
     busy: Boolean,
+    emailConfirmationRequired: Boolean,
     error: String?,
     onBack: () -> Unit,
     onChangeEmail: () -> Unit,
@@ -758,8 +869,13 @@ private fun CreateStep(
         )
         Spacer(Modifier.height(14.dp))
         Text(
-            text = "Ainda não há conta com este e-mail. Crie uma senha com pelo menos 6 caracteres. " +
-                "Depois enviaremos um link de confirmação para ativar sua conta.",
+            text = if (emailConfirmationRequired) {
+                "Ainda não há conta com este e-mail. Crie uma senha com pelo menos 6 caracteres. " +
+                    "Depois enviaremos um link de confirmação para ativar sua conta."
+            } else {
+                "Ainda não há conta com este e-mail. Crie uma senha com pelo menos 6 caracteres " +
+                    "para ativar sua conta agora."
+            },
             color = Muted,
             fontSize = 16.sp,
             lineHeight = 23.sp,

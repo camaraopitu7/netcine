@@ -9,6 +9,7 @@ val phoneVersionCode = providers.gradleProperty("netcine.phone.versionCode").get
 val phoneVersionName = providers.gradleProperty("netcine.phone.versionName").get()
 val tvVersionCode = providers.gradleProperty("netcine.tv.versionCode").get().toInt()
 val tvVersionName = providers.gradleProperty("netcine.tv.versionName").get()
+val googleWebClientId = providers.gradleProperty("netcine.google.webClientId").orNull.orEmpty()
 
 // libtorrent4j: o motor de torrent do app. As classes Java vêm do Maven Central;
 // os binários nativos (.so) vêm nos jars android-arm/android-arm64, dentro de lib/,
@@ -69,6 +70,14 @@ android {
         // A chave service_role nunca entra no app; só os testes locais a recebem.
         buildConfigField("String", "SUPABASE_URL", envString("NETCINE_SUPABASE_URL"))
         buildConfigField("String", "SUPABASE_ANON_KEY", envString("NETCINE_SUPABASE_ANON_KEY"))
+        // Client ID público (não é segredo): serverClientId do seletor nativo do Google.
+        val googleClientId = System.getenv("NETCINE_GOOGLE_WEB_CLIENT_ID").orEmpty()
+            .ifBlank { googleWebClientId }
+        buildConfigField(
+            "String",
+            "GOOGLE_WEB_CLIENT_ID",
+            "\"" + googleClientId.replace("\\", "\\\\").replace("\"", "\\\"") + "\"",
+        )
         listOf(
             "NETCINE_SUPABASE_URL" to "netcine.supabase.url",
             "NETCINE_SUPABASE_ANON_KEY" to "netcine.supabase.anonKey",
@@ -205,6 +214,11 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+
+    // Login Google nativo no celular (seletor de contas do sistema, sem abrir o navegador).
+    implementation("androidx.credentials:credentials:1.6.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.2.1")
 
     implementation("androidx.media3:media3-exoplayer:1.6.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.6.1")
