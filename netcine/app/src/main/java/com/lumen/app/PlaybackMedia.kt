@@ -93,7 +93,7 @@ object PlaybackMedia {
     @Volatile
     private var failedStartAt = 0L
 
-    fun setInPip(active: Boolean) {
+    fun updatePip(active: Boolean) {
         if (inPip != active) inPip = active
     }
 

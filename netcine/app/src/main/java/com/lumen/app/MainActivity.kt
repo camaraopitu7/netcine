@@ -181,7 +181,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         if (isFinishing) {
             TrailerSound.reset()
-            PlaybackMedia.setInPip(false)
+            PlaybackMedia.updatePip(false)
         }
         super.onDestroy()
     }
@@ -201,13 +201,13 @@ class MainActivity : ComponentActivity() {
                         .build(),
                 )
             }.getOrDefault(false)
-            if (!entered) PlaybackMedia.setInPip(false)
+            if (!entered) PlaybackMedia.updatePip(false)
         }
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        PlaybackMedia.setInPip(!BuildConfig.TV && isInPictureInPictureMode)
+        PlaybackMedia.updatePip(!BuildConfig.TV && isInPictureInPictureMode)
     }
 
     override fun onNewIntent(intent: Intent) {
