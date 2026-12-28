@@ -75,10 +75,10 @@ interface CloudAuthRepository {
     suspend fun reauthenticate(email: String, password: String)
     suspend fun deleteAuthUser()
 
-    /** Envia um código OTP de 6 dígitos para o e-mail (login e cadastro sem senha). */
+    /** Envia um código OTP de 6 dígitos ao e-mail (usado para confirmar a exclusão da conta). */
     suspend fun sendEmailCode(email: String, createUser: Boolean = true)
 
-    /** Verifica o código recebido por e-mail e inicia a sessão da conta. */
+    /** Verifica um código OTP recebido por e-mail. */
     suspend fun verifyEmailCode(email: String, code: String)
 
     /** Reautentica a sessão atual com um código enviado ao e-mail da própria conta. */

@@ -202,13 +202,17 @@ NETCINE_SUPABASE_ANON_KEY="<anon-key>" \
 - **Integração (Node + Supabase local)**: `supabase start && supabase db reset --no-seed`,
   exporte `API_URL`/`ANON_KEY`/`SERVICE_ROLE_KEY` de `supabase status -o env` para
   `SUPABASE_URL`/`SUPABASE_ANON_KEY`/`SUPABASE_SERVICE_ROLE_KEY` e rode
-  `node supabase/tests/run.js`. Inclui OTP de 6 dígitos (`/auth/v1/otp` + `/auth/v1/verify`)
-  e a fila de aviso de novo login (1º dispositivo sem aviso, repetido sem aviso, aparelho
-  novo enfileira, RLS e exclusão em cascata). O CI executa isso no job `supabase-tests`.
+  `node supabase/tests/run.js`. Inclui OTP de 6 dígitos (`/auth/v1/otp` + `/auth/v1/verify`),
+  a RPC `cloud_account_lookup` (só service_role, retorno de métodos e rate limit por
+  e-mail) e a fila de aviso de novo login (1º dispositivo sem aviso, repetido sem aviso,
+  aparelho novo enfileira, RLS e exclusão em cascata). O CI executa isso no job
+  `supabase-tests`.
 - **Emulador**: `CloudAuthInstrumentedTest`, `CloudSyncEmulatorTest` e
   `CloudMigrationEmulatorTest` rodam contra a stack local (`10.0.2.2:54321`).
-- **JVM**: `SupabaseAuthRepositoryTest` usa `MockWebServer` para OTP, Google PKCE,
-  User-Agent e tradução de erros; os demais fluxos usam fakes, sem rede.
+- **JVM**: `SupabaseAuthRepositoryTest` usa `MockWebServer` para cadastro com
+  `redirect_to`, consulta de conta, links de confirmação/recuperação, nova senha, OTP de
+  exclusão, Google PKCE, User-Agent e tradução de erros; os demais fluxos usam fakes,
+  sem rede.
 
 ## Referência rápida do contrato
 

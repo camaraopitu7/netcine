@@ -16,8 +16,8 @@ import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Conta Supabase Auth via REST do GoTrue: OTP por e-mail (sem senha), senha opcional
- * (legado/recuperação) e Google OAuth com PKCE.
+ * Conta Supabase Auth via REST do GoTrue: cadastro/login por e-mail e senha, confirmação
+ * e recuperação por link, Google OAuth com PKCE e OTP por e-mail para exclusão.
  *
  * - Nenhuma senha, e-mail, código, token ou verificador PKCE é registrado em log nem
  *   incluído nas mensagens de erro devolvidas à interface.
