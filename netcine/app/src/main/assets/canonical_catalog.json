@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-27T13:28:43Z",
+  "updated": "2026-12-28T16:50:44Z",
   "source": "FenixFlix (catálogos públicos em pt-BR)",
   "rows": [
     {
@@ -40,7 +40,7 @@
           "id": "tt15239678",
           "type": "movie",
           "name": "Duna: Parte Dois",
-          "poster": "https://image.tmdb.org/t/p/w500/8LJJjLjAzAwXS40S5mx79PJ2jSs.jpg",
+          "poster": "https://image.tmdb.org/t/p/w500/4wjhyGxI1DWjwTQvJsSWcjp0n6F.jpg",
           "description": "A jornada de Paul Atreides continua. Ele está determinado a buscar vingança contra aqueles que destruíram sua família e seu lar. Com a ajuda de Chani e dos Fremen, ele embarca em uma jornada espiritual, mística e marcial. Se torna Muad'Dib, o líder messiânico dos Fremen, enquant…"
         },
         {
@@ -58,6 +58,13 @@
           "description": "Homem de Ferro, Thor, Hulk e os Vingadores se unem para combater seu inimigo mais poderoso, o maligno Thanos. Em uma missão para coletar todas as seis pedras infinitas, Thanos planeja usá-las para infligir sua vontade maléfica sobre a realidade."
         },
         {
+          "id": "tt36408401",
+          "type": "movie",
+          "name": "As Novas Desventuras de Cliff Booth",
+          "poster": "https://image.tmdb.org/t/p/w500/yVqtzYkxx8EDEZql4JfBUzCcejq.jpg",
+          "description": "Oito anos após os eventos de “Era uma vez em… Hollywood”, Cliff Booth navega pelo sistema de estúdio em seu novo papel como um arrumador."
+        },
+        {
           "id": "tt4154796",
           "type": "movie",
           "name": "Vingadores: Ultimato",
@@ -65,11 +72,11 @@
           "description": "Após os eventos devastadores de \"Vingadores: Guerra Infinita\", o universo está em ruínas devido aos esforços do Titã Louco, Thanos. Com a ajuda de aliados remanescentes, os Vingadores devem se reunir mais uma vez a fim de desfazer as ações de Thanos e restaurar a ordem no univer…"
         },
         {
-          "id": "tt36408401",
+          "id": "tt0241527",
           "type": "movie",
-          "name": "As Novas Desventuras de Cliff Booth",
-          "poster": "https://image.tmdb.org/t/p/w500/yVqtzYkxx8EDEZql4JfBUzCcejq.jpg",
-          "description": "Oito anos após os eventos de “Era uma vez em… Hollywood”, Cliff Booth navega pelo sistema de estúdio em seu novo papel como um arrumador."
+          "name": "Harry Potter e a Pedra Filosofal",
+          "poster": "https://image.tmdb.org/t/p/w500/4rtsbE9aQ1qw4gv7yYwaNYfWFoS.jpg",
+          "description": "Harry Potter é um garoto órfão que vive infeliz com seus tios, os Dursley. Em seu aniversário de 11 anos ele recebe uma carta que mudará sua vida: um convite para ingressar em Hogwarts, uma Escola de Magia e Bruxaria."
         },
         {
           "id": "tt0848228",
@@ -86,11 +93,11 @@
           "description": "No vibrante cenário de um mundo retrofuturista inspirado nos anos 1960, a Primeira Família da Marvel é forçada a equilibrar seus papéis como heróis com a força de seus laços familiares, enquanto defendem a Terra de um deus espacial voraz chamado Galactus e sua enigmática arauta,…"
         },
         {
-          "id": "tt0241527",
+          "id": "tt12042730",
           "type": "movie",
-          "name": "Harry Potter e a Pedra Filosofal",
-          "poster": "https://image.tmdb.org/t/p/w500/4rtsbE9aQ1qw4gv7yYwaNYfWFoS.jpg",
-          "description": "Harry Potter é um garoto órfão que vive infeliz com seus tios, os Dursley. Em seu aniversário de 11 anos ele recebe uma carta que mudará sua vida: um convite para ingressar em Hogwarts, uma Escola de Magia e Bruxaria."
+          "name": "Devoradores de Estrelas",
+          "poster": "https://image.tmdb.org/t/p/w500/2i8uru7rlbHKaoIbC2V4FZLT7uW.jpg",
+          "description": "O professor de ciências Ryland Grace acorda em uma espaçonave a anos-luz de casa, sem nenhuma lembrança de quem é ou como chegou ali. À medida que sua memória retorna, ele começa a descobrir sua missão: resolver o enigma de uma substância misteriosa que está fazendo o Sol morrer…"
         },
         {
           "id": "tt38973703",
@@ -98,13 +105,6 @@
           "name": "Em Nome de Outro",
           "poster": "https://image.tmdb.org/t/p/w500/8GvhqilazqYzMXhpOGKIbYOb0xt.jpg",
           "description": "Um homem entra em uma delegacia com uma confissão, mas logo revela um plano muito mais complexo que dá início a um jogo perverso ligado a um assassinato impossível."
-        },
-        {
-          "id": "tt12042730",
-          "type": "movie",
-          "name": "Devoradores de Estrelas",
-          "poster": "https://image.tmdb.org/t/p/w500/2i8uru7rlbHKaoIbC2V4FZLT7uW.jpg",
-          "description": "O professor de ciências Ryland Grace acorda em uma espaçonave a anos-luz de casa, sem nenhuma lembrança de quem é ou como chegou ali. À medida que sua memória retorna, ele começa a descobrir sua missão: resolver o enigma de uma substância misteriosa que está fazendo o Sol morrer…"
         },
         {
           "id": "tt6263850",
@@ -142,11 +142,11 @@
           "description": "Num futuro distante, boa parte da população é controlada por um regime totalitário, que relembra esse domínio realizando um evento anual – e mortal – entre os 12 distritos sob sua tutela. Para salvar sua irmã caçula, a jovem Katniss Everdeen se oferece como voluntária para repre…"
         },
         {
-          "id": "tt1228705",
+          "id": "tt29355505",
           "type": "movie",
-          "name": "Homem de Ferro 2",
-          "poster": "https://image.tmdb.org/t/p/w500/vzROjQbgKWMVf2EldXipCcjpuBL.jpg",
-          "description": "Em um mundo ciente da existência do Homem de Ferro, o inventor bilionário Tony Stark sofre pressão de todos os lados para compartilhar sua tecnologia com as forças armadas. Ele resiste para divulgar os segredos de sua inigualável armadura, com medo de que estas informações caiam…"
+          "name": "Toy Story 5",
+          "poster": "https://image.tmdb.org/t/p/w500/jTN1hdfP88Km63waezqIN1uUqT3.jpg",
+          "description": "O trabalho de Buzz, Woody, Jessie e do resto da gangue fica exponencialmente mais difícil quando eles enfrentam uma nova ameaça à diversão: a tecnologia."
         }
       ]
     },
@@ -184,18 +184,18 @@
           "description": "Leonard e Sheldon são dois jovens cientistas que moram juntos, sabem tudo de física, mas não parecem saber como se relacionar com mulheres. Seus únicos amigos são Howard e Rajesh, mas tudo pode mudar quando conhecem a nova vizinha, a bela Penny, que logo encanta Leonard."
         },
         {
-          "id": "tt0773262",
-          "type": "series",
-          "name": "Dexter",
-          "poster": "https://image.tmdb.org/t/p/w500/f1nV5NBIFwfQLw5g8FVrdt90FAy.jpg",
-          "description": "Renomado funcionário da Polícia de Miami, Dexter esconde de todos uma segunda identidade: ele é um assassino em série que mata os criminosos que a polícia não consegue prender."
-        },
-        {
           "id": "tt33043892",
           "type": "series",
           "name": "Dexter: Ressurreição",
           "poster": "https://image.tmdb.org/t/p/w500/wnQ99OpwyVUxRZbfeqhNE1aab6h.jpg",
           "description": "Dexter Morgan acorda do coma e vai para Nova Iorque, determinado a encontrar Harrison e consertar as coisas, mas quando Angel Batista da Miami Metro chega com perguntas, Dexter percebe que seu passado está mais próximo do que nunca."
+        },
+        {
+          "id": "tt0773262",
+          "type": "series",
+          "name": "Dexter",
+          "poster": "https://image.tmdb.org/t/p/w500/f1nV5NBIFwfQLw5g8FVrdt90FAy.jpg",
+          "description": "Renomado funcionário da Polícia de Miami, Dexter esconde de todos uma segunda identidade: ele é um assassino em série que mata os criminosos que a polícia não consegue prender."
         },
         {
           "id": "tt0413573",
@@ -247,18 +247,18 @@
           "description": "Naruto Shippuden ocorre 2 anos e meio após Naruto ter deixado a vila para treinar com Jiraiya. Após seu retorno, Naruto descobre que seus amigos shinobi's o superaram na classificação, e ele caiu para trás. No entanto, com apenas 6 meses para resgatar Sasuke, Naruto tem de enfre…"
         },
         {
-          "id": "tt26743760",
-          "type": "series",
-          "name": "Diários de uma Apotecária",
-          "poster": "https://image.tmdb.org/t/p/w500/t8fC3K3XnwE6Iso6b1bi5Fdo93n.jpg",
-          "description": "Maomao levava uma vida tranquila ao lado de seu pai, um boticário renomado. No entanto, sua vida muda da noite pro dia quando ela é vendida como uma simples serva no palácio do imperador. Incapaz de se adaptar à vida na realeza, Maomao decide tomar medidas drásticas quando os he…"
-        },
-        {
           "id": "tt7587890",
           "type": "series",
           "name": "O Novato",
           "poster": "https://image.tmdb.org/t/p/w500/yCPGrd6fzbftuaH97OUS6tUdE4B.jpg",
           "description": "John Nolan, um homem de 40 anos, deixa para trás sua vida confortável em uma cidade pequena para viver seu sonho de ser um agente policial no Departamento de Polícia de Los Angeles. Como o novato mais velho, ele enfrenta a descrença de seus colegas."
+        },
+        {
+          "id": "tt26743760",
+          "type": "series",
+          "name": "Diários de uma Apotecária",
+          "poster": "https://image.tmdb.org/t/p/w500/t8fC3K3XnwE6Iso6b1bi5Fdo93n.jpg",
+          "description": "Maomao levava uma vida tranquila ao lado de seu pai, um boticário renomado. No entanto, sua vida muda da noite pro dia quando ela é vendida como uma simples serva no palácio do imperador. Incapaz de se adaptar à vida na realeza, Maomao decide tomar medidas drásticas quando os he…"
         },
         {
           "id": "tt26598805",
@@ -333,9 +333,9 @@
         {
           "id": "tt15239678",
           "type": "movie",
-          "name": "Duna: Parte Dois",
-          "poster": "https://image.tmdb.org/t/p/w500/8LJJjLjAzAwXS40S5mx79PJ2jSs.jpg",
-          "description": "A jornada de Paul Atreides continua. Ele está determinado a buscar vingança contra aqueles que destruíram sua família e seu lar. Com a ajuda de Chani e dos Fremen, ele embarca em uma jornada espiritual, mística e marcial. Se torna Muad'Dib, o líder messiânico dos Fremen, enquant…"
+          "name": "Dune: Part Two",
+          "poster": "https://images.metahub.space/poster/small/tt15239678/img",
+          "description": "Paul Atreides unites with the Fremen while on a warpath of revenge against the conspirators who destroyed his family. Facing a choice between the love of his life and the fate of the universe, he endeavors to prevent a terrible fu..."
         },
         {
           "id": "tt0496386",
@@ -449,6 +449,13 @@
       "title": "Lançamentos: séries",
       "type": "series",
       "items": [
+        {
+          "id": "tt0074028",
+          "type": "series",
+          "name": "Muppet Show",
+          "poster": "https://image.tmdb.org/t/p/w500/jhnXjOGfGSoGJRiYOdKYKj2LPp6.jpg",
+          "description": "O Show dos Muppets foi um programa de televisão infanto-juvenil, estrelado pelos muppets, produzido por Jim Henson e sua equipe entre 1976 a 1981."
+        },
         {
           "id": "tt15248880",
           "type": "series",
@@ -581,13 +588,6 @@
           "name": "90 Dias Para Casar",
           "poster": "https://image.tmdb.org/t/p/w500/wiD5YeBSudlsrmknhZgYPATn5zE.jpg",
           "description": "Com um único visto de 90 dias, K-1, 4 pessoas viajam para os EUA para conhecer seus noivos estrangeiros pela primeira vez. Os casais devem casar antes que os vistos expirem ou os prometidos devem retornar ao país de origem."
-        },
-        {
-          "id": "tt7631058",
-          "type": "series",
-          "name": "O Senhor dos Anéis: Os Anéis de Poder",
-          "poster": "https://image.tmdb.org/t/p/w500/8FPCnfOftiLTHg5wnJxVdtlF8EN.jpg",
-          "description": "Tendo início em uma época de relativa paz, a série acompanha um grupo de personagens que enfrenta o ressurgimento do mal na Terra-média. Das profundezas escuras das Montanhas de Névoa, das majestosas florestas de Lindon, do belíssimo reino da ilha de Númenor, até os confins do m…"
         }
       ]
     },
