@@ -349,8 +349,7 @@ private fun SignedOutCard(cloud: CloudManager) {
                     text = "Já confirmei, quero entrar",
                     onClick = {
                         clearFields()
-                        cloud.clearAccountCheck()
-                        cloud.clearMessages()
+                        cloud.clearPendingVerification()
                         mode = AuthMode.Login
                     },
                     enabled = !busy,

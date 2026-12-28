@@ -1172,6 +1172,64 @@ test('aviso de novo login: 1º dispositivo registra sem alerta; repetido não av
   assert.strictEqual(await ownerCount(created.uid, 'cloud_login_devices'), 0);
 });
 
+test('account lookup: RPC só com service_role, indica conta com senha e limita consultas por e-mail', async () => {
+  const email = uniqueEmail('lookup');
+  const ipHash = sha256(`ip-${RUN}-lookup`);
+
+  denied(
+    await asAnon('POST', '/rest/v1/rpc/cloud_account_lookup', {
+      p_email: email,
+      p_ip_hash: ipHash,
+    }),
+    'lookup anon',
+  );
+
+  const absent = ok(
+    await asOwner('POST', '/rest/v1/rpc/cloud_account_lookup', {
+      p_email: email,
+      p_ip_hash: ipHash,
+    }),
+    'lookup ausente',
+  );
+  assert.strictEqual(absent.json.exists, false);
+  assert.strictEqual(absent.json.has_password, false);
+  assert.strictEqual(absent.json.has_google, false);
+
+  const created = ok(await adminCreateUser(email, PASSWORD, true), 'admin cria conta lookup').json;
+  try {
+    const found = ok(
+      await asOwner('POST', '/rest/v1/rpc/cloud_account_lookup', {
+        p_email: created.email || email,
+        p_ip_hash: ipHash,
+      }),
+      'lookup existente',
+    );
+    assert.deepStrictEqual(found.json, {
+      exists: true,
+      has_password: true,
+      has_google: false,
+    });
+
+    // Duas consultas já foram feitas para o mesmo e-mail; mais oito fecham o limite de 10/hora.
+    for (let i = 0; i < 8; i += 1) {
+      ok(
+        await asOwner('POST', '/rest/v1/rpc/cloud_account_lookup', {
+          p_email: email,
+          p_ip_hash: ipHash,
+        }),
+        `lookup dentro do limite ${i + 3}`,
+      );
+    }
+    const limited = await asOwner('POST', '/rest/v1/rpc/cloud_account_lookup', {
+      p_email: email,
+      p_ip_hash: ipHash,
+    });
+    expectRpcError(limited, 'rate_limited', 'lookup acima do limite');
+  } finally {
+    ok(await adminDeleteUser(created.id), 'admin apaga conta lookup');
+  }
+});
+
 // ------------------------------------------------------------------ execução
 
 async function main() {
