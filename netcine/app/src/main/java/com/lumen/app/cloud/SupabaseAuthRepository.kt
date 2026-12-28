@@ -89,6 +89,7 @@ internal class SupabaseAuthRepository(
         val res = http.authRequest(
             "POST",
             "auth/v1/signup",
+            query = listOf("redirect_to" to EMAIL_AUTH_REDIRECT_URI),
             json = JSONObject().put("email", clean).put("password", password),
         )
         if (!res.ok) throw mapAuthError(res)
@@ -341,6 +342,7 @@ internal class SupabaseAuthRepository(
         val res = http.authRequest(
             "POST",
             "auth/v1/recover",
+            query = listOf("redirect_to" to EMAIL_AUTH_REDIRECT_URI),
             json = JSONObject().put("email", clean),
         )
         if (res.ok) return
@@ -358,6 +360,7 @@ internal class SupabaseAuthRepository(
         val res = http.authRequest(
             "POST",
             "auth/v1/resend",
+            query = listOf("redirect_to" to EMAIL_AUTH_REDIRECT_URI),
             json = JSONObject().put("type", "signup").put("email", email),
         )
         if (!res.ok) throw mapAuthError(res)
@@ -394,6 +397,42 @@ internal class SupabaseAuthRepository(
             hasPassword = body.optBoolean("has_password", true),
             hasGoogle = body.optBoolean("has_google", false),
         )
+    }
+
+    override suspend fun completeEmailAuthLink(callbackUrl: String): EmailAuthLinkKind {
+        requireAvailable()
+        val params = parseCallbackParams(callbackUrl)
+        if (!params["error"].isNullOrBlank() || !params["error_code"].isNullOrBlank() ||
+            !params["error_description"].isNullOrBlank()
+        ) {
+            throw CloudException("link_expired", MSG_LINK_EXPIRED)
+        }
+        val kind = when (params["type"].orEmpty().lowercase()) {
+            "signup" -> EmailAuthLinkKind.SIGNUP
+            "recovery" -> EmailAuthLinkKind.RECOVERY
+            else -> throw CloudException("link_expired", MSG_LINK_EXPIRED)
+        }
+        val access = params["access_token"].orEmpty()
+        val refresh = params["refresh_token"].orEmpty()
+        if (access.isEmpty() || refresh.isEmpty()) {
+            throw CloudException("link_expired", MSG_LINK_EXPIRED)
+        }
+        // Valida o token de acesso antes de adotar a sessão; links expirados/adulterados falham aqui.
+        val res = http.authRequest("GET", "auth/v1/user", bearer = access)
+        if (!res.ok) {
+            if (res.code in 400..499) throw CloudException("link_expired", MSG_LINK_EXPIRED)
+            throw mapAuthError(res)
+        }
+        val user = res.json() ?: throw CloudException("link_expired", MSG_LINK_EXPIRED)
+        val uid = user.optString("id", "").ifEmpty { user.optString("sub", "") }
+        if (uid.isEmpty()) throw CloudException("link_expired", MSG_LINK_EXPIRED)
+        val email = user.optString("email", "").takeIf { it.isNotEmpty() }
+        val expiresIn = params["expires_in"]?.toLongOrNull()?.coerceAtLeast(30L) ?: 3600L
+        val session = CloudSession(uid = uid, email = email, emailVerified = isEmailVerified(user))
+        val next = SessionData(access, refresh, clock() + expiresIn * 1000L, session)
+        clearPkce()
+        adoptSession(next, notify = true)
+        return kind
     }
 
     override suspend fun updatePassword(password: String) {
@@ -768,6 +807,7 @@ internal class SupabaseAuthRepository(
     companion object {
         const val PREFS_NAME = "netcine_supabase_session"
         const val GOOGLE_REDIRECT_URI = "netcine://auth-callback"
+        const val EMAIL_AUTH_REDIRECT_URI = "netcine://auth-callback"
         const val OTP_LENGTH = 6
 
         private const val KEY_ACCESS = "access_token"
@@ -794,7 +834,7 @@ internal class SupabaseAuthRepository(
         const val MSG_EMAIL_IN_USE = "Este e-mail já está cadastrado."
         const val MSG_WEAK_PASSWORD = "Senha muito fraca. Use pelo menos 6 caracteres."
         const val MSG_EMAIL_NOT_CONFIRMED =
-            "Confirme seu e-mail antes de entrar. Digite o código de 6 dígitos enviado para sua caixa de entrada."
+            "Confirme seu e-mail antes de entrar. Abra o link ou digite o código de 6 dígitos enviado para sua caixa de entrada."
         const val MSG_INVALID_CODE =
             "Código inválido ou expirado. Confira o código ou peça um novo."
         const val MSG_VERIFY_OTHER_ACCOUNT =
@@ -831,9 +871,10 @@ internal class SupabaseAuthRepository(
         }
 
         /**
-         * Links antigos de confirmação/recuperação (tokens no fragmento). O app NÃO adota
-         * mais esses tokens (esquema customizado é interceptável): confirmação e recuperação
-         * usam código OTP de 6 dígitos digitado no app. Google usa query `code` + PKCE.
+         * Links de confirmação/recuperação (tokens no fragmento), usados temporariamente
+         * enquanto o projeto hospedado envia links (templates OTP exigem SMTP próprio).
+         * O token é validado em `/auth/v1/user` antes de adotar a sessão. Google usa
+         * query `code` + PKCE e não entra aqui.
          */
         internal fun isEmailAuthLink(raw: String): Boolean {
             val hash = raw.indexOf('#')

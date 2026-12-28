@@ -36,6 +36,9 @@ data class CloudAccountCheck(
     val lookup: CloudAccountLookup,
 )
 
+/** Tipo de link de e-mail concluído pelo app (confirmação de cadastro ou recuperação). */
+enum class EmailAuthLinkKind { SIGNUP, RECOVERY }
+
 /** Erro de conta/nuvem já traduzido para a interface. Nunca carrega senha/token. */
 class CloudException(
     val code: String,
@@ -65,7 +68,14 @@ interface CloudAuthRepository {
     /** Define uma nova senha para a sessão atual (fluxo de recuperação por e-mail). */
     suspend fun updatePassword(password: String) {}
 
-    /** Confirma o cadastro com o código de 6 dígitos enviado por e-mail (nunca por link). */
+    /**
+     * Conclui o link de confirmação de cadastro ou de recuperação de senha.
+     * Modo temporário enquanto o projeto hospedado envia links (templates OTP exigem SMTP próprio).
+     */
+    suspend fun completeEmailAuthLink(callbackUrl: String): EmailAuthLinkKind =
+        throw CloudException("link_expired", "Não foi possível concluir a operação. Tente novamente.")
+
+    /** Confirma o cadastro com o código de 6 dígitos enviado por e-mail (usado quando os templates usam OTP). */
     suspend fun verifySignupCode(email: String, code: String) {
         throw CloudException("invalid_code", "Código inválido ou expirado. Confira o código ou peça um novo.")
     }

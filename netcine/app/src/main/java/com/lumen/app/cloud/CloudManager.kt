@@ -1131,20 +1131,78 @@ class CloudManager(
     }
 
     /**
-     * Ponto único do deep link `netcine://auth-callback`: Google web/PKCE (query `code`).
-     * Links antigos de e-mail (tokens no fragmento) são recusados: o esquema customizado
-     * pode ser interceptado por outro app, então confirmação e recuperação usam apenas o
-     * código OTP de 6 dígitos digitado no app.
+     * Ponto único do deep link `netcine://auth-callback`: Google web/PKCE (query `code`) ou
+     * links de e-mail (fragmento) enquanto o projeto hospedado usa templates com link.
      */
     fun handleAuthCallback(callbackUrl: String) {
-        if (SupabaseAuthRepository.isEmailAuthLink(callbackUrl)) {
-            val message = "Por segurança, confirme seu e-mail ou redefina a senha digitando o código " +
-                "de 6 dígitos enviado por e-mail. Peça um novo código no app."
-            authLinkNotice = message
-            errorMessage = message
+        if (!SupabaseAuthRepository.isEmailAuthLink(callbackUrl)) {
+            completeGoogleSignIn(callbackUrl)
             return
         }
-        completeGoogleSignIn(callbackUrl)
+        val c = cloud ?: return
+        if (busy) return
+        errorMessage = null
+        statusMessage = null
+        scope.launch {
+            busy = true
+            try {
+                val kind = withContext(Dispatchers.IO) { c.auth.completeEmailAuthLink(callbackUrl) }
+                val current = withContext(Dispatchers.IO) {
+                    runCatching { c.auth.currentSession() }.getOrNull()
+                }
+                pendingVerificationEmail = null
+                accountCheck = null
+                if (kind == EmailAuthLinkKind.RECOVERY) {
+                    passwordResetActive = true
+                    passwordResetEmail = current?.email
+                    errorMessage = null
+                    statusMessage = null
+                }
+                if (current != null) applySession(current)
+                if (kind == EmailAuthLinkKind.SIGNUP && current != null) {
+                    statusMessage = "E-mail confirmado. Sua conta está ativa."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val message = friendly(
+                    e,
+                    "Link inválido ou expirado. Peça um novo e-mail e tente novamente.",
+                )
+                authLinkNotice = message
+                errorMessage = message
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** Salva a nova senha do fluxo de recuperação aberto pelo link e libera o app. */
+    fun completePasswordReset(newPassword: String) {
+        val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
+        if (busy) return
+        if (newPassword.length < 6) {
+            errorMessage = "A senha precisa ter pelo menos 6 caracteres."
+            return
+        }
+        errorMessage = null
+        statusMessage = null
+        scope.launch {
+            busy = true
+            try {
+                withContext(Dispatchers.IO) { c.auth.updatePassword(newPassword) }
+                passwordResetActive = false
+                passwordResetEmail = null
+                errorMessage = null
+                statusMessage = "Senha atualizada. Você já está conectado à sua conta."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                errorMessage = friendly(e, "Não foi possível salvar a nova senha agora. Tente novamente.")
+            } finally {
+                busy = false
+            }
+        }
     }
 
     /** Confirma o cadastro com o código OTP enviado para o e-mail (fluxo sem link). */
@@ -1248,13 +1306,23 @@ class CloudManager(
         }
     }
 
-    /** Cancela a recuperação por código: nenhuma sessão nova foi criada ainda, só fecha o fluxo. */
+    /** Cancela a recuperação: encerra a sessão criada pelo link de recuperação. */
     fun cancelPasswordReset() {
+        val c = cloud ?: return
         if (busy) return
         errorMessage = null
         statusMessage = null
-        passwordResetActive = false
-        passwordResetEmail = null
+        scope.launch {
+            busy = true
+            try {
+                withContext(Dispatchers.IO) { runCatching { c.auth.signOut() } }
+                passwordResetActive = false
+                passwordResetEmail = null
+                applySession(null)
+            } finally {
+                busy = false
+            }
+        }
     }
 
     /**
@@ -1392,15 +1460,15 @@ class CloudManager(
                     applySession(current)
                     if (!current.emailVerified) {
                         statusMessage = if (verificationSent) {
-                            "Conta criada. Enviamos um código de 6 dígitos para $mail."
+                            "Conta criada. Enviamos um link de confirmação para $mail."
                         } else {
-                            "Conta criada, mas não foi possível enviar o código agora. Peça um novo código."
+                            "Conta criada, mas não foi possível enviar o link agora. Peça um novo e-mail."
                         }
                     }
                 } else if (confirmationPending) {
                     pendingVerificationEmail = mail
-                    statusMessage = "Conta criada. Enviamos um código de 6 dígitos para $mail. " +
-                        "Digite o código no app para ativar sua conta e entrar."
+                    statusMessage = "Conta criada. Enviamos um link de confirmação para $mail. " +
+                        "Abra o link neste aparelho para ativar sua conta e entrar."
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1446,9 +1514,8 @@ class CloudManager(
             try {
                 withContext(Dispatchers.IO) { c.auth.sendPasswordReset(mail) }
                 // O repositório já traduz "user-not-found" em sucesso (anti-enumeração).
-                // Erros de rede/serviço NÃO são mascarados como sucesso.
-                passwordResetEmail = mail
-                passwordResetActive = true
+                // Erros de rede/serviço NÃO são mascarados como sucesso. O gate de nova
+                // senha só abre quando o link de recuperação volta para o app.
                 statusMessage = GENERIC_RESET_MESSAGE
             } catch (e: CancellationException) {
                 throw e
@@ -1472,7 +1539,7 @@ class CloudManager(
             busy = true
             try {
                 withContext(Dispatchers.IO) { c.auth.sendVerificationEmail() }
-                statusMessage = "Enviamos um novo código de 6 dígitos. Confira também a caixa de spam."
+                statusMessage = "Enviamos um novo link de confirmação. Confira também a caixa de spam."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -1510,7 +1577,7 @@ class CloudManager(
                     }
                     requestSyncAll(0L)
                 } else {
-                    statusMessage = "Ainda não verificamos seu e-mail. Digite o código de 6 dígitos enviado ou peça um novo."
+                    statusMessage = "Ainda não verificamos seu e-mail. Abra o link enviado neste aparelho ou peça um novo."
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -2832,11 +2899,11 @@ class CloudManager(
         const val UNAVAILABLE_MESSAGE = "Conta na nuvem indisponível neste build."
         const val REVOKED_MESSAGE = "Este aparelho foi desconectado da conta. Entre novamente para continuar sincronizando."
         const val VERIFY_EMAIL_MESSAGE =
-            "Confirme seu e-mail para ativar a sincronização na nuvem. Digite o código de 6 dígitos enviado por e-mail."
+            "Confirme seu e-mail para ativar a sincronização na nuvem. Abra o link de confirmação enviado por e-mail."
         const val SESSION_EXPIRED_MESSAGE =
             "Sua sessão expirou. Entre novamente para continuar sincronizando."
         const val GENERIC_RESET_MESSAGE =
-            "Se houver uma conta com esse e-mail, enviaremos um código de 6 dígitos para redefinir a senha."
+            "Se houver uma conta com esse e-mail, enviaremos um link para redefinir a senha."
         private const val OFFLINE_MESSAGE =
             "Sem conexão ou serviço indisponível. As alterações continuam salvas neste aparelho e serão sincronizadas depois."
         private val TRANSIENT_SYNC_ERRORS = setOf(

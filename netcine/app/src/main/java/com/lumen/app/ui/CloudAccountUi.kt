@@ -105,7 +105,6 @@ private fun SignedOutCard(cloud: CloudManager) {
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
-    var confirmCode by remember { mutableStateOf("") }
     val busy = cloud.busy
     val check = cloud.accountCheck
     val lookup = check?.lookup
@@ -129,7 +128,6 @@ private fun SignedOutCard(cloud: CloudManager) {
         if (pending != null && cloud.session == null) {
             email = pending
             clearFields()
-            confirmCode = ""
             mode = AuthMode.ConfirmEmail
         }
     }
@@ -294,7 +292,7 @@ private fun SignedOutCard(cloud: CloudManager) {
                 Text(
                     if (cloud.emailConfirmationRequired) {
                         "Ainda não há conta com este e-mail. Crie uma senha com pelo menos 6 caracteres. " +
-                            "Depois enviaremos um código de 6 dígitos para ativar sua conta."
+                            "Depois enviaremos um link de confirmação para ativar sua conta."
                     } else {
                         "Ainda não há conta com este e-mail. Crie uma senha com pelo menos 6 caracteres " +
                             "para ativar sua conta agora."
@@ -340,33 +338,15 @@ private fun SignedOutCard(cloud: CloudManager) {
 
             AuthMode.ConfirmEmail -> {
                 Text(
-                    "Enviamos um código de 6 dígitos para ${cloud.pendingVerificationEmail ?: email}. " +
-                        "Digite o código abaixo para ativar sua conta. Confira também a caixa de spam.",
+                    "Enviamos um link de confirmação para ${cloud.pendingVerificationEmail ?: email}. " +
+                        "Abra o link neste aparelho para ativar sua conta e entrar. Confira também a caixa de spam.",
                     color = Muted,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                 )
-                OtpCodeField(
-                    code = confirmCode,
-                    onCodeChange = { next ->
-                        confirmCode = next
-                        if (cloud.errorMessage != null) cloud.clearMessages()
-                    },
-                    enabled = !busy,
-                    autoFocus = false,
-                    boxHeight = 46.dp,
-                )
                 AccountMessages(cloud)
                 AccountButton(
-                    text = if (busy) "Confirmando..." else "Confirmar código",
-                    onClick = {
-                        cloud.clearMessages()
-                        cloud.confirmSignupCode(confirmCode)
-                    },
-                    enabled = !busy && confirmCode.length == 6,
-                )
-                AccountButton(
-                    text = if (busy) "Enviando..." else "Reenviar código",
+                    text = if (busy) "Enviando..." else "Reenviar e-mail de confirmação",
                     onClick = {
                         cloud.clearMessages()
                         cloud.resendVerification()
@@ -394,7 +374,7 @@ private fun SignedOutCard(cloud: CloudManager) {
 
             AuthMode.Reset -> {
                 Text(
-                    "Informe o e-mail da conta. Enviaremos um código de 6 dígitos para você criar uma nova senha.",
+                    "Informe o e-mail da conta. Enviaremos um link para você criar uma nova senha.",
                     color = Muted,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
@@ -408,7 +388,7 @@ private fun SignedOutCard(cloud: CloudManager) {
                 localError?.let { ErrorLine(it) }
                 AccountMessages(cloud)
                 AccountButton(
-                    text = if (busy) "Enviando..." else "Enviar código de recuperação",
+                    text = if (busy) "Enviando..." else "Enviar link de recuperação",
                     onClick = {
                         val checkEmail = validateEmail(email)
                         if (checkEmail != null) {
@@ -492,36 +472,18 @@ private fun SignedInCard(vm: AppViewModel, cloud: CloudManager, session: CloudSe
     }
 
     if (!session.emailVerified) {
-        var emailCode by remember(session.uid) { mutableStateOf("") }
         AccountCard("Confirme seu e-mail") {
             Text(
-                "Enviamos um código de 6 dígitos para ${session.email ?: "seu e-mail"}. " +
-                    "Digite o código abaixo para ativar a sincronização.",
+                "Enviamos um link de verificação para ${session.email ?: "seu e-mail"}. " +
+                    "Abra o link neste aparelho e toque em “Já verifiquei”.",
                 color = Muted,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
             )
-            OtpCodeField(
-                code = emailCode,
-                onCodeChange = { next ->
-                    emailCode = next
-                    if (cloud.errorMessage != null) cloud.clearMessages()
-                },
-                enabled = !busy,
-                autoFocus = false,
-                boxHeight = 46.dp,
-            )
-            AccountButton(
-                text = if (busy) "Confirmando..." else "Confirmar código",
-                onClick = {
-                    cloud.clearMessages()
-                    cloud.confirmSignupCode(emailCode)
-                },
-                enabled = !busy && emailCode.length == 6,
-            )
+            AccountMessages(cloud)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AccountButton(
-                    text = if (busy) "Enviando..." else "Reenviar código",
+                    text = if (busy) "Enviando..." else "Reenviar e-mail",
                     onClick = { cloud.resendVerification() },
                     modifier = Modifier.weight(1f),
                     enabled = !busy,

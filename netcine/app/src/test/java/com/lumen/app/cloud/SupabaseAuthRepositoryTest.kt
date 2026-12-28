@@ -327,7 +327,7 @@ class SupabaseAuthRepositoryTest {
     // ---------------------------------------------------------------- e-mail + senha
 
     @Test
-    fun registerDoesNotSendDeepLinkRedirectAndKeepsPendingVerification() {
+    fun registerSendsEmailRedirectAndKeepsPendingVerification() {
         server.enqueue(
             jsonResponse(
                 200,
@@ -345,8 +345,9 @@ class SupabaseAuthRepositoryTest {
         val req = server.takeRequest()
         assertEquals("POST", req.method)
         assertEquals("/auth/v1/signup", req.requestUrl!!.encodedPath)
-        assertNull(
-            "Confirmação usa código OTP; nunca redireciona para deep link interceptável",
+        assertEquals(
+            "Link de confirmação volta para o app enquanto os templates usam link",
+            SupabaseAuthRepository.EMAIL_AUTH_REDIRECT_URI,
             req.requestUrl!!.queryParameter("redirect_to"),
         )
         val body = JSONObject(req.body.readUtf8())
@@ -360,14 +361,17 @@ class SupabaseAuthRepositoryTest {
     }
 
     @Test
-    fun passwordResetAndResendDoNotUseDeepLinkRedirect() {
+    fun passwordResetAndResendUseEmailRedirect() {
         val repo = newRepo()
         server.enqueue(jsonResponse(200, "{}"))
         runBlocking { repo.sendPasswordReset("  Ana@Example.com ") }
         val recover = server.takeRequest()
         assertEquals("POST", recover.method)
         assertEquals("/auth/v1/recover", recover.requestUrl!!.encodedPath)
-        assertNull(recover.requestUrl!!.queryParameter("redirect_to"))
+        assertEquals(
+            SupabaseAuthRepository.EMAIL_AUTH_REDIRECT_URI,
+            recover.requestUrl!!.queryParameter("redirect_to"),
+        )
         assertEquals("Ana@Example.com", JSONObject(recover.body.readUtf8()).getString("email"))
 
         prefs.edit().putString("pending_email", EMAIL).commit()
@@ -376,10 +380,71 @@ class SupabaseAuthRepositoryTest {
         val resend = server.takeRequest()
         assertEquals("POST", resend.method)
         assertEquals("/auth/v1/resend", resend.requestUrl!!.encodedPath)
-        assertNull(resend.requestUrl!!.queryParameter("redirect_to"))
+        assertEquals(
+            SupabaseAuthRepository.EMAIL_AUTH_REDIRECT_URI,
+            resend.requestUrl!!.queryParameter("redirect_to"),
+        )
         val body = JSONObject(resend.body.readUtf8())
         assertEquals("signup", body.getString("type"))
         assertEquals(EMAIL, body.getString("email"))
+    }
+
+    @Test
+    fun completeEmailAuthLinkValidatesTokenAndAdoptsRecoverySession() {
+        val repo = newRepo()
+        server.enqueue(
+            jsonResponse(
+                200,
+                JSONObject()
+                    .put("id", UID)
+                    .put("email", EMAIL)
+                    .put("email_confirmed_at", "2026-12-27T12:00:00Z")
+                    .toString(),
+            ),
+        )
+
+        val kind = runBlocking {
+            repo.completeEmailAuthLink(
+                "netcine://auth-callback#access_token=rec-access&refresh_token=rec-refresh" +
+                    "&expires_in=3600&type=recovery",
+            )
+        }
+
+        assertEquals(EmailAuthLinkKind.RECOVERY, kind)
+        val req = server.takeRequest()
+        assertEquals("GET", req.method)
+        assertEquals("/auth/v1/user", req.path)
+        assertEquals("Bearer rec-access", req.getHeader("Authorization"))
+        val session = repo.currentSession()
+        assertNotNull(session)
+        assertEquals(UID, session!!.uid)
+        assertEquals(EMAIL, session.email)
+        assertTrue(session.emailVerified)
+        assertEquals("rec-access", prefs.getString("access_token", null))
+        assertEquals("rec-refresh", prefs.getString("refresh_token", null))
+    }
+
+    @Test
+    fun completeEmailAuthLinkRejectsExpiredOrMalformedLinkWithoutSession() {
+        val repo = newRepo()
+        server.enqueue(jsonResponse(401, "{}"))
+        val expired = expectError {
+            repo.completeEmailAuthLink(
+                "netcine://auth-callback#access_token=velho&refresh_token=r&type=signup",
+            )
+        }
+        assertEquals("link_expired", expired.code)
+        assertEquals(SupabaseAuthRepository.MSG_LINK_EXPIRED, expired.userMessage)
+        assertNull(repo.currentSession())
+        assertEquals(1, server.requestCount)
+
+        val invalid = expectError {
+            repo.completeEmailAuthLink(
+                "netcine://auth-callback#access_token=a&refresh_token=b&type=other",
+            )
+        }
+        assertEquals("link_expired", invalid.code)
+        assertEquals(1, server.requestCount)
     }
 
     @Test
