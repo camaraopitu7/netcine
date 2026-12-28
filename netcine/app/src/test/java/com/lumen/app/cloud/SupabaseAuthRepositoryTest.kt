@@ -284,6 +284,249 @@ class SupabaseAuthRepositoryTest {
         assertEquals("email", JSONObject(req.body.readUtf8()).getString("type"))
     }
 
+    // ---------------------------------------------------------------- e-mail + senha
+
+    @Test
+    fun registerSendsEmailRedirectToAppAndKeepsPendingVerification() {
+        server.enqueue(
+            jsonResponse(
+                200,
+                JSONObject()
+                    .put("id", UID)
+                    .put("email", EMAIL)
+                    .put("identities", org.json.JSONArray().put(JSONObject().put("id", "identity-1")))
+                    .toString(),
+            ),
+        )
+        val repo = newRepo()
+
+        runBlocking { repo.register("  Ana@Example.com ", "senha-forte") }
+
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/auth/v1/signup", req.requestUrl!!.encodedPath)
+        assertEquals("netcine://auth-callback", req.requestUrl!!.queryParameter("redirect_to"))
+        val body = JSONObject(req.body.readUtf8())
+        assertEquals("Ana@Example.com", body.getString("email"))
+        assertEquals("senha-forte", body.getString("password"))
+        assertNull(repo.currentSession())
+        assertEquals("Ana@Example.com", repo.pendingVerificationEmail)
+
+        repo.clearPendingVerificationEmail()
+        assertNull(repo.pendingVerificationEmail)
+    }
+
+    @Test
+    fun passwordResetAndResendUseRedirectToApp() {
+        val repo = newRepo()
+        server.enqueue(jsonResponse(200, "{}"))
+        runBlocking { repo.sendPasswordReset("  Ana@Example.com ") }
+        val recover = server.takeRequest()
+        assertEquals("POST", recover.method)
+        assertEquals("/auth/v1/recover", recover.requestUrl!!.encodedPath)
+        assertEquals("netcine://auth-callback", recover.requestUrl!!.queryParameter("redirect_to"))
+        assertEquals("Ana@Example.com", JSONObject(recover.body.readUtf8()).getString("email"))
+
+        prefs.edit().putString("pending_email", EMAIL).commit()
+        server.enqueue(jsonResponse(200, "{}"))
+        runBlocking { repo.sendVerificationEmail() }
+        val resend = server.takeRequest()
+        assertEquals("POST", resend.method)
+        assertEquals("/auth/v1/resend", resend.requestUrl!!.encodedPath)
+        assertEquals("netcine://auth-callback", resend.requestUrl!!.queryParameter("redirect_to"))
+        val body = JSONObject(resend.body.readUtf8())
+        assertEquals("signup", body.getString("type"))
+        assertEquals(EMAIL, body.getString("email"))
+    }
+
+    @Test
+    fun lookupAccountUsesEdgeFunctionAndMapsResultAndErrors() {
+        val repo = newRepo()
+        server.enqueue(
+            jsonResponse(
+                200,
+                JSONObject()
+                    .put("exists", true)
+                    .put("has_password", false)
+                    .put("has_google", true)
+                    .toString(),
+            ),
+        )
+
+        val found = runBlocking { repo.lookupAccount("  Ana@Example.com  ") }
+        assertTrue(found.exists)
+        assertFalse(found.hasPassword)
+        assertTrue(found.hasGoogle)
+
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/functions/v1/account-exists", req.path)
+        assertEquals(API_KEY, req.getHeader("apikey"))
+        assertEquals("Bearer $API_KEY", req.getHeader("Authorization"))
+        assertEquals(UA, req.getHeader("User-Agent"))
+        assertEquals("Ana@Example.com", JSONObject(req.body.readUtf8()).getString("email"))
+
+        server.enqueue(jsonResponse(200, JSONObject().put("exists", false).toString()))
+        val missing = runBlocking { repo.lookupAccount("novo@example.com") }
+        assertFalse(missing.exists)
+        assertFalse(missing.hasGoogle)
+        server.takeRequest()
+
+        val invalid = expectError { repo.lookupAccount("sem-arroba") }
+        assertEquals("invalid_email", invalid.code)
+        assertEquals(2, server.requestCount)
+
+        server.enqueue(jsonResponse(429, JSONObject().put("error", "too_many_requests").toString()))
+        val limited = expectError { repo.lookupAccount(EMAIL) }
+        assertEquals("too_many_requests", limited.code)
+        assertEquals(SupabaseAuthRepository.MSG_TOO_MANY, limited.userMessage)
+
+        server.enqueue(jsonResponse(503, JSONObject().put("error", "lookup_unavailable").toString()))
+        val down = expectError { repo.lookupAccount(EMAIL) }
+        assertEquals("unavailable", down.code)
+        assertFalse(down.userMessage.contains(EMAIL))
+    }
+
+    @Test
+    fun emailSignupLinkVerifiesUserAdoptsSessionAndClearsGooglePkce() {
+        val repo = newRepo()
+        runBlocking { repo.startGoogleSignIn() }
+        assertNotNull(prefs.getString("pkce_verifier", null))
+
+        server.enqueue(
+            jsonResponse(
+                200,
+                JSONObject()
+                    .put("id", UID)
+                    .put("email", EMAIL)
+                    .put("email_confirmed_at", "2026-12-27T12:00:00Z")
+                    .toString(),
+            ),
+        )
+        val events = CopyOnWriteArrayList<CloudSession?>()
+        repo.addSessionListener { events += it }
+
+        val kind = runBlocking {
+            repo.completeEmailAuthLink(
+                "netcine://auth-callback#access_token=link-access&expires_in=3600&refresh_token=link-refresh&token_type=bearer&type=signup",
+            )
+        }
+
+        assertEquals(EmailAuthLinkKind.SIGNUP, kind)
+        val req = server.takeRequest()
+        assertEquals("GET", req.method)
+        assertEquals("/auth/v1/user", req.path)
+        assertEquals("Bearer link-access", req.getHeader("Authorization"))
+        assertEquals(UA, req.getHeader("User-Agent"))
+
+        val session = repo.currentSession()
+        assertNotNull(session)
+        assertEquals(UID, session!!.uid)
+        assertEquals(EMAIL, session.email)
+        assertTrue(session.emailVerified)
+        assertEquals("link-access", prefs.getString("access_token", null))
+        assertEquals("link-refresh", prefs.getString("refresh_token", null))
+        assertEquals(listOf<CloudSession?>(session), events)
+        assertNull(prefs.getString("pkce_verifier", null))
+        assertNull(repo.pendingVerificationEmail)
+    }
+
+    @Test
+    fun recoveryLinkReturnsRecoveryAndInvalidOrExpiredLinksAreRejected() {
+        val repo = newRepo()
+        server.enqueue(
+            jsonResponse(
+                200,
+                JSONObject()
+                    .put("id", UID)
+                    .put("email", EMAIL)
+                    .put("email_confirmed_at", "2026-12-27T12:00:00Z")
+                    .toString(),
+            ),
+        )
+        val kind = runBlocking {
+            repo.completeEmailAuthLink(
+                "netcine://auth-callback#access_token=rec-access&refresh_token=rec-refresh&type=recovery",
+            )
+        }
+        assertEquals(EmailAuthLinkKind.RECOVERY, kind)
+        assertEquals("rec-access", prefs.getString("access_token", null))
+
+        val expired = expectError {
+            repo.completeEmailAuthLink(
+                "netcine://auth-callback#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired",
+            )
+        }
+        assertEquals("link_expired", expired.code)
+        assertEquals(SupabaseAuthRepository.MSG_LINK_EXPIRED, expired.userMessage)
+
+        val missing = expectError {
+            repo.completeEmailAuthLink("netcine://auth-callback#type=recovery")
+        }
+        assertEquals("link_expired", missing.code)
+
+        server.enqueue(jsonResponse(401, JSONObject().put("error", "invalid_jwt").toString()))
+        val rejected = expectError {
+            repo.completeEmailAuthLink(
+                "netcine://auth-callback#access_token=bad&refresh_token=bad&type=signup",
+            )
+        }
+        assertEquals("link_expired", rejected.code)
+        // Link inválido não derruba a sessão que já existia.
+        assertEquals("rec-access", prefs.getString("access_token", null))
+    }
+
+    @Test
+    fun updatePasswordRequiresSessionAndPutsToUserEndpoint() {
+        val repo = newRepo()
+        val noSession = expectError { repo.updatePassword("nova-senha") }
+        assertEquals("not_signed_in", noSession.code)
+        assertEquals(0, server.requestCount)
+
+        server.enqueue(jsonResponse(200, sessionJson()))
+        runBlocking { repo.signIn(EMAIL, "senha-atual") }
+        server.takeRequest()
+
+        val weak = expectError { repo.updatePassword("12345") }
+        assertEquals("weak_password", weak.code)
+        assertEquals(SupabaseAuthRepository.MSG_WEAK_PASSWORD, weak.userMessage)
+        assertEquals(1, server.requestCount)
+
+        server.enqueue(
+            jsonResponse(
+                200,
+                JSONObject().put("id", UID).put("email", EMAIL).toString(),
+            ),
+        )
+        runBlocking { repo.updatePassword("nova-senha-forte") }
+        val req = server.takeRequest()
+        assertEquals("PUT", req.method)
+        assertEquals("/auth/v1/user", req.path)
+        assertEquals("Bearer access-token-1", req.getHeader("Authorization"))
+        assertEquals("nova-senha-forte", JSONObject(req.body.readUtf8()).getString("password"))
+        assertEquals(UID, repo.currentSession()!!.uid)
+    }
+
+    @Test
+    fun emailAuthLinkRoutingIsSeparateFromGoogleQueryCallback() {
+        assertFalse(
+            SupabaseAuthRepository.isEmailAuthLink("netcine://auth-callback?code=abc&state=x"),
+        )
+        assertFalse(
+            SupabaseAuthRepository.isEmailAuthLink("netcine://auth-callback?error=access_denied"),
+        )
+        assertTrue(
+            SupabaseAuthRepository.isEmailAuthLink(
+                "netcine://auth-callback#access_token=a&refresh_token=b&type=signup",
+            ),
+        )
+        assertTrue(
+            SupabaseAuthRepository.isEmailAuthLink(
+                "netcine://auth-callback#error=access_denied&error_code=otp_expired",
+            ),
+        )
+    }
+
     // ---------------------------------------------------------------- Google / PKCE
 
     @Test

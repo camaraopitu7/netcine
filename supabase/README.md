@@ -19,7 +19,8 @@ conteúdo completo de:
 
 1. [`migrations/20261227000000_netcine_cloud.sql`](migrations/20261227000000_netcine_cloud.sql);
 2. [`migrations/20261227120000_netcine_login_alerts.sql`](migrations/20261227120000_netcine_login_alerts.sql);
-3. [`migrations/20261227130000_netcine_login_alert_device_details.sql`](migrations/20261227130000_netcine_login_alert_device_details.sql).
+3. [`migrations/20261227130000_netcine_login_alert_device_details.sql`](migrations/20261227130000_netcine_login_alert_device_details.sql);
+4. [`migrations/20261227150000_netcine_account_lookup.sql`](migrations/20261227150000_netcine_account_lookup.sql).
 
 Os scripts são idempotentes (`create or replace`, `if not exists`, `drop ... if exists`) e
 podem ser reaplicados com segurança. O primeiro cria:
@@ -46,6 +47,12 @@ O terceiro acrescenta à fila o nome configurado (`device_name`), o modelo real
 (`device_model`) e o IP da sessão (`ip`, usado só para localização aproximada e apagado
 após o envio).
 
+O quarto cria a tabela `public.cloud_account_lookup_buckets` e a função
+`public.cloud_account_lookup(email, ip_hash)`, executável apenas pela `service_role`. Ela
+responde se existe conta com o e-mail e se ela tem senha e/ou Google, com limite de 60
+consultas por hora por hash de IP e 10 por hora por hash de e-mail. Guarda só hashes e
+contadores, nunca o e-mail ou o IP em texto puro.
+
 Alternativa por CLI (com `supabase login` e `supabase link --project-ref <ref>`):
 
 ```bash
@@ -54,18 +61,26 @@ supabase db push
 
 ## 3. Configurar o Auth
 
-O fluxo padrão do app é **entrar/criar conta com código de 6 dígitos por e-mail** (OTP do
-Supabase Auth, sem senha). A senha continua disponível como opção legada em "Entrar com
-senha" e para redefinição/exclusão.
+O fluxo padrão do app é **e-mail + senha** (com **Continuar com Google** quando o provedor
+Google está ativo):
+
+1. A pessoa informa o e-mail. O app chama a Edge Function `account-exists`, que consulta
+   `cloud_account_lookup` e diz se já existe conta com aquele e-mail.
+2. Se existir: tela de senha, com "Esqueci a senha" e Google.
+3. Se não existir: tela para criar a senha. O Supabase cria a conta e envia **um link de
+   confirmação**; ao abrir o link, o app confirma e entra.
+4. "Esqueci a senha" envia um link que abre o app na tela **Crie uma nova senha**.
+5. O código de 6 dígitos ficou restrito à confirmação de **exclusão de conta**.
+6. Login com Google usa OAuth + PKCE e não gasta e-mail.
 
 Em **Authentication > Providers > Email**, mantenha **Email** habilitado e:
 
-- **Confirm email ligado** (recomendado): o sync só é liberado no servidor com
-  `email_confirmed_at` preenchido (`cloud_is_verified()`); o código de 6 dígitos já confirma
-  o e-mail. Cadastros antigos por senha continuam respeitando a confirmação.
-- **Email OTP Expiration**: `900` segundos (15 minutos), igual ao texto exibido na tela.
+- **Confirm email ligado**: o sync só é liberado no servidor com `email_confirmed_at`
+  preenchido (`cloud_is_verified()`).
+- **Email OTP Expiration**: `900` segundos (usado pelo código de exclusão).
 - **Email OTP Length**: `6`.
-- **Rate Limits**: ajuste os limites de envio de e-mail para o volume esperado.
+- **Rate Limits**: ajuste os limites de envio de e-mail para o volume esperado (o Gmail
+  gratuito aceita cerca de 500 e-mails por dia).
 
 ### Templates de e-mail (PT-BR, marca Netcine)
 
@@ -76,25 +91,46 @@ texto em português e **não mencionam Netflix**:
 
 | Template do painel | Assunto sugerido | Arquivo | Variável usada |
 | --- | --- | --- | --- |
-| Magic Link | `Seu código de acesso ao Netcine` | [`email-templates/magic-link.html`](email-templates/magic-link.html) | `{{ .Token }}` (código de 6 dígitos) |
+| Magic Link | `Seu código de acesso ao Netcine` | [`email-templates/magic-link.html`](email-templates/magic-link.html) | `{{ .Token }}` (código de 6 dígitos da exclusão) |
 | Confirm signup | `Confirme seu e-mail no Netcine` | [`email-templates/confirm-signup.html`](email-templates/confirm-signup.html) | `{{ .ConfirmationURL }}` |
 | Reset password (Recovery) | `Redefinir senha do Netcine` | [`email-templates/recovery.html`](email-templates/recovery.html) | `{{ .ConfirmationURL }}` |
 
-O endpoint `/auth/v1/otp` de e-mail usa o template **Magic Link** do GoTrue; por isso ele
-precisa conter `{{ .Token }}` (e não apenas um link). O template de confirmação de cadastro
-por senha pode manter o botão com `{{ .ConfirmationURL }}`.
+O endpoint `/auth/v1/otp` de e-mail (usado só para o código de exclusão) usa o template
+**Magic Link** do GoTrue; por isso ele precisa conter `{{ .Token }}` (e não apenas um link).
+Os links de confirmação e recuperação usam `{{ .ConfirmationURL }}`: o app envia
+`redirect_to=netcine://auth-callback`, o Supabase valida o token e redireciona para o app
+com os tokens no fragmento. O app então busca o usuário, guarda a sessão e, no caso de
+recuperação, exige definir a nova senha.
 
-Para produção, configure **Authentication > Emails > SMTP Settings** com um provedor
-próprio (remetente `Netcine <...>`) antes do lançamento, para melhorar a entrega e evitar
-os limites do SMTP padrão do Supabase. Credenciais de SMTP ficam somente no painel.
+### SMTP (Gmail) para o Auth
+
+Configure **Authentication > Emails > SMTP Settings** (ou os campos `smtp_*` na
+Management API) com a conta Gmail do projeto:
+
+- **Host**: `smtp.gmail.com`
+- **Port**: `465` (SSL/TLS)
+- **Username**: o endereço Gmail (ex.: `camaraopitu79@gmail.com`)
+- **Password**: uma **senha de app** do Gmail (16 caracteres, gerada em
+  <https://myaccount.google.com/apppasswords>; exige verificação em duas etapas e não é a
+  senha normal da conta)
+- **Sender email**: o mesmo endereço Gmail
+- **Sender name**: `Netcine`
+
+Credenciais de SMTP ficam somente no painel/Management API, nunca no app, no repositório
+ou em logs. A senha de app pode ser revogada a qualquer momento na mesma página do Google.
+O limite gratuito do Gmail é de cerca de 500 destinatários por dia; por isso o app só envia
+e-mail em confirmação de cadastro, recuperação de senha, código de exclusão e aviso de login
+em dispositivo desconhecido (login com senha ou Google não envia e-mail).
 
 ### URL Configuration e Google
 
 Em **Authentication > URL Configuration**:
 
 - **Site URL**: endereço público do Netcine (ex.: `https://camaraopitu7.github.io/netcine/`);
-- **Additional Redirect URLs**: adicione `netcine://auth-callback` (retorno do login Google
-  pelo app). O Android declara esse deep link e troca o `code` pela sessão com PKCE.
+- **Additional Redirect URLs**: adicione `netcine://auth-callback`. É usado pelo login
+  Google (PKCE, `?code=...`) e pelos links de confirmação de cadastro e recuperação de senha
+  (`#access_token=...&type=signup|recovery`). O Android declara esse deep link e o
+  `CloudManager.handleAuthCallback` encaminha cada formato.
 
 Para habilitar **Continuar com Google** no app:
 
@@ -111,14 +147,22 @@ Para habilitar **Continuar com Google** no app:
 O aviso é enviado somente quando uma conta faz login em um dispositivo novo (identificado
 pelo `User-Agent` Netcine):
 
-1. **Edge Function**: publique `functions/send-login-alert` com
-   `supabase functions deploy send-login-alert` (ou pelo editor do painel).
-2. **Segredos da função** (painel em **Edge Functions > Secrets** ou `supabase secrets set`):
+1. **Edge Functions**: publique `functions/send-login-alert` e `functions/account-exists`
+   com `supabase functions deploy send-login-alert --no-verify-jwt` e
+   `supabase functions deploy account-exists --no-verify-jwt` (ou pelo editor do painel).
+   `send-login-alert` autentica o webhook pelo segredo; `account-exists` usa a chave pública
+   e aplica rate limit na RPC SQL.
+2. **Segredos da função `send-login-alert`** (painel em **Edge Functions > Secrets** ou
+   `supabase secrets set`):
    - `LOGIN_ALERT_WEBHOOK_SECRET`: segredo compartilhado com o webhook;
-   - `RESEND_API_KEY`: chave da API do [Resend](https://resend.com);
-   - `LOGIN_ALERT_FROM`: remetente verificado, ex. `Netcine <seguranca@seudominio.com>`;
-   - opcionais: `LOGIN_ALERT_REPLY_TO` e `LOGIN_ALERT_SECURITY_URL`.
+   - `GMAIL_USER`: conta Gmail autenticada no SMTP;
+   - `GMAIL_APP_PASSWORD`: senha de app do Gmail;
+   - `LOGIN_ALERT_FROM`: remetente, ex. `Netcine <conta@gmail.com>` (precisa ser a mesma
+     conta do `GMAIL_USER`);
+   - opcionais: `LOGIN_ALERT_REPLY_TO`, `LOGIN_ALERT_SECURITY_URL`, `SMTP_HOSTNAME`
+     (padrão `smtp.gmail.com`) e `SMTP_PORT` (padrão `465`).
    `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` são injetados automaticamente pelo Supabase.
+   `account-exists` só precisa dessas duas variáveis automáticas.
 3. **Database Webhook** em **Integrations > Database Webhooks**: evento **Insert** na
    tabela `public.cloud_login_alerts`, método `POST`, URL
    `https://<project-ref>.supabase.co/functions/v1/send-login-alert` e header

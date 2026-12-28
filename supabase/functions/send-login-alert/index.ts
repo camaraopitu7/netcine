@@ -7,14 +7,17 @@
 //
 // Segredos (configurados no painel do Supabase, nunca no app):
 //  - LOGIN_ALERT_WEBHOOK_SECRET  header `x-netcine-webhook-secret` (obrigatório)
-//  - RESEND_API_KEY              chave da API do Resend
-//  - LOGIN_ALERT_FROM            remetente verificado, ex.: `Netcine <seguranca@seudominio.com>`
+//  - GMAIL_USER                  conta Gmail autenticada no SMTP (ex.: conta@gmail.com)
+//  - GMAIL_APP_PASSWORD          senha de app do Gmail (nunca a senha da conta)
+//  - LOGIN_ALERT_FROM            remetente, ex.: `Netcine <conta@gmail.com>`
 //  - LOGIN_ALERT_REPLY_TO        opcional
 //  - LOGIN_ALERT_SECURITY_URL    opcional (padrão: site do Netcine)
+//  - SMTP_HOSTNAME / SMTP_PORT   opcionais (padrão: smtp.gmail.com / 465)
 //  - SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY são injetados pelo Supabase.
 //
 // Nenhum segredo, e-mail ou token é gravado em log.
 
+import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
 import { renderLoginAlertEmail } from "./email.mjs";
 import { lookupApproximateLocation } from "./location.mjs";
 
@@ -52,11 +55,15 @@ function secretsEqual(a: string, b: string): boolean {
 function config() {
   const supabaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").replace(/\/+$/, "");
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  const smtpPort = Number(Deno.env.get("SMTP_PORT") ?? "465");
   return {
     supabaseUrl,
     serviceKey,
     webhookSecret: Deno.env.get("LOGIN_ALERT_WEBHOOK_SECRET") ?? "",
-    resendKey: Deno.env.get("RESEND_API_KEY") ?? "",
+    smtpHostname: Deno.env.get("SMTP_HOSTNAME") ?? "smtp.gmail.com",
+    smtpPort: Number.isInteger(smtpPort) && smtpPort > 0 ? smtpPort : 465,
+    smtpUsername: Deno.env.get("GMAIL_USER") ?? "",
+    smtpPassword: Deno.env.get("GMAIL_APP_PASSWORD") ?? "",
     from: Deno.env.get("LOGIN_ALERT_FROM") ?? "",
     replyTo: Deno.env.get("LOGIN_ALERT_REPLY_TO") ?? "",
     securityUrl: Deno.env.get("LOGIN_ALERT_SECURITY_URL") ?? "",
@@ -66,7 +73,7 @@ function config() {
 type Cfg = ReturnType<typeof config>;
 
 function mailConfigured(cfg: Cfg): boolean {
-  return Boolean(cfg.resendKey && cfg.from);
+  return Boolean(cfg.smtpHostname && cfg.smtpUsername && cfg.smtpPassword && cfg.from);
 }
 
 async function rest(
@@ -133,30 +140,37 @@ async function recipientEmail(cfg: Cfg, userId: string): Promise<string | null> 
   return email || null;
 }
 
-async function sendWithResend(
+async function sendWithSmtp(
   cfg: Cfg,
   to: string,
   mail: { subject: string; html: string; text: string },
 ): Promise<void> {
-  const payload: Record<string, unknown> = {
-    from: cfg.from,
-    to: [to],
-    subject: mail.subject,
-    html: mail.html,
-    text: mail.text,
-  };
-  if (cfg.replyTo) payload.reply_to = cfg.replyTo;
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${cfg.resendKey}`,
-      "Content-Type": "application/json",
+  const client = new SMTPClient({
+    connection: {
+      hostname: cfg.smtpHostname,
+      port: cfg.smtpPort,
+      tls: cfg.smtpPort === 465,
+      auth: {
+        username: cfg.smtpUsername,
+        password: cfg.smtpPassword,
+      },
     },
-    body: JSON.stringify(payload),
   });
-  if (!res.ok) {
-    const detail = (await res.text()).replace(/\s+/g, " ").slice(0, 180);
-    throw new Error(`resend_${res.status}: ${detail}`);
+  try {
+    await client.send({
+      from: cfg.from,
+      to,
+      subject: mail.subject,
+      content: mail.text,
+      html: mail.html,
+      ...(cfg.replyTo ? { replyTo: cfg.replyTo } : {}),
+    });
+  } finally {
+    try {
+      await client.close();
+    } catch (_) {
+      // Fechar a conexão não pode esconder o erro real do envio.
+    }
   }
 }
 
@@ -192,7 +206,7 @@ async function processAlert(cfg: Cfg, id: string) {
       occurredAt: alert.created_at,
       securityUrl: cfg.securityUrl || undefined,
     });
-    await sendWithResend(cfg, to, mail);
+    await sendWithSmtp(cfg, to, mail);
     await patchAlert(cfg, id, {
       status: "sent",
       attempts,
@@ -203,6 +217,8 @@ async function processAlert(cfg: Cfg, id: string) {
     return { id, result: "sent" };
   } catch (err) {
     const message = String(err instanceof Error ? err.message : err)
+      .split(cfg.smtpPassword || "\u0000")
+      .join("***")
       .replace(/\s+/g, " ")
       .slice(0, 280);
     const exhausted = attempts >= 3;

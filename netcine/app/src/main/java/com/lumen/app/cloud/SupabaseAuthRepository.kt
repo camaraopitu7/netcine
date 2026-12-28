@@ -77,6 +77,7 @@ internal class SupabaseAuthRepository(
         val res = http.authRequest(
             "POST",
             "auth/v1/signup",
+            query = listOf("redirect_to" to EMAIL_AUTH_REDIRECT_URI),
             json = JSONObject().put("email", clean).put("password", password),
         )
         if (!res.ok) throw mapAuthError(res)
@@ -282,6 +283,7 @@ internal class SupabaseAuthRepository(
         val res = http.authRequest(
             "POST",
             "auth/v1/recover",
+            query = listOf("redirect_to" to EMAIL_AUTH_REDIRECT_URI),
             json = JSONObject().put("email", clean),
         )
         if (res.ok) return
@@ -299,8 +301,92 @@ internal class SupabaseAuthRepository(
         val res = http.authRequest(
             "POST",
             "auth/v1/resend",
+            query = listOf("redirect_to" to EMAIL_AUTH_REDIRECT_URI),
             json = JSONObject().put("type", "signup").put("email", email),
         )
+        if (!res.ok) throw mapAuthError(res)
+    }
+
+    override fun clearPendingVerificationEmail() {
+        synchronized(stateLock) {
+            prefs.edit().remove(KEY_PENDING_EMAIL).apply()
+        }
+    }
+
+    // ---------------------------------------------------------------- e-mail + senha
+
+    override suspend fun lookupAccount(email: String): CloudAccountLookup {
+        requireAvailable()
+        val clean = requireEmail(email)
+        val res = http.authRequest(
+            "POST",
+            "functions/v1/account-exists",
+            json = JSONObject().put("email", clean),
+        )
+        if (res.code == 429) throw CloudException("too_many_requests", MSG_TOO_MANY)
+        if (res.code in 500..599) throw CloudException("unavailable", MSG_UNAVAILABLE)
+        if (!res.ok) {
+            val code = errorCode(res)
+            if (res.code == 400 || code == "invalid_email") {
+                throw CloudException("invalid_email", MSG_INVALID_EMAIL)
+            }
+            throw CloudException("auth_error", MSG_GENERIC)
+        }
+        val body = res.json() ?: throw CloudException("auth_error", MSG_GENERIC)
+        return CloudAccountLookup(
+            exists = body.optBoolean("exists", false),
+            hasPassword = body.optBoolean("has_password", true),
+            hasGoogle = body.optBoolean("has_google", false),
+        )
+    }
+
+    override suspend fun completeEmailAuthLink(callbackUrl: String): EmailAuthLinkKind {
+        requireAvailable()
+        val params = parseCallbackParams(callbackUrl)
+        if (!params["error"].isNullOrBlank() || !params["error_code"].isNullOrBlank() ||
+            !params["error_description"].isNullOrBlank()
+        ) {
+            throw CloudException("link_expired", MSG_LINK_EXPIRED)
+        }
+        val kind = when (params["type"].orEmpty().lowercase()) {
+            "signup" -> EmailAuthLinkKind.SIGNUP
+            "recovery" -> EmailAuthLinkKind.RECOVERY
+            else -> throw CloudException("link_expired", MSG_LINK_EXPIRED)
+        }
+        val access = params["access_token"].orEmpty()
+        val refresh = params["refresh_token"].orEmpty()
+        if (access.isEmpty() || refresh.isEmpty()) {
+            throw CloudException("link_expired", MSG_LINK_EXPIRED)
+        }
+        val res = http.authRequest("GET", "auth/v1/user", bearer = access)
+        if (!res.ok) {
+            if (res.code in 400..499) throw CloudException("link_expired", MSG_LINK_EXPIRED)
+            throw mapAuthError(res)
+        }
+        val user = res.json() ?: throw CloudException("link_expired", MSG_LINK_EXPIRED)
+        val uid = user.optString("id", "").ifEmpty { user.optString("sub", "") }
+        if (uid.isEmpty()) throw CloudException("link_expired", MSG_LINK_EXPIRED)
+        val email = user.optString("email", "").takeIf { it.isNotEmpty() }
+        val expiresIn = params["expires_in"]?.toLongOrNull()?.coerceAtLeast(30L) ?: 3600L
+        val session = CloudSession(uid = uid, email = email, emailVerified = isEmailVerified(user))
+        val next = SessionData(access, refresh, clock() + expiresIn * 1000L, session)
+        clearPkce()
+        adoptSession(next, notify = true)
+        return kind
+    }
+
+    override suspend fun updatePassword(password: String) {
+        requireAvailable()
+        if (data == null) throw CloudException("not_signed_in", MSG_NOT_SIGNED_IN)
+        if (password.length < 6) throw CloudException("weak_password", MSG_WEAK_PASSWORD)
+        val res = authorizedRequest { token ->
+            http.authRequest(
+                "PUT",
+                "auth/v1/user",
+                json = JSONObject().put("password", password),
+                bearer = token,
+            )
+        }
         if (!res.ok) throw mapAuthError(res)
     }
 
@@ -661,6 +747,7 @@ internal class SupabaseAuthRepository(
     companion object {
         const val PREFS_NAME = "netcine_supabase_session"
         const val GOOGLE_REDIRECT_URI = "netcine://auth-callback"
+        const val EMAIL_AUTH_REDIRECT_URI = "netcine://auth-callback"
         const val OTP_LENGTH = 6
 
         private const val KEY_ACCESS = "access_token"
@@ -696,6 +783,8 @@ internal class SupabaseAuthRepository(
         const val MSG_GOOGLE_ERROR = "Não foi possível continuar com o Google. Tente novamente."
         const val MSG_GOOGLE_EXPIRED =
             "A tentativa de entrar com o Google expirou. Tente novamente."
+        const val MSG_LINK_EXPIRED =
+            "O link expirou ou já foi usado. Peça um novo e-mail e tente novamente."
         const val MSG_TOO_MANY = "Muitas tentativas. Aguarde alguns minutos e tente novamente."
         const val MSG_RECENT_LOGIN = "Faça login novamente para continuar."
         const val MSG_OPERATION_NOT_ALLOWED = "Operação não permitida no momento."
@@ -719,6 +808,17 @@ internal class SupabaseAuthRepository(
             val buf = ByteArray(bytes)
             SecureRandom().nextBytes(buf)
             return Base64.getUrlEncoder().withoutPadding().encodeToString(buf)
+        }
+
+        /** Links de confirmação/recuperação chegam com tokens no fragmento; Google usa query `code`. */
+        internal fun isEmailAuthLink(raw: String): Boolean {
+            val hash = raw.indexOf('#')
+            if (hash < 0 || hash == raw.length - 1) return false
+            return raw.substring(hash + 1).split('&').any { part ->
+                val key = part.substringBefore('=')
+                key == "access_token" || key == "refresh_token" || key == "type" ||
+                    key == "error_code" || key == "error_description"
+            }
         }
 
         private fun parseCallbackParams(raw: String): Map<String, String> {

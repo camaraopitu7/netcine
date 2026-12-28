@@ -56,7 +56,6 @@ class CloudManager(
     private val onProfileImported: (profileId: String) -> Unit = {},
     private val onProfilesChanged: () -> Unit = {},
     private val onNotice: (String) -> Unit = {},
-    private val codeCooldownMs: Long = 60_000L,
 ) {
     private val appContext: Context = context.applicationContext ?: context
     private val storage = AndroidCloudStorage(appContext)
@@ -118,12 +117,15 @@ class CloudManager(
     /** UID cuja oferta de migração já foi consultada (usado pelo gate pós-login). */
     var migrationOfferReadyUid by mutableStateOf<String?>(null); private set
 
-    // ---------------------------------------------------------------- onboarding (OTP / Google)
+    // ---------------------------------------------------------------- entrada (e-mail/senha/Google)
 
-    /** E-mail para o qual um código de 6 dígitos foi enviado nesta sessão de UI. */
-    var codeSentTo by mutableStateOf<String?>(null); private set
-    /** Momento (epoch ms) em que o reenvio do código volta a ser permitido. */
-    var codeResendAvailableAt by mutableLongStateOf(0L); private set
+    /** Resultado da última consulta de e-mail (decide entre entrar com senha ou criar senha). */
+    var accountCheck by mutableStateOf<CloudAccountCheck?>(null); private set
+    /** Aviso global de link de e-mail inválido/expirado (mostrado em diálogo pelo app). */
+    var authLinkNotice by mutableStateOf<String?>(null); private set
+    /** Recuperação de senha em andamento: exige definir a nova senha antes de usar o app. */
+    var passwordResetActive by mutableStateOf(false); private set
+    var passwordResetEmail by mutableStateOf<String?>(null); private set
     /** Provedor Google disponível no projeto Supabase (lido de /auth/v1/settings). */
     var googleAvailable by mutableStateOf(false); private set
     private var googleCheckStarted = false
@@ -198,6 +200,9 @@ class CloudManager(
         if (newSession == null) {
             session = null
             pendingVerificationEmail = null
+            accountCheck = null
+            passwordResetActive = false
+            passwordResetEmail = null
             linkedCache = emptySet()
             remoteProfiles = emptyList()
             devices = emptyList()
@@ -1024,7 +1029,7 @@ class CloudManager(
 
     // ---------------------------------------------------------------- conta (auth)
 
-    // ---------------------------------------------------------------- onboarding (OTP / Google)
+    // ---------------------------------------------------------------- entrada (e-mail/senha/Google)
 
     /** Consulta uma vez por processo se o provedor Google está habilitado no Supabase. */
     fun refreshGoogleAvailability(force: Boolean = false) {
@@ -1039,55 +1044,52 @@ class CloudManager(
         }
     }
 
-    /** Envia um código de 6 dígitos para entrar ou criar a conta. */
-    fun sendEmailCode(email: String) {
+    /** Consulta se o e-mail já tem conta e quais métodos de entrada ela aceita. */
+    fun checkAccount(email: String) {
         val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
         if (busy) return
         val mail = email.trim()
         if (!validEmail(mail)) { errorMessage = "Digite um e-mail válido."; return }
         errorMessage = null
         statusMessage = null
+        accountCheck = null
         scope.launch {
             busy = true
             try {
-                withContext(Dispatchers.IO) { c.auth.sendEmailCode(mail, createUser = true) }
-                codeSentTo = mail
-                codeResendAvailableAt = System.currentTimeMillis() + codeCooldownMs
-                statusMessage = "Enviamos um código para $mail. Confira também a caixa de spam."
+                val lookup = withContext(Dispatchers.IO) { c.auth.lookupAccount(mail) }
+                accountCheck = CloudAccountCheck(mail, lookup)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                errorMessage = friendly(e, "Não foi possível enviar o código agora. Tente novamente.")
+                errorMessage = friendly(e, "Não foi possível verificar o e-mail agora. Tente novamente.")
             } finally {
                 busy = false
             }
         }
     }
 
-    /** Reenvia o código para o e-mail atual, respeitando o intervalo mínimo. */
-    fun resendEmailCode() {
-        val mail = codeSentTo ?: return
-        if (busy) return
-        if (System.currentTimeMillis() < codeResendAvailableAt) return
-        sendEmailCode(mail)
+    fun clearAccountCheck() {
+        accountCheck = null
     }
 
-    /** Volta para a tela de e-mail (Trocar) descartando o código pendente. */
-    fun clearEmailCode() {
-        codeSentTo = null
-        codeResendAvailableAt = 0L
+    /** Descarta a pendência de confirmação de e-mail (a pessoa quer usar outro endereço). */
+    fun clearPendingVerification() {
+        cloud?.auth?.clearPendingVerificationEmail()
+        pendingVerificationEmail = null
+        accountCheck = null
         errorMessage = null
         statusMessage = null
     }
 
-    /** Verifica o código de 6 dígitos e inicia a sessão (cria a conta se necessário). */
-    fun verifyEmailCode(code: String) {
-        val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
-        val mail = codeSentTo ?: run { errorMessage = "Peça um código para o seu e-mail primeiro."; return }
-        if (busy) return
-        val clean = code.trim().filter { !it.isWhitespace() && it != '-' }
-        if (clean.length != SupabaseAuthRepository.OTP_LENGTH || !clean.all { it.isDigit() }) {
-            errorMessage = SupabaseAuthRepository.MSG_INVALID_CODE
+    fun dismissAuthLinkNotice() {
+        authLinkNotice = null
+    }
+
+    /** Ponto único do deep link `netcine://auth-callback`: Google (query `code`) ou e-mail (fragmento). */
+    fun handleAuthCallback(callbackUrl: String) {
+        val c = cloud ?: return
+        if (!SupabaseAuthRepository.isEmailAuthLink(callbackUrl)) {
+            completeGoogleSignIn(callbackUrl)
             return
         }
         errorMessage = null
@@ -1095,15 +1097,78 @@ class CloudManager(
         scope.launch {
             busy = true
             try {
-                withContext(Dispatchers.IO) { c.auth.verifyEmailCode(mail, clean) }
-                val current = withContext(Dispatchers.IO) { runCatching { c.auth.currentSession() }.getOrNull() }
-                codeSentTo = null
-                codeResendAvailableAt = 0L
+                val kind = withContext(Dispatchers.IO) { c.auth.completeEmailAuthLink(callbackUrl) }
+                val current = withContext(Dispatchers.IO) {
+                    runCatching { c.auth.currentSession() }.getOrNull()
+                }
+                pendingVerificationEmail = null
+                accountCheck = null
+                if (kind == EmailAuthLinkKind.RECOVERY) {
+                    passwordResetActive = true
+                    passwordResetEmail = current?.email
+                    errorMessage = null
+                    statusMessage = null
+                }
                 if (current != null) applySession(current)
+                if (kind == EmailAuthLinkKind.SIGNUP && current != null) {
+                    statusMessage = "E-mail confirmado. Sua conta está ativa."
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                errorMessage = friendly(e, "Não foi possível verificar o código agora. Tente novamente.")
+                val message = friendly(
+                    e,
+                    "Link inválido ou expirado. Peça um novo e-mail e tente novamente.",
+                )
+                authLinkNotice = message
+                errorMessage = message
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** Salva a nova senha do fluxo de recuperação e libera o app. */
+    fun completePasswordReset(newPassword: String) {
+        val c = cloud ?: run { errorMessage = UNAVAILABLE_MESSAGE; return }
+        if (busy) return
+        if (newPassword.length < 6) {
+            errorMessage = "A senha precisa ter pelo menos 6 caracteres."
+            return
+        }
+        errorMessage = null
+        statusMessage = null
+        scope.launch {
+            busy = true
+            try {
+                withContext(Dispatchers.IO) { c.auth.updatePassword(newPassword) }
+                passwordResetActive = false
+                passwordResetEmail = null
+                errorMessage = null
+                statusMessage = "Senha atualizada. Você já está conectado à sua conta."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                errorMessage = friendly(e, "Não foi possível salvar a nova senha agora. Tente novamente.")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    /** Cancela a recuperação: encerra a sessão criada pelo link de recuperação. */
+    fun cancelPasswordReset() {
+        val c = cloud ?: return
+        if (busy) return
+        errorMessage = null
+        statusMessage = null
+        scope.launch {
+            busy = true
+            try {
+                withContext(Dispatchers.IO) { runCatching { c.auth.signOut() } }
+                passwordResetActive = false
+                passwordResetEmail = null
+                applySession(null)
             } finally {
                 busy = false
             }
@@ -1147,8 +1212,8 @@ class CloudManager(
             try {
                 withContext(Dispatchers.IO) { c.auth.completeGoogleSignIn(callbackUrl) }
                 val current = withContext(Dispatchers.IO) { runCatching { c.auth.currentSession() }.getOrNull() }
-                codeSentTo = null
-                codeResendAvailableAt = 0L
+                accountCheck = null
+                pendingVerificationEmail = null
                 if (current != null) applySession(current)
             } catch (e: CancellationException) {
                 throw e
@@ -1225,7 +1290,7 @@ class CloudManager(
                 } else if (confirmationPending) {
                     pendingVerificationEmail = mail
                     statusMessage = "Conta criada. Enviamos um link de confirmação para $mail. " +
-                        "Confirme o e-mail e depois entre na sua conta."
+                        "Abra o link neste aparelho para ativar sua conta e entrar."
                 }
             } catch (e: CancellationException) {
                 throw e

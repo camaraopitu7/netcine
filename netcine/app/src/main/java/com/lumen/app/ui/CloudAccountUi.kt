@@ -77,7 +77,7 @@ internal fun CloudAccountSection(vm: AppViewModel) {
     }
 }
 
-private enum class AuthMode { Code, CodeVerify, Password, Reset }
+private enum class AuthMode { Email, Login, Create, ConfirmEmail, Reset }
 
 internal val CloudErrorRed = Color(0xFFFF6B6B)
 
@@ -97,64 +97,99 @@ private fun CloudUnavailableCard() {
 
 @Composable
 private fun SignedOutCard(cloud: CloudManager) {
+    val pending = cloud.pendingVerificationEmail
     var mode by remember {
-        mutableStateOf(if (cloud.codeSentTo != null) AuthMode.CodeVerify else AuthMode.Code)
+        mutableStateOf(if (pending != null) AuthMode.ConfirmEmail else AuthMode.Email)
     }
-    var email by remember { mutableStateOf(cloud.codeSentTo.orEmpty()) }
+    var email by remember { mutableStateOf(pending.orEmpty()) }
     var password by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
     val busy = cloud.busy
-    val codeSentTo = cloud.codeSentTo
+    val check = cloud.accountCheck
+    val lookup = check?.lookup
 
-    LaunchedEffect(codeSentTo) {
-        if (codeSentTo != null && mode == AuthMode.Code) {
-            email = codeSentTo
-            code = ""
-            localError = null
-            mode = AuthMode.CodeVerify
-        }
-    }
-    LaunchedEffect(code, mode) {
-        if (mode == AuthMode.CodeVerify && code.length == 6 && !cloud.busy) {
-            cloud.verifyEmailCode(code)
-        }
-    }
-
-    fun backToCode() {
-        cloud.clearEmailCode()
-        cloud.clearMessages()
-        code = ""
+    fun clearFields() {
+        password = ""
+        confirmPassword = ""
         localError = null
-        mode = AuthMode.Code
+    }
+
+    LaunchedEffect(check) {
+        val c = check ?: return@LaunchedEffect
+        email = c.email
+        clearFields()
+        cloud.clearMessages()
+        mode = if (c.lookup.exists) AuthMode.Login else AuthMode.Create
+    }
+
+    LaunchedEffect(pending) {
+        if (pending != null && cloud.session == null) {
+            email = pending
+            clearFields()
+            mode = AuthMode.ConfirmEmail
+        }
+    }
+
+    fun backToEmail(clearPending: Boolean = false) {
+        if (clearPending) cloud.clearPendingVerification()
+        cloud.clearAccountCheck()
+        cloud.clearMessages()
+        clearFields()
+        mode = AuthMode.Email
+    }
+
+    fun submitEmail() {
+        if (busy) return
+        val invalid = validateEmail(email)
+        localError = invalid
+        if (invalid == null) {
+            cloud.clearPendingVerification()
+            clearFields()
+            cloud.checkAccount(email.trim())
+        }
+    }
+
+    fun submitLogin() {
+        if (busy) return
+        val invalid = validateEmail(email)
+        localError = when {
+            invalid != null -> invalid
+            password.isEmpty() -> "Digite sua senha."
+            else -> null
+        }
+        if (localError == null) {
+            cloud.clearMessages()
+            cloud.signIn(email.trim(), password)
+        }
+    }
+
+    fun submitCreate() {
+        if (busy) return
+        val invalid = validateEmail(email)
+        localError = when {
+            invalid != null -> invalid
+            password.length < 6 -> "A senha precisa ter pelo menos 6 caracteres."
+            password != confirmPassword -> "As senhas não são iguais."
+            else -> null
+        }
+        if (localError == null) {
+            cloud.clearMessages()
+            cloud.register(email.trim(), password)
+        }
     }
 
     AccountCard("Conta na nuvem") {
-        Text(
-            "Entre para sincronizar seus perfis entre aparelhos. Você recebe um código no e-mail, " +
-                "sem precisar de senha. Seus dados continuam salvos neste aparelho mesmo sem conta.",
-            color = Muted,
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-        )
-        val pendingEmail = cloud.pendingVerificationEmail
-        if (pendingEmail != null && cloud.session == null) {
-            Text(
-                "Falta confirmar o e-mail $pendingEmail. Abra o link enviado e depois entre na conta. " +
-                    "Se não encontrou, peça para reenviar.",
-                color = Muted,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-            )
-            AccountButton(
-                text = if (busy) "Enviando..." else "Reenviar e-mail de confirmação",
-                onClick = { cloud.resendVerification() },
-                enabled = !busy,
-                primary = false,
-            )
-        }
         when (mode) {
-            AuthMode.Code -> {
+            AuthMode.Email -> {
+                Text(
+                    "Entre para sincronizar seus perfis entre aparelhos. Se já tiver conta, você " +
+                        "digita sua senha; se ainda não tiver, cria uma senha agora. Seus dados " +
+                        "continuam salvos neste aparelho mesmo sem conta.",
+                    color = Muted,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                )
                 AccountTextField(
                     value = email,
                     onValueChange = {
@@ -168,16 +203,8 @@ private fun SignedOutCard(cloud: CloudManager) {
                 localError?.let { ErrorLine(it) }
                 AccountMessages(cloud)
                 AccountButton(
-                    text = if (busy) "Enviando código..." else "Receber código",
-                    onClick = {
-                        val check = validateEmail(email)
-                        localError = check
-                        if (check == null) {
-                            cloud.clearMessages()
-                            code = ""
-                            cloud.sendEmailCode(email.trim())
-                        }
-                    },
+                    text = if (busy) "Verificando..." else "Continuar",
+                    onClick = { submitEmail() },
                     enabled = !busy,
                 )
                 if (cloud.googleAvailable) {
@@ -192,124 +219,154 @@ private fun SignedOutCard(cloud: CloudManager) {
                         primary = false,
                     )
                 }
-                AccountButton(
-                    text = "Entrar com senha",
-                    onClick = {
-                        password = ""
-                        localError = null
-                        cloud.clearMessages()
-                        mode = AuthMode.Password
-                    },
-                    enabled = !busy,
-                    primary = false,
-                )
             }
-            AuthMode.CodeVerify -> {
+
+            AuthMode.Login -> {
+                val canUsePassword = lookup?.hasPassword != false
                 Text(
-                    "Informe o código de 6 dígitos que enviamos para ${cloud.codeSentTo ?: email}.",
+                    if (canUsePassword) {
+                        "Já existe uma conta com este e-mail. Digite sua senha para entrar."
+                    } else {
+                        "Esta conta foi criada com o Google. Entre com o Google ou use “Esqueci a senha” para criar uma senha."
+                    },
                     color = Muted,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                 )
-                OtpCodeField(
-                    code = code,
-                    onCodeChange = { next ->
-                        code = next
-                        if (localError != null) localError = null
-                        if (cloud.errorMessage != null) cloud.clearMessages()
-                    },
-                    enabled = !busy,
-                    autoFocus = !BuildConfig.TV,
-                    boxHeight = 50.dp,
-                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(email, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    TextButton(
+                        onClick = { backToEmail() },
+                        enabled = !busy,
+                        modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)),
+                    ) { Text("Trocar e-mail", color = Color.White, fontSize = 13.sp) }
+                }
+                if (canUsePassword) {
+                    AccountTextField(
+                        value = password,
+                        onValueChange = { password = it; localError = null },
+                        label = "Senha",
+                        enabled = !busy,
+                        isPassword = true,
+                    )
+                }
                 localError?.let { ErrorLine(it) }
                 AccountMessages(cloud)
-                val now by produceState(initialValue = System.currentTimeMillis(), key1 = cloud.codeResendAvailableAt) {
-                    while (true) {
-                        value = System.currentTimeMillis()
-                        delay(1000)
-                    }
+                if (canUsePassword) {
+                    AccountButton(
+                        text = if (busy) "Entrando..." else "Entrar",
+                        onClick = { submitLogin() },
+                        enabled = !busy && password.isNotEmpty(),
+                    )
                 }
-                val remaining = ((cloud.codeResendAvailableAt - now + 999L) / 1000L).coerceAtLeast(0L)
-                AccountButton(
-                    text = if (busy) "Enviando..." else if (remaining > 0L) "Reenviar código em ${remaining}s" else "Reenviar código",
-                    onClick = {
-                        if (remaining <= 0L && !busy) {
+                if (cloud.googleAvailable) {
+                    AccountButton(
+                        text = "Continuar com Google",
+                        onClick = {
+                            localError = null
                             cloud.clearMessages()
-                            cloud.resendEmailCode()
-                        }
-                    },
-                    enabled = !busy && remaining <= 0L,
-                    primary = false,
-                )
+                            cloud.startGoogleSignIn()
+                        },
+                        enabled = !busy,
+                        primary = !canUsePassword,
+                    )
+                }
                 AccountButton(
-                    text = "Trocar e-mail",
-                    onClick = { backToCode() },
+                    text = "Esqueci a senha",
+                    onClick = {
+                        localError = null
+                        cloud.clearMessages()
+                        mode = AuthMode.Reset
+                    },
                     enabled = !busy,
                     primary = false,
                 )
             }
-            AuthMode.Password -> {
-                AccountTextField(
-                    value = email,
-                    onValueChange = { email = it; localError = null },
-                    label = "E-mail",
-                    enabled = !busy,
+
+            AuthMode.Create -> {
+                Text(
+                    "Ainda não há conta com este e-mail. Crie uma senha com pelo menos 6 caracteres. " +
+                        "Depois enviaremos um link de confirmação para ativar sua conta.",
+                    color = Muted,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
                 )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(email, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    TextButton(
+                        onClick = { backToEmail() },
+                        enabled = !busy,
+                        modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)),
+                    ) { Text("Trocar e-mail", color = Color.White, fontSize = 13.sp) }
+                }
                 AccountTextField(
                     value = password,
                     onValueChange = { password = it; localError = null },
-                    label = "Senha",
+                    label = "Criar senha",
+                    enabled = !busy,
+                    isPassword = true,
+                )
+                AccountTextField(
+                    value = confirmPassword,
+                    onValueChange = { confirmPassword = it; localError = null },
+                    label = "Confirmar senha",
                     enabled = !busy,
                     isPassword = true,
                 )
                 localError?.let { ErrorLine(it) }
                 AccountMessages(cloud)
                 AccountButton(
-                    text = if (busy) "Entrando..." else "Entrar",
-                    onClick = {
-                        val check = validateEmail(email)
-                        localError = when {
-                            check != null -> check
-                            password.isEmpty() -> "Digite sua senha."
-                            else -> null
-                        }
-                        if (localError == null) {
-                            cloud.clearMessages()
-                            cloud.signIn(email.trim(), password)
-                        }
-                    },
+                    text = if (busy) "Criando conta..." else "Criar conta",
+                    onClick = { submitCreate() },
                     enabled = !busy,
                 )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AccountButton(
-                        text = "Esqueci a senha",
-                        onClick = {
-                            localError = null
-                            cloud.clearMessages()
-                            mode = AuthMode.Reset
-                        },
-                        modifier = Modifier.weight(1f),
-                        enabled = !busy,
-                        primary = false,
-                    )
-                    AccountButton(
-                        text = "Usar código",
-                        onClick = { backToCode() },
-                        modifier = Modifier.weight(1f),
-                        enabled = !busy,
-                        primary = false,
-                    )
-                }
-                TextButton(
-                    onClick = { backToCode() },
-                    enabled = !busy,
-                    modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)),
-                ) { Text("Voltar para entrar com código", color = Muted, fontSize = 13.sp) }
             }
+
+            AuthMode.ConfirmEmail -> {
+                Text(
+                    "Enviamos um link de confirmação para ${cloud.pendingVerificationEmail ?: email}. " +
+                        "Abra o link neste aparelho para ativar sua conta e entrar. Confira também a caixa de spam.",
+                    color = Muted,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                )
+                AccountMessages(cloud)
+                AccountButton(
+                    text = if (busy) "Enviando..." else "Reenviar e-mail de confirmação",
+                    onClick = { cloud.resendVerification() },
+                    enabled = !busy,
+                    primary = false,
+                )
+                AccountButton(
+                    text = "Já confirmei, quero entrar",
+                    onClick = {
+                        clearFields()
+                        cloud.clearAccountCheck()
+                        cloud.clearMessages()
+                        mode = AuthMode.Login
+                    },
+                    enabled = !busy,
+                    primary = false,
+                )
+                AccountButton(
+                    text = "Usar outro e-mail",
+                    onClick = { backToEmail(clearPending = true) },
+                    enabled = !busy,
+                    primary = false,
+                )
+            }
+
             AuthMode.Reset -> {
                 Text(
-                    "Informe o e-mail da conta para receber as instruções de redefinição de senha.",
+                    "Informe o e-mail da conta. Enviaremos um link para você criar uma nova senha.",
                     color = Muted,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
@@ -323,11 +380,11 @@ private fun SignedOutCard(cloud: CloudManager) {
                 localError?.let { ErrorLine(it) }
                 AccountMessages(cloud)
                 AccountButton(
-                    text = if (busy) "Enviando..." else "Enviar instruções",
+                    text = if (busy) "Enviando..." else "Enviar link de recuperação",
                     onClick = {
-                        val check = validateEmail(email)
-                        if (check != null) {
-                            localError = check
+                        val checkEmail = validateEmail(email)
+                        if (checkEmail != null) {
+                            localError = checkEmail
                         } else {
                             localError = null
                             cloud.clearMessages()
@@ -337,18 +394,12 @@ private fun SignedOutCard(cloud: CloudManager) {
                     enabled = !busy,
                 )
                 AccountButton(
-                    text = "Voltar para entrar com senha",
+                    text = "Voltar para entrar",
                     onClick = {
                         localError = null
                         cloud.clearMessages()
-                        mode = AuthMode.Password
+                        mode = if (check?.lookup?.exists == true) AuthMode.Login else AuthMode.Email
                     },
-                    enabled = !busy,
-                    primary = false,
-                )
-                AccountButton(
-                    text = "Voltar para entrar com código",
-                    onClick = { backToCode() },
                     enabled = !busy,
                     primary = false,
                 )

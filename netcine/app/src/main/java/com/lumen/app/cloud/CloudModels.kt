@@ -17,6 +17,22 @@ data class CloudBackend(
     val gateway: CloudGateway,
 )
 
+/** Resultado da consulta de existência de conta por e-mail (Edge Function account-exists). */
+data class CloudAccountLookup(
+    val exists: Boolean,
+    val hasPassword: Boolean = true,
+    val hasGoogle: Boolean = false,
+)
+
+/** Resultado da checagem de e-mail associado ao endereço consultado na tela de entrada. */
+data class CloudAccountCheck(
+    val email: String,
+    val lookup: CloudAccountLookup,
+)
+
+/** Tipo de link de e-mail concluído pelo app (confirmação de cadastro ou recuperação). */
+enum class EmailAuthLinkKind { SIGNUP, RECOVERY }
+
 /** Erro de conta/nuvem já traduzido para a interface. Nunca carrega senha/token. */
 class CloudException(
     val code: String,
@@ -39,6 +55,20 @@ interface CloudAuthRepository {
     suspend fun register(email: String, password: String)
     suspend fun signIn(email: String, password: String)
     suspend fun signOut()
+
+    /** Consulta se já existe conta com o e-mail e quais métodos de entrada ela tem. */
+    suspend fun lookupAccount(email: String): CloudAccountLookup = CloudAccountLookup(exists = true)
+
+    /** Define uma nova senha para a sessão atual (fluxo de recuperação por e-mail). */
+    suspend fun updatePassword(password: String) {}
+
+    /** Conclui o link de confirmação de cadastro ou de recuperação de senha. */
+    suspend fun completeEmailAuthLink(callbackUrl: String): EmailAuthLinkKind =
+        throw CloudException("link_expired", "Não foi possível concluir a operação. Tente novamente.")
+
+    /** Esquece o e-mail pendente de confirmação (o usuário optou por trocar de e-mail). */
+    fun clearPendingVerificationEmail() {}
+
     suspend fun sendPasswordReset(email: String)
     suspend fun sendVerificationEmail()
     suspend fun reloadSession(): CloudSession?

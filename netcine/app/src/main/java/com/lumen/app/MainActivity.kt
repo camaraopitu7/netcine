@@ -55,8 +55,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
@@ -86,6 +88,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumen.app.ui.CloudOnboardingGate
+import com.lumen.app.ui.PasswordResetGate
 import com.lumen.app.ui.ClipsScreen
 import com.lumen.app.ui.LIcon
 import com.lumen.app.ui.ProfileScreen
@@ -212,9 +215,9 @@ class MainActivity : ComponentActivity() {
         if (data.scheme.equals("netcine", ignoreCase = true) &&
             data.host.equals("auth-callback", ignoreCase = true)
         ) {
-            // Retorno do login com Google (PKCE): troca o code pela sessão no CloudManager.
+            // Retorno do Google (PKCE), confirmação de cadastro ou recuperação de senha.
             intent.data = null
-            vm.cloudManager?.completeGoogleSignIn(data.toString())
+            vm.cloudManager?.handleAuthCallback(data.toString())
             return
         }
         if (data.scheme.equals("stremio", ignoreCase = true)) {
@@ -289,6 +292,27 @@ fun NetcineRoot(vm: AppViewModel) {
 
             if (onboardingVisible && cloud != null) {
                 CloudOnboardingGate(vm, cloud, onFinished = { onboardingDone = true })
+            }
+
+            // Link de recuperação de senha: exige definir a nova senha antes de continuar.
+            if (cloud?.passwordResetActive == true) {
+                PasswordResetGate(cloud)
+            }
+
+            cloud?.authLinkNotice?.let { message ->
+                AlertDialog(
+                    onDismissRequest = { cloud.dismissAuthLinkNotice() },
+                    containerColor = Color(0xFF2B2B2B),
+                    titleContentColor = Color.White,
+                    textContentColor = Color.White,
+                    title = { Text("Link inválido", fontWeight = FontWeight.Bold) },
+                    text = { Text(message) },
+                    confirmButton = {
+                        TextButton(onClick = { cloud.dismissAuthLinkNotice() }) {
+                            Text("Entendi", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                )
             }
 
             AnimatedVisibility(visible = splash, exit = fadeOut(tween(360))) {

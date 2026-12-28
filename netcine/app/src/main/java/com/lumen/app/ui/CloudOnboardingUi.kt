@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumen.app.AppViewModel
+import com.lumen.app.cloud.CloudAccountLookup
 import com.lumen.app.cloud.CloudManager
 import com.lumen.app.cloud.CloudSession
 import kotlinx.coroutines.delay
@@ -80,20 +81,20 @@ internal const val NC_WELCOME_EXISTING_BODY =
 internal const val NC_WELCOME_NEW_TITLE = "Tudo pronto para assistir?"
 internal const val NC_WELCOME_NEW_BODY =
     "Crie sua conta para sincronizar perfis, listas, histórico e continuar de onde parou no " +
-        "celular e na TV. Sem senha: você entra com um código enviado por e-mail."
+        "celular e na TV. Entre com o Google ou com e-mail e senha."
 
 private val OnboardingFieldBg = Color(0xFF161616)
 private val OnboardingBorder = Color(0xFF6A6A6A)
 private val OnboardingGradient = Color(0xFF3C0A0E)
 private val OnboardingGradientMid = Color(0xFF190406)
 
-private enum class AuthScreen { Welcome, Email, Code, Password }
+private enum class AuthScreen { Welcome, Email, Login, Create, ConfirmEmail }
 
 /**
  * Porta de entrada da conta na nuvem (somente celular e somente com Supabase configurado).
  *
  * - Sem sessão: boas-vindas (texto diferente para quem já tem perfis locais) → e-mail →
- *   código de 6 dígitos; senha fica como opção "Entrar com senha".
+ *   (conta existente) senha ou (conta nova) criar senha → confirmação por link no e-mail.
  * - Com sessão vinda deste fluxo: se houver perfis locais, mostra a oferta/resultado de
  *   migração antes do seletor; sem perfis locais (ou ao pular), segue para o seletor.
  * - "Agora não" e a seta de voltar da tela de e-mail encerram o fluxo sem persistir dispensa:
@@ -110,7 +111,7 @@ internal fun CloudOnboardingGate(
         CloudPostLoginGate(vm, cloud, session, onFinished)
     } else {
         CloudAuthFlow(vm, cloud, onSkip = {
-            cloud.clearEmailCode()
+            cloud.clearAccountCheck()
             cloud.clearMessages()
             onFinished()
         })
@@ -123,21 +124,41 @@ private fun CloudAuthFlow(
     cloud: CloudManager,
     onSkip: () -> Unit,
 ) {
-    var screen by remember { mutableStateOf(AuthScreen.Welcome) }
-    var email by remember { mutableStateOf("") }
+    var screen by remember {
+        mutableStateOf(
+            if (cloud.pendingVerificationEmail != null) AuthScreen.ConfirmEmail else AuthScreen.Welcome,
+        )
+    }
+    var email by remember { mutableStateOf(cloud.pendingVerificationEmail.orEmpty()) }
     var password by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
     val busy = cloud.busy
     val hasLocalProfiles = vm.profiles.isNotEmpty()
     val emailFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
+    val confirmFocus = remember { FocusRequester() }
 
-    LaunchedEffect(cloud.codeSentTo) {
-        if (cloud.codeSentTo != null && screen == AuthScreen.Email) {
-            code = ""
-            localError = null
-            screen = AuthScreen.Code
+    fun resetFields() {
+        password = ""
+        confirmPassword = ""
+        localError = null
+    }
+
+    LaunchedEffect(cloud.accountCheck) {
+        val check = cloud.accountCheck ?: return@LaunchedEffect
+        email = check.email
+        resetFields()
+        cloud.clearMessages()
+        screen = if (check.lookup.exists) AuthScreen.Login else AuthScreen.Create
+    }
+
+    LaunchedEffect(cloud.pendingVerificationEmail) {
+        val pending = cloud.pendingVerificationEmail
+        if (pending != null && cloud.session == null) {
+            email = pending
+            resetFields()
+            screen = AuthScreen.ConfirmEmail
         }
     }
 
@@ -146,12 +167,13 @@ private fun CloudAuthFlow(
         val invalid = ncValidateEmail(email)
         localError = invalid
         if (invalid == null) {
-            cloud.clearMessages()
-            cloud.sendEmailCode(email.trim())
+            cloud.clearPendingVerification()
+            resetFields()
+            cloud.checkAccount(email.trim())
         }
     }
 
-    fun submitPassword() {
+    fun submitLogin() {
         if (busy) return
         val invalid = ncValidateEmail(email)
         localError = when {
@@ -165,18 +187,34 @@ private fun CloudAuthFlow(
         }
     }
 
-    fun goToEmail() {
-        cloud.clearEmailCode()
+    fun submitCreate() {
+        if (busy) return
+        val invalid = ncValidateEmail(email)
+        localError = when {
+            invalid != null -> invalid
+            password.length < 6 -> "A senha precisa ter pelo menos 6 caracteres."
+            password != confirmPassword -> "As senhas não são iguais."
+            else -> null
+        }
+        if (localError == null) {
+            cloud.clearMessages()
+            cloud.register(email.trim(), password)
+        }
+    }
+
+    fun goToEmail(clearPending: Boolean = false) {
+        if (clearPending) cloud.clearPendingVerification()
+        cloud.clearAccountCheck()
         cloud.clearMessages()
-        code = ""
-        localError = null
+        resetFields()
         screen = AuthScreen.Email
     }
 
-    BackHandler(enabled = screen == AuthScreen.Email || screen == AuthScreen.Code || screen == AuthScreen.Password) {
+    BackHandler(enabled = screen != AuthScreen.Welcome) {
         when (screen) {
             AuthScreen.Email -> onSkip()
-            AuthScreen.Code, AuthScreen.Password -> goToEmail()
+            AuthScreen.ConfirmEmail -> goToEmail(clearPending = true)
+            AuthScreen.Login, AuthScreen.Create -> goToEmail()
             AuthScreen.Welcome -> Unit
         }
     }
@@ -187,7 +225,7 @@ private fun CloudAuthFlow(
                 AuthScreen.Welcome -> WelcomeStep(
                     hasLocalProfiles = hasLocalProfiles,
                     onContinue = {
-                        localError = null
+                        resetFields()
                         cloud.clearMessages()
                         screen = AuthScreen.Email
                     },
@@ -196,7 +234,10 @@ private fun CloudAuthFlow(
 
                 AuthScreen.Email -> EmailStep(
                     email = email,
-                    onEmailChange = { email = it; localError = null },
+                    onEmailChange = {
+                        email = it
+                        localError = null
+                    },
                     emailFocus = emailFocus,
                     localError = localError,
                     busy = busy,
@@ -212,48 +253,22 @@ private fun CloudAuthFlow(
                             cloud.startGoogleSignIn()
                         }
                     },
-                    onPassword = {
-                        localError = null
-                        password = ""
-                        cloud.clearMessages()
-                        screen = AuthScreen.Password
-                    },
                 )
 
-                AuthScreen.Code -> CodeStep(
-                    email = cloud.codeSentTo ?: email.trim(),
-                    code = code,
-                    onCodeChange = { next ->
-                        code = next
-                        if (localError != null) localError = null
-                        if (cloud.errorMessage != null) cloud.clearMessages()
-                    },
-                    busy = busy,
-                    error = cloud.errorMessage,
-                    resendAvailableAt = cloud.codeResendAvailableAt,
-                    onBack = { goToEmail() },
-                    onChangeEmail = { goToEmail() },
-                    onResend = {
-                        if (!busy) {
-                            cloud.clearMessages()
-                            cloud.resendEmailCode()
-                        }
-                    },
-                )
-
-                AuthScreen.Password -> PasswordStep(
+                AuthScreen.Login -> LoginStep(
                     email = email,
-                    onEmailChange = { email = it; localError = null },
+                    lookup = cloud.accountCheck?.lookup,
                     password = password,
                     onPasswordChange = { password = it; localError = null },
-                    emailFocus = emailFocus,
                     passwordFocus = passwordFocus,
                     localError = localError,
                     busy = busy,
+                    googleAvailable = cloud.googleAvailable,
                     error = cloud.errorMessage,
                     status = cloud.statusMessage,
                     onBack = { goToEmail() },
-                    onSubmit = { submitPassword() },
+                    onChangeEmail = { goToEmail() },
+                    onSubmit = { submitLogin() },
                     onForgot = {
                         if (!busy) {
                             val invalid = ncValidateEmail(email)
@@ -264,65 +279,86 @@ private fun CloudAuthFlow(
                             }
                         }
                     },
-                    onBackToCode = { goToEmail() },
+                    onGoogle = {
+                        if (!busy) {
+                            localError = null
+                            cloud.clearMessages()
+                            cloud.startGoogleSignIn()
+                        }
+                    },
+                )
+
+                AuthScreen.Create -> CreateStep(
+                    email = email,
+                    password = password,
+                    onPasswordChange = { password = it; localError = null },
+                    confirmPassword = confirmPassword,
+                    onConfirmPasswordChange = { confirmPassword = it; localError = null },
+                    passwordFocus = passwordFocus,
+                    confirmFocus = confirmFocus,
+                    localError = localError,
+                    busy = busy,
+                    error = cloud.errorMessage,
+                    onBack = { goToEmail() },
+                    onChangeEmail = { goToEmail() },
+                    onSubmit = { submitCreate() },
+                )
+
+                AuthScreen.ConfirmEmail -> ConfirmEmailStep(
+                    email = cloud.pendingVerificationEmail ?: email.trim(),
+                    busy = busy,
+                    error = cloud.errorMessage,
+                    status = cloud.statusMessage,
+                    onBack = { goToEmail(clearPending = true) },
+                    onResend = {
+                        if (!busy) {
+                            cloud.clearMessages()
+                            cloud.resendVerification()
+                        }
+                    },
+                    onConfirmed = {
+                        localError = null
+                        cloud.clearMessages()
+                        cloud.clearAccountCheck()
+                        password = ""
+                        screen = AuthScreen.Login
+                    },
+                    onChangeEmail = { goToEmail(clearPending = true) },
                 )
             }
         }
     }
-
-    // Verificação automática ao completar os 6 dígitos.
-    LaunchedEffect(code, screen) {
-        if (screen == AuthScreen.Code && code.length == 6 && !cloud.busy) {
-            cloud.verifyEmailCode(code)
-        }
-    }
 }
 
+/** Overlay obrigatório depois de abrir o link de recuperação: define a nova senha. */
 @Composable
-private fun CloudPostLoginGate(
-    vm: AppViewModel,
-    cloud: CloudManager,
-    session: CloudSession,
-    onFinished: () -> Unit,
-) {
-    val profilesLoaded = vm.profilesLoaded
-    val hasLocalProfiles = vm.profiles.isNotEmpty()
-    val ready = cloud.migrationOfferReadyUid == session.uid && !cloud.migrationLoading
-    var seenResult by remember(session.uid) { mutableStateOf(false) }
-    LaunchedEffect(cloud.migrationState) {
-        if (cloud.migrationState != null) seenResult = true
-    }
-    val state = cloud.migrationState
-    val candidates = cloud.migrationCandidates
-    val migrationError = cloud.migrationError
+internal fun PasswordResetGate(cloud: CloudManager) {
+    val busy = cloud.busy
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var localError by remember { mutableStateOf<String?>(null) }
+    val passwordFocus = remember { FocusRequester() }
+    val confirmFocus = remember { FocusRequester() }
 
-    LaunchedEffect(
-        profilesLoaded,
-        hasLocalProfiles,
-        session.emailVerified,
-        ready,
-        state,
-        candidates,
-        migrationError,
-        cloud.migrationOfferDismissed,
-    ) {
-        if (!profilesLoaded) return@LaunchedEffect
-        if (!hasLocalProfiles || !session.emailVerified) {
-            onFinished()
-            return@LaunchedEffect
+    LaunchedEffect(Unit) {
+        delay(200)
+        runCatching { passwordFocus.requestFocus() }
+    }
+    BackHandler(enabled = true) { }
+
+    fun submit() {
+        if (busy) return
+        localError = when {
+            password.length < 6 -> "A senha precisa ter pelo menos 6 caracteres."
+            password != confirmPassword -> "As senhas não são iguais."
+            else -> null
         }
-        if (!ready) return@LaunchedEffect
-        if (state != null) return@LaunchedEffect
-        if (cloud.migrationOfferDismissed || seenResult ||
-            (candidates.isEmpty() && migrationError == null)
-        ) {
-            onFinished()
+        if (localError == null) {
+            cloud.clearMessages()
+            cloud.completePasswordReset(password)
         }
     }
 
-    if (profilesLoaded && (!hasLocalProfiles || !session.emailVerified)) return
-
-    val busy = cloud.busy || cloud.migrating
     OnboardingBackdrop {
         Column(
             Modifier
@@ -331,85 +367,80 @@ private fun CloudPostLoginGate(
                 .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = 22.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) { NetcineLogo(height = 22.dp) }
-            Spacer(Modifier.height(32.dp))
+            Spacer(Modifier.height(20.dp))
+            NetcineLogo(height = 27.dp)
+            Spacer(Modifier.height(56.dp))
             Text(
-                text = "Sincronizar seus perfis?",
+                text = "Crie uma nova senha",
                 color = Color.White,
-                fontSize = 29.sp,
-                lineHeight = 33.sp,
+                fontSize = 31.sp,
+                lineHeight = 35.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = (-0.4).sp,
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(14.dp))
             Text(
-                text = "Sua conta foi conectada. Escolha os perfis deste aparelho que deseja enviar " +
-                    "para a nuvem ou pule para escolher um perfil.",
+                text = "Você abriu o link de recuperação da sua conta Netcine. Defina a nova senha " +
+                    "para entrar.",
                 color = Muted,
-                fontSize = 15.sp,
-                lineHeight = 21.sp,
+                fontSize = 16.sp,
+                lineHeight = 23.sp,
             )
-            Spacer(Modifier.height(22.dp))
-
-            val loading = !profilesLoaded || (!ready && state == null && cloud.migrationLoading)
-            when {
-                loading -> {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 28.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            color = Gold,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Spacer(Modifier.size(12.dp))
-                        Text("Verificando perfis na nuvem...", color = Muted, fontSize = 14.sp)
-                    }
-                }
-
-                state != null -> {
-                    MigrationResultCard(vm, cloud)
-                    Spacer(Modifier.height(12.dp))
-                    OnboardingSecondaryButton(
-                        text = "Pular e escolher perfil",
-                        enabled = !busy,
-                        onClick = {
-                            cloud.dismissMigrationOffer()
-                            onFinished()
-                        },
-                    )
-                }
-
-                candidates.isNotEmpty() || migrationError != null -> {
-                    MigrationOfferCard(vm, cloud, session)
-                    Spacer(Modifier.height(12.dp))
-                    OnboardingSecondaryButton(
-                        text = "Pular e escolher perfil",
-                        enabled = !busy,
-                        onClick = {
-                            cloud.dismissMigrationOffer()
-                            onFinished()
-                        },
-                    )
-                }
-
-                else -> {
-                    Text(
-                        "Tudo certo. Abrindo os perfis...",
-                        color = Muted,
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(vertical = 24.dp),
-                    )
-                }
+            cloud.passwordResetEmail?.takeIf { it.isNotBlank() }?.let {
+                Spacer(Modifier.height(10.dp))
+                Text("Conta: $it", color = Subtle, fontSize = 14.sp, lineHeight = 20.sp)
             }
             Spacer(Modifier.height(28.dp))
+            OnboardingTextField(
+                value = password,
+                onValueChange = { password = it; localError = null },
+                placeholder = "Nova senha",
+                enabled = !busy,
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Next,
+                onImeAction = { runCatching { confirmFocus.requestFocus() } },
+                isPassword = true,
+                modifier = Modifier.focusRequester(passwordFocus),
+            )
+            Spacer(Modifier.height(12.dp))
+            OnboardingTextField(
+                value = confirmPassword,
+                onValueChange = { confirmPassword = it; localError = null },
+                placeholder = "Confirmar nova senha",
+                enabled = !busy,
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Done,
+                onImeAction = { submit() },
+                isPassword = true,
+                modifier = Modifier.focusRequester(confirmFocus),
+            )
+            localError?.let {
+                Spacer(Modifier.height(8.dp))
+                OnboardingError(it)
+            }
+            cloud.errorMessage?.takeIf { it.isNotBlank() }?.let {
+                Spacer(Modifier.height(8.dp))
+                OnboardingError(it)
+            }
+            Spacer(Modifier.height(16.dp))
+            OnboardingPrimaryButton(
+                text = if (busy) "Salvando..." else "Salvar nova senha",
+                enabled = !busy,
+                onClick = { submit() },
+            )
+            Spacer(Modifier.height(12.dp))
+            OnboardingSecondaryButton(
+                text = "Cancelar e sair",
+                enabled = !busy,
+                onClick = {
+                    localError = null
+                    cloud.clearMessages()
+                    cloud.cancelPasswordReset()
+                },
+            )
+            Spacer(Modifier.height(52.dp))
         }
     }
 }
@@ -470,7 +501,6 @@ private fun EmailStep(
     onBack: () -> Unit,
     onSubmit: () -> Unit,
     onGoogle: () -> Unit,
-    onPassword: () -> Unit,
 ) {
     Column(
         Modifier
@@ -493,7 +523,8 @@ private fun EmailStep(
         )
         Spacer(Modifier.height(14.dp))
         Text(
-            text = "Vamos enviar um código de 6 dígitos para você entrar ou criar sua conta.",
+            text = "Vamos verificar se você já tem conta no Netcine. Se tiver, é só entrar com sua senha; " +
+                "se ainda não tiver, você cria uma agora.",
             color = Muted,
             fontSize = 16.sp,
             lineHeight = 23.sp,
@@ -525,170 +556,77 @@ private fun EmailStep(
         }
         Spacer(Modifier.height(14.dp))
         OnboardingPrimaryButton(
-            text = if (busy) "Enviando..." else "Continuar",
+            text = if (busy) "Verificando..." else "Continuar",
             enabled = !busy,
             onClick = onSubmit,
         )
         if (googleAvailable) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "ou",
+                color = Subtle,
+                fontSize = 13.sp,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+            Spacer(Modifier.height(10.dp))
             GoogleCard(enabled = !busy, onClick = onGoogle)
         }
-        Spacer(Modifier.height(18.dp))
-        OnboardingLink(
-            text = "Entrar com senha",
-            enabled = !busy,
-            onClick = onPassword,
-            modifier = Modifier.align(Alignment.CenterHorizontally),
-        )
         Spacer(Modifier.height(52.dp))
     }
 }
 
 @Composable
-private fun CodeStep(
-    email: String,
-    code: String,
-    onCodeChange: (String) -> Unit,
-    busy: Boolean,
-    error: String?,
-    resendAvailableAt: Long,
-    onBack: () -> Unit,
-    onChangeEmail: () -> Unit,
-    onResend: () -> Unit,
-) {
-    val now by produceState(initialValue = System.currentTimeMillis(), key1 = resendAvailableAt) {
-        while (true) {
-            value = System.currentTimeMillis()
-            delay(1000)
-        }
-    }
-    val remaining = ((resendAvailableAt - now + 999L) / 1000L).coerceAtLeast(0L)
-
-    Column(
+private fun EmailPill(email: String, busy: Boolean, onChange: () -> Unit) {
+    Row(
         Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 22.dp),
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(5.dp))
+            .background(Color(0xFF2B2B2B))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        OnboardingTopBar(onBack = onBack)
-        Spacer(Modifier.height(40.dp))
         Text(
-            text = "Informe o código que enviamos para o seu e-mail",
+            text = email,
             color = Color.White,
-            fontSize = 31.sp,
-            lineHeight = 35.sp,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = (-0.4).sp,
+            fontSize = 15.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.height(24.dp))
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(5.dp))
-                .background(Color(0xFF2B2B2B))
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = email,
-                color = Color.White,
-                fontSize = 15.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.size(12.dp))
-            Text(
-                text = "Trocar",
-                color = Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                textDecoration = TextDecoration.Underline,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .clickable(enabled = !busy, role = Role.Button) { onChangeEmail() }
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-            )
-        }
-        Spacer(Modifier.height(26.dp))
-        OtpCodeField(
-            code = code,
-            onCodeChange = onCodeChange,
-            enabled = !busy,
-            modifier = Modifier.semantics { contentDescription = "Código de 6 dígitos" },
-        )
-        error?.takeIf { it.isNotBlank() }?.let {
-            Spacer(Modifier.height(10.dp))
-            OnboardingError(it)
-        }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.size(12.dp))
         Text(
-            text = "Este código expira em 15 minutos.",
-            color = Muted,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
+            text = "Trocar",
+            color = Color.White,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            textDecoration = TextDecoration.Underline,
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .clickable(enabled = !busy, role = Role.Button) { onChange() }
+                .padding(horizontal = 4.dp, vertical = 2.dp),
         )
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Não recebeu o código? ", color = Muted, fontSize = 14.sp, lineHeight = 20.sp)
-            if (remaining > 0L) {
-                Text(
-                    text = "Reenviar em ${remaining}s",
-                    color = Subtle,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                )
-            } else {
-                Text(
-                    text = "Reenviar código",
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.Medium,
-                    textDecoration = TextDecoration.Underline,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable(enabled = !busy, role = Role.Button) { onResend() }
-                        .padding(vertical = 2.dp),
-                )
-            }
-        }
-        if (busy) {
-            Spacer(Modifier.height(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(
-                    color = Gold,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.size(10.dp))
-                Text("Verificando...", color = Muted, fontSize = 13.sp)
-            }
-        }
-        Spacer(Modifier.height(52.dp))
     }
 }
 
 @Composable
-private fun PasswordStep(
+private fun LoginStep(
     email: String,
-    onEmailChange: (String) -> Unit,
+    lookup: CloudAccountLookup?,
     password: String,
     onPasswordChange: (String) -> Unit,
-    emailFocus: FocusRequester,
     passwordFocus: FocusRequester,
     localError: String?,
     busy: Boolean,
+    googleAvailable: Boolean,
     error: String?,
     status: String?,
     onBack: () -> Unit,
+    onChangeEmail: () -> Unit,
     onSubmit: () -> Unit,
     onForgot: () -> Unit,
-    onBackToCode: () -> Unit,
+    onGoogle: () -> Unit,
 ) {
+    val canUsePassword = lookup?.hasPassword != false
     Column(
         Modifier
             .fillMaxSize()
@@ -701,7 +639,7 @@ private fun PasswordStep(
         OnboardingTopBar(onBack = onBack)
         Spacer(Modifier.height(40.dp))
         Text(
-            text = "Entrar com senha",
+            text = "Entrar na sua conta",
             color = Color.White,
             fontSize = 31.sp,
             lineHeight = 35.sp,
@@ -710,36 +648,52 @@ private fun PasswordStep(
         )
         Spacer(Modifier.height(14.dp))
         Text(
-            text = "Use o e-mail e a senha da sua conta Netcine.",
+            text = "Já existe uma conta com este e-mail. Digite sua senha para entrar.",
             color = Muted,
             fontSize = 16.sp,
             lineHeight = 23.sp,
         )
-        Spacer(Modifier.height(28.dp))
-        OnboardingTextField(
-            value = email,
-            onValueChange = { value -> onEmailChange(ncSanitizeEmailInput(value)) },
-            placeholder = "E-mail",
-            enabled = !busy,
-            keyboardType = KeyboardType.Email,
-            imeAction = ImeAction.Next,
-            onImeAction = {
-                runCatching { passwordFocus.requestFocus() }
-            },
-            modifier = Modifier.focusRequester(emailFocus),
-        )
-        Spacer(Modifier.height(12.dp))
-        OnboardingTextField(
-            value = password,
-            onValueChange = onPasswordChange,
-            placeholder = "Senha",
-            enabled = !busy,
-            keyboardType = KeyboardType.Password,
-            imeAction = ImeAction.Done,
-            onImeAction = onSubmit,
-            isPassword = true,
-            modifier = Modifier.focusRequester(passwordFocus),
-        )
+        Spacer(Modifier.height(22.dp))
+        EmailPill(email = email, busy = busy, onChange = onChangeEmail)
+        Spacer(Modifier.height(18.dp))
+        if (canUsePassword) {
+            OnboardingTextField(
+                value = password,
+                onValueChange = onPasswordChange,
+                placeholder = "Senha",
+                enabled = !busy,
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Done,
+                onImeAction = onSubmit,
+                isPassword = true,
+                modifier = Modifier.focusRequester(passwordFocus),
+            )
+            Spacer(Modifier.height(6.dp))
+            OnboardingLink(
+                text = "Esqueci a senha",
+                enabled = !busy,
+                onClick = onForgot,
+                modifier = Modifier.align(Alignment.End),
+            )
+        } else {
+            Text(
+                if (googleAvailable) {
+                    "Esta conta foi criada com o Google. Use “Continuar com Google” para entrar."
+                } else {
+                    "Esta conta foi criada com o Google. Toque em “Esqueci a senha” para criar uma senha e entrar por e-mail."
+                },
+                color = Muted,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+            )
+            Spacer(Modifier.height(6.dp))
+            OnboardingLink(
+                text = "Esqueci a senha",
+                enabled = !busy,
+                onClick = onForgot,
+                modifier = Modifier.align(Alignment.Start),
+            )
+        }
         localError?.let {
             Spacer(Modifier.height(8.dp))
             OnboardingError(it)
@@ -752,24 +706,172 @@ private fun PasswordStep(
             Spacer(Modifier.height(8.dp))
             Text(it, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
         }
-        Spacer(Modifier.height(6.dp))
-        OnboardingLink(
-            text = "Esqueci a senha",
-            enabled = !busy,
-            onClick = onForgot,
-            modifier = Modifier.align(Alignment.End),
+        if (canUsePassword) {
+            Spacer(Modifier.height(14.dp))
+            OnboardingPrimaryButton(
+                text = if (busy) "Entrando..." else "Entrar",
+                enabled = !busy && password.isNotEmpty(),
+                onClick = onSubmit,
+            )
+        }
+        if (googleAvailable) {
+            Spacer(Modifier.height(14.dp))
+            GoogleCard(enabled = !busy, onClick = onGoogle)
+        }
+        Spacer(Modifier.height(52.dp))
+    }
+}
+
+@Composable
+private fun CreateStep(
+    email: String,
+    password: String,
+    onPasswordChange: (String) -> Unit,
+    confirmPassword: String,
+    onConfirmPasswordChange: (String) -> Unit,
+    passwordFocus: FocusRequester,
+    confirmFocus: FocusRequester,
+    localError: String?,
+    busy: Boolean,
+    error: String?,
+    onBack: () -> Unit,
+    onChangeEmail: () -> Unit,
+    onSubmit: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 22.dp),
+    ) {
+        OnboardingTopBar(onBack = onBack)
+        Spacer(Modifier.height(40.dp))
+        Text(
+            text = "Crie sua senha",
+            color = Color.White,
+            fontSize = 31.sp,
+            lineHeight = 35.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = (-0.4).sp,
         )
         Spacer(Modifier.height(14.dp))
+        Text(
+            text = "Ainda não há conta com este e-mail. Crie uma senha com pelo menos 6 caracteres. " +
+                "Depois enviaremos um link de confirmação para ativar sua conta.",
+            color = Muted,
+            fontSize = 16.sp,
+            lineHeight = 23.sp,
+        )
+        Spacer(Modifier.height(22.dp))
+        EmailPill(email = email, busy = busy, onChange = onChangeEmail)
+        Spacer(Modifier.height(18.dp))
+        OnboardingTextField(
+            value = password,
+            onValueChange = onPasswordChange,
+            placeholder = "Criar senha",
+            enabled = !busy,
+            keyboardType = KeyboardType.Password,
+            imeAction = ImeAction.Next,
+            onImeAction = { runCatching { confirmFocus.requestFocus() } },
+            isPassword = true,
+            modifier = Modifier.focusRequester(passwordFocus),
+        )
+        Spacer(Modifier.height(12.dp))
+        OnboardingTextField(
+            value = confirmPassword,
+            onValueChange = onConfirmPasswordChange,
+            placeholder = "Confirmar senha",
+            enabled = !busy,
+            keyboardType = KeyboardType.Password,
+            imeAction = ImeAction.Done,
+            onImeAction = onSubmit,
+            isPassword = true,
+            modifier = Modifier.focusRequester(confirmFocus),
+        )
+        localError?.let {
+            Spacer(Modifier.height(8.dp))
+            OnboardingError(it)
+        }
+        error?.takeIf { it.isNotBlank() }?.let {
+            Spacer(Modifier.height(8.dp))
+            OnboardingError(it)
+        }
+        Spacer(Modifier.height(14.dp))
         OnboardingPrimaryButton(
-            text = if (busy) "Entrando..." else "Entrar",
+            text = if (busy) "Criando conta..." else "Criar conta",
             enabled = !busy,
             onClick = onSubmit,
         )
-        Spacer(Modifier.height(18.dp))
-        OnboardingLink(
-            text = "Voltar para entrar com código",
+        Spacer(Modifier.height(52.dp))
+    }
+}
+
+@Composable
+private fun ConfirmEmailStep(
+    email: String,
+    busy: Boolean,
+    error: String?,
+    status: String?,
+    onBack: () -> Unit,
+    onResend: () -> Unit,
+    onConfirmed: () -> Unit,
+    onChangeEmail: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 22.dp),
+    ) {
+        OnboardingTopBar(onBack = onBack)
+        Spacer(Modifier.height(40.dp))
+        Text(
+            text = "Confirme seu e-mail",
+            color = Color.White,
+            fontSize = 31.sp,
+            lineHeight = 35.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = (-0.4).sp,
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = "Enviamos um link de confirmação para $email. Abra o link neste aparelho para " +
+                "ativar sua conta e entrar. Confira também a caixa de spam.",
+            color = Muted,
+            fontSize = 16.sp,
+            lineHeight = 23.sp,
+        )
+        error?.takeIf { it.isNotBlank() }?.let {
+            Spacer(Modifier.height(10.dp))
+            OnboardingError(it)
+        }
+        status?.takeIf { it.isNotBlank() }?.let {
+            Spacer(Modifier.height(10.dp))
+            Text(it, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+        }
+        Spacer(Modifier.height(26.dp))
+        OnboardingPrimaryButton(
+            text = if (busy) "Enviando..." else "Reenviar e-mail",
             enabled = !busy,
-            onClick = onBackToCode,
+            onClick = onResend,
+        )
+        Spacer(Modifier.height(10.dp))
+        OnboardingSecondaryButton(
+            text = "Já confirmei, quero entrar",
+            enabled = !busy,
+            onClick = onConfirmed,
+        )
+        Spacer(Modifier.height(8.dp))
+        OnboardingLink(
+            text = "Usar outro e-mail",
+            enabled = !busy,
+            onClick = onChangeEmail,
             modifier = Modifier.align(Alignment.CenterHorizontally),
         )
         Spacer(Modifier.height(52.dp))

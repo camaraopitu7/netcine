@@ -34,3 +34,11 @@ enabled = false
 
 [studio]
 enabled = false
+
+# A consulta de existência de conta é pública (o app usa a chave publishable) e
+# tem rate limit próprio na RPC SQL; a autenticação do webhook é feita pelo segredo.
+[functions.account-exists]
+verify_jwt = false
+
+[functions.send-login-alert]
+verify_jwt = false
