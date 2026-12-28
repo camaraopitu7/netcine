@@ -6,6 +6,8 @@ import com.lumen.app.PinResult
 import com.lumen.app.ProfilePrefs
 import com.lumen.app.UserData
 import com.lumen.app.UserStore
+import com.lumen.app.metaStateKey
+import com.lumen.app.toMeta
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -1036,17 +1038,20 @@ class CloudMigrationEmulatorTest {
         val ana = createProfile("Ana")
         val bia = createProfile("Bia")
         activeProfileId = ana
+        val tituloAna = CloudEmu.savedTitle("tt-rest-ana", "Filme Ana Restaurado")
+        val chaveRatingAna = metaStateKey(tituloAna.toMeta())
         assertTrue(
             saveData(ana) { d ->
                 d.copy(
-                    list = listOf(CloudEmu.savedTitle("tt-rest-ana", "Filme Ana Restaurado")),
+                    list = listOf(tituloAna),
                     history = mapOf(
                         "tt-rest-ana" to CloudEmu.watchEntry(
                             "tt-rest-ana", "tt-rest-ana", "Filme Ana Restaurado",
                             40_000L, 100_000L, 1_700_000_000_000L,
                         ),
                     ),
-                    ratings = mapOf("tt-rest-ana" to 2),
+                    ratings = mapOf(chaveRatingAna to 2),
+                    ratedTitles = listOf(tituloAna),
                     trailers = listOf(CloudEmu.savedTitle("tt-rest-trailer", "Trailer Ana")),
                     searches = listOf("busca-local-ana-restore"),
                     ts = 1_700_000_000_000L,
@@ -1081,7 +1086,8 @@ class CloudMigrationEmulatorTest {
             CloudEmu.ownerDocExists(uid, "profiles/$ana/preferences/audio") &&
                 CloudEmu.ownerDocExists(uid, "profiles/$bia/preferences/audio") &&
                 CloudEmu.ownerDocumentCount(uid, "profiles/$ana/history") >= 1 &&
-                CloudEmu.ownerDocumentCount(uid, "profiles/$bia/history") >= 1
+                CloudEmu.ownerDocumentCount(uid, "profiles/$bia/history") >= 1 &&
+                CloudEmu.ownerDocumentCount(uid, "profiles/$ana/ratings") >= 1
         }
         val dumpA = CloudEmu.ownerProfileDump(uid, ana)
         assertTrue(dumpA.contains("Filme Ana Restaurado"))
@@ -1133,7 +1139,8 @@ class CloudMigrationEmulatorTest {
         val restoredAna = users.loadById(ana)!!
         assertTrue("lista restaurada", restoredAna.list.any { it.id == "tt-rest-ana" })
         assertTrue("histórico restaurado", restoredAna.history.values.any { it.id == "tt-rest-ana" })
-        assertEquals("avaliação restaurada", 2, restoredAna.ratings["tt-rest-ana"])
+        assertEquals("avaliação restaurada", 2, restoredAna.ratings[chaveRatingAna])
+        assertTrue("título avaliado restaurado", restoredAna.ratedTitles.any { it.id == "tt-rest-ana" })
         assertTrue("trailer restaurado", restoredAna.trailers.any { it.id == "tt-rest-trailer" })
         assertEquals("en", ProfilePrefs.syncablePrefs(ana)["audio"])
         assertEquals("12", ProfilePrefs.syncablePrefs(ana)["parental"])
