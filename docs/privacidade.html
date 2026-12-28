@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Política de Privacidade — Netcine</title>
+  <meta name="description" content="Política de Privacidade do aplicativo Netcine.">
+  <meta name="theme-color" content="#000000">
+  <link rel="icon" href="favicon.ico">
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html { background: #000; }
+    body {
+      margin: 0;
+      background: #000;
+      color: #e8e8e8;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+    main {
+      width: 100%;
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 28px 22px 56px;
+    }
+    header {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 14px;
+      margin: 8px 0 30px;
+    }
+    header img {
+      width: 44px;
+      height: 60px;
+      object-fit: contain;
+    }
+    h1 {
+      margin: 0;
+      font-size: 26px;
+      line-height: 1.25;
+      font-weight: 700;
+      color: #fff;
+    }
+    .updated {
+      margin: 0;
+      color: #9a9a9a;
+      font-size: 13px;
+    }
+    h2 {
+      margin: 30px 0 10px;
+      font-size: 18px;
+      line-height: 1.35;
+      color: #fff;
+    }
+    p, li { font-size: 15px; }
+    p { margin: 0 0 12px; }
+    ul { margin: 0 0 12px; padding-left: 22px; }
+    li { margin-bottom: 6px; }
+    a { color: #ff5a5f; }
+    .box {
+      margin: 22px 0;
+      padding: 16px 18px;
+      border: 1px solid #292929;
+      border-radius: 12px;
+      background: #0d0d0d;
+    }
+    .box p:last-child { margin-bottom: 0; }
+    footer {
+      margin-top: 38px;
+      padding-top: 18px;
+      border-top: 1px solid #222;
+      color: #8a8a8a;
+      font-size: 13px;
+      text-align: center;
+    }
+    footer strong { color: #cfcfcf; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icons/mark.png" alt="Netcine">
+      <h1>Política de Privacidade do Netcine</h1>
+      <p class="updated">Última atualização: 27 de dezembro de 2026</p>
+    </header>
+
+    <p>O Netcine é um aplicativo gratuito para celular e Android TV desenvolvido por <strong>camaraopitu7</strong>. Esta política explica quais dados são tratados quando você usa os recursos opcionais de conta na nuvem e como eles são protegidos.</p>
+
+    <h2>1. Funcionamento sem conta</h2>
+    <p>Você pode usar o Netcine sem criar conta. Nesse caso, perfis, listas, histórico e preferências ficam armazenados apenas no seu aparelho.</p>
+
+    <h2>2. Conta na nuvem</h2>
+    <p>A criação de conta é opcional e pode ser feita por código enviado ao e-mail, por senha ou pelo login com Google. Quando você usa a conta na nuvem, tratamos:</p>
+    <ul>
+      <li><strong>Identificação e autenticação:</strong> endereço de e-mail e identificador da conta. Se você entrar com o Google, recebemos os dados básicos que o Google compartilha, como nome, e-mail e foto de perfil. A senha, quando usada, é processada pelo Supabase Auth e não fica visível para o desenvolvedor.</li>
+      <li><strong>Dados sincronizados:</strong> perfis, histórico, itens salvos, avaliações, preferências e aparelhos registrados que você optar por manter na nuvem.</li>
+      <li><strong>Segurança de acesso:</strong> para avisar sobre login em dispositivo desconhecido, registramos o tipo de aparelho (celular ou TV), o nome configurado e o modelo real do dispositivo, a versão do app, a data e a hora do acesso e uma localização aproximada (cidade, região e país) estimada a partir do endereço IP. O endereço IP é usado apenas para estimar essa localização e é apagado da fila de avisos depois do envio ou da falha definitiva do e-mail.</li>
+    </ul>
+
+    <h2>3. Como os dados são usados</h2>
+    <p>Usamos essas informações somente para autenticar sua conta, sincronizar os dados escolhidos entre seus aparelhos, registrar dispositivos confiáveis e enviar avisos de segurança quando um dispositivo desconhecido faz login. Não vendemos seus dados nem os usamos para publicidade.</p>
+
+    <h2>4. Compartilhamento e fornecedores</h2>
+    <p>Para funcionar, o Netcine usa serviços de terceiros que tratam dados em nome do projeto, conforme as finalidades acima:</p>
+    <ul>
+      <li><strong>Supabase:</strong> hospedagem do banco de dados, autenticação e funções de nuvem.</li>
+      <li><strong>Resend:</strong> envio dos e-mails de verificação e de aviso de login.</li>
+      <li><strong>Google:</strong> apenas quando você escolhe entrar com uma conta Google, para confirmar sua identidade.</li>
+      <li><strong>ipwho.is:</strong> consulta do endereço IP para estimar a localização aproximada usada no aviso de segurança.</li>
+    </ul>
+    <p>Esses fornecedores recebem apenas o necessário para prestar o serviço e não autorizamos o uso dos seus dados para finalidades próprias de publicidade.</p>
+
+    <h2>5. Armazenamento e segurança</h2>
+    <p>As comunicações com a nuvem usam HTTPS. O acesso aos dados de cada conta é isolado por regras de segurança no servidor, e os tokens de sessão ficam armazenados no aparelho. Nenhum método é totalmente imune a falhas, mas adotamos medidas técnicas e organizacionais razoáveis para proteger seus dados.</p>
+
+    <h2>6. Retenção e exclusão</h2>
+    <p>Os dados da conta ficam guardados enquanto ela estiver ativa. Você pode pedir a exclusão da conta e dos dados associados a qualquer momento pelo e-mail abaixo. Atendemos ao pedido em prazo razoável, respeitadas obrigações legais de guarda. Avisos de login são mantidos pelo tempo necessário para a segurança da conta.</p>
+
+    <h2>7. Seus direitos (LGPD)</h2>
+    <p>Nos termos da Lei Geral de Proteção de Dados (Lei nº 13.709/2018), você pode solicitar confirmação de tratamento, acesso, correção, portabilidade, informações sobre compartilhamento e eliminação dos dados, além de revogar o consentimento. Para exercer esses direitos, entre em contato pelo e-mail indicado abaixo.</p>
+
+    <h2>8. Alterações nesta política</h2>
+    <p>Podemos atualizar esta política para refletir mudanças no aplicativo ou na legislação. A versão vigente fica sempre publicada nesta página, com a data da última atualização.</p>
+
+    <h2>9. Contato</h2>
+    <div class="box">
+      <p>Responsável pelo Netcine: <strong>camaraopitu7</strong><br>
+      E-mail para privacidade e solicitações: <a href="mailto:camaraopitu79@gmail.com">camaraopitu79@gmail.com</a></p>
+    </div>
+
+    <footer>
+      <p><strong>Netcine</strong> — aplicativo gratuito para celular e Android TV.<br>
+      Desenvolvido por camaraopitu7 RN®.</p>
+    </footer>
+  </main>
+</body>
+</html>
