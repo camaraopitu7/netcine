@@ -2,8 +2,8 @@ package com.lumen.app.ui
 
 import android.content.Context
 import androidx.biometric.AuthenticationRequest
+import androidx.biometric.AuthenticationRequest.Biometric
 import androidx.biometric.AuthenticationResult
-import androidx.biometric.Biometric
 import androidx.biometric.BiometricManager
 import androidx.biometric.compose.rememberAuthenticationLauncher
 import androidx.compose.runtime.Composable
