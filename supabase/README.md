@@ -83,10 +83,14 @@ Google está ativo):
 4. "Esqueci a senha" envia um **código de 6 dígitos**; a pessoa digita o código e cria a
    nova senha na tela **Redefina sua senha** do app.
 5. O mesmo código de 6 dígitos é usado na confirmação de **exclusão de conta**.
-   Confirmação de cadastro e recuperação **nunca** usam links em `netcine://auth-callback`:
-   o esquema customizado pode ser interceptado por outro app, então o app ignora e recusa
-   tokens de e-mail vindos por deep link (o deep link continua só para o login Google com
-   PKCE).
+   **Modo temporário atual:** enquanto o projeto hospedado usa `mailer_autoconfirm=true`
+   com os templates padrão de link, o app envia `redirect_to=netcine://auth-callback` no
+   cadastro, na recuperação e no reenvio e aceita o link de confirmação/recuperação. Como o
+   esquema customizado pode ser interceptado por outro app, o app só adota o link quando
+   o token é válido **e** o e-mail é o mesmo que pediu a recuperação/cadastro neste aparelho
+   **e** não existe sessão ativa de outra conta (um link de fora nunca troca a conta
+   conectada). Ao ativar os templates OTP (código de 6 dígitos), remova o `redirect_to` e o
+   tratamento de links de e-mail no app; o deep link fica só para o login Google com PKCE.
 6. Login com Google no celular usa o seletor de contas nativo (Credential Manager + ID
    token) e não gasta e-mail; na TV ou sem Google Play Services cai no OAuth + PKCE.
 7. Na tela de e-mail, **Continuar sem conta** (abaixo do Google) pede confirmação e encerra
@@ -123,11 +127,14 @@ texto em português e **não mencionam Netflix**:
 | Reset password (Recovery) | `Redefinir senha do Netcine` | [`email-templates/recovery.html`](email-templates/recovery.html) | `{{ .Token }}` (código de 6 dígitos) |
 
 Os três templates usam `{{ .Token }}` (código de 6 dígitos) e **não** incluem
-`{{ .ConfirmationURL }}`: o app não envia `redirect_to` em cadastro, recuperação nem
-reenvio, e recusa tokens de e-mail que cheguem pelo deep link `netcine://auth-callback`.
-No cadastro o app verifica com `POST /auth/v1/verify` `type=signup`; na recuperação,
-`type=recovery` seguido de `PUT /auth/v1/user` com a nova senha. Exige **Email OTP Length**
-`6` e **Email OTP Expiration** `900` (ou mais, se quiser códigos mais duradouros).
+`{{ .ConfirmationURL }}`; com eles ativos, o app não envia `redirect_to` em cadastro,
+recuperação nem reenvio e recusa tokens de e-mail que cheguem pelo deep link
+`netcine://auth-callback`. No cadastro o app verifica com `POST /auth/v1/verify`
+`type=signup`; na recuperação, `type=recovery` seguido de `PUT /auth/v1/user` com a nova
+senha. Exige **Email OTP Length** `6` e **Email OTP Expiration** `900` (ou mais, se quiser
+códigos mais duradouros). Enquanto os templates ativos no painel ainda forem os de link
+(modo temporário com `mailer_autoconfirm=true`), o app aceita o link de recuperação apenas
+para o e-mail que o pediu neste aparelho e nunca troca uma sessão ativa por outra conta.
 
 ### SMTP (Gmail) para o Auth
 
@@ -154,10 +161,11 @@ em dispositivo desconhecido (login com senha ou Google não envia e-mail).
 Em **Authentication > URL Configuration**:
 
 - **Site URL**: endereço público do Netcine (ex.: `https://camaraopitu7.github.io/netcine/`);
-- **Additional Redirect URLs**: adicione `netcine://auth-callback`. É usado **somente**
-  pelo login Google web/PKCE (`?code=...`). Confirmação de cadastro e recuperação de senha
-  usam código OTP digitado no app; tokens de e-mail que cheguem por esse deep link são
-  recusados pelo `CloudManager.handleAuthCallback`.
+- **Additional Redirect URLs**: adicione `netcine://auth-callback`. É usado pelo login
+  Google web/PKCE (`?code=...`) e, no modo temporário com templates de link, também pela
+  confirmação de cadastro e recuperação de senha (`#access_token=...`, aceito só quando o
+  e-mail coincide com o pedido feito neste aparelho). Com os templates OTP ativos, fica
+  somente o Google web/PKCE.
 
 Para habilitar **Continuar com Google** no app:
 
@@ -242,9 +250,9 @@ NETCINE_SUPABASE_ANON_KEY="<anon-key>" \
 - **Emulador**: `CloudAuthInstrumentedTest`, `CloudSyncEmulatorTest` e
   `CloudMigrationEmulatorTest` (inclui restauração em instalação limpa) rodam contra a
   stack local (`10.0.2.2:54321`).
-- **JVM**: `SupabaseAuthRepositoryTest` usa `MockWebServer` para cadastro sem `redirect_to`,
-  consulta de conta, códigos OTP de confirmação/recuperação, nova senha, OTP de exclusão,
-  Google PKCE, User-Agent e tradução de erros; os demais fluxos usam fakes, sem rede.
+- **JVM**: `SupabaseAuthRepositoryTest` usa `MockWebServer` para cadastro e recuperação
+  temporários por link (com validação de conta/e-mail), códigos OTP, nova senha, OTP de
+  exclusão, Google PKCE, User-Agent e tradução de erros; os demais fluxos usam fakes, sem rede.
 
 ## Referência rápida do contrato
 

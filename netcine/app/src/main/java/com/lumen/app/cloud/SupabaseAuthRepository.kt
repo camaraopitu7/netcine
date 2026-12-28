@@ -345,11 +345,25 @@ internal class SupabaseAuthRepository(
             query = listOf("redirect_to" to EMAIL_AUTH_REDIRECT_URI),
             json = JSONObject().put("email", clean),
         )
-        if (res.ok) return
+        if (res.ok) {
+            storePendingReset(clean)
+            return
+        }
         // Anti-enumeração: conta inexistente responde como sucesso.
         val code = errorCode(res)
-        if (res.code == 404 || code == "user_not_found" || code == "email_not_found") return
+        if (res.code == 404 || code == "user_not_found" || code == "email_not_found") {
+            storePendingReset(clean)
+            return
+        }
         throw mapAuthError(res)
+    }
+
+    private fun storePendingReset(email: String) {
+        synchronized(stateLock) {
+            val editor = prefs.edit()
+            writeSecret(editor, KEY_PENDING_RESET, email.trim().lowercase())
+            editor.apply()
+        }
     }
 
     override suspend fun sendVerificationEmail() {
@@ -401,6 +415,9 @@ internal class SupabaseAuthRepository(
 
     override suspend fun completeEmailAuthLink(callbackUrl: String): EmailAuthLinkKind {
         requireAvailable()
+        if (!callbackUrl.startsWith(EMAIL_AUTH_REDIRECT_URI, ignoreCase = true)) {
+            throw CloudException("link_expired", MSG_LINK_EXPIRED)
+        }
         val params = parseCallbackParams(callbackUrl)
         if (!params["error"].isNullOrBlank() || !params["error_code"].isNullOrBlank() ||
             !params["error_description"].isNullOrBlank()
@@ -426,12 +443,36 @@ internal class SupabaseAuthRepository(
         val user = res.json() ?: throw CloudException("link_expired", MSG_LINK_EXPIRED)
         val uid = user.optString("id", "").ifEmpty { user.optString("sub", "") }
         if (uid.isEmpty()) throw CloudException("link_expired", MSG_LINK_EXPIRED)
-        val email = user.optString("email", "").takeIf { it.isNotEmpty() }
+        // O esquema netcine://auth-callback é interceptável por outro app. Além de validar
+        // o token no servidor, o link só é aceito se pertencer à mesma conta já conectada
+        // (nunca troca a sessão ativa) e ao e-mail que pediu recuperação/confirmação neste
+        // aparelho — impede que um link de terceiros prenda a sessão errada no app.
+        val existing = data
+        if (existing != null && existing.session.uid != uid) {
+            throw CloudException("link_other_account", MSG_LINK_OTHER_ACCOUNT)
+        }
+        val email = user.optString("email", "").trim().takeIf { it.isNotEmpty() }
+        val cleanEmail = email?.lowercase()
+        val expected = when (kind) {
+            EmailAuthLinkKind.RECOVERY ->
+                readSecret(KEY_PENDING_RESET)?.trim()?.lowercase()
+            EmailAuthLinkKind.SIGNUP ->
+                pendingVerificationEmail?.trim()?.lowercase()
+                    ?: existing?.session?.email?.trim()?.lowercase()
+        }
+        if (cleanEmail.isNullOrBlank() || expected.isNullOrBlank() || expected != cleanEmail) {
+            throw CloudException("link_other_account", MSG_LINK_OTHER_ACCOUNT)
+        }
         val expiresIn = params["expires_in"]?.toLongOrNull()?.coerceAtLeast(30L) ?: 3600L
         val session = CloudSession(uid = uid, email = email, emailVerified = isEmailVerified(user))
         val next = SessionData(access, refresh, clock() + expiresIn * 1000L, session)
         clearPkce()
         adoptSession(next, notify = true)
+        if (kind == EmailAuthLinkKind.RECOVERY) {
+            synchronized(stateLock) { prefs.edit().remove(KEY_PENDING_RESET).apply() }
+        } else {
+            clearPendingVerificationEmail()
+        }
         return kind
     }
 
@@ -817,6 +858,7 @@ internal class SupabaseAuthRepository(
         private const val KEY_EMAIL = "email"
         private const val KEY_VERIFIED = "email_verified"
         private const val KEY_PENDING_EMAIL = "pending_email"
+        private const val KEY_PENDING_RESET = "pending_reset_email"
         private const val KEY_PKCE_VERIFIER = "pkce_verifier"
         private const val KEY_PKCE_CREATED_AT = "pkce_created_at"
 
@@ -845,6 +887,8 @@ internal class SupabaseAuthRepository(
             "A tentativa de entrar com o Google expirou. Tente novamente."
         const val MSG_LINK_EXPIRED =
             "O link expirou ou já foi usado. Peça um novo e-mail e tente novamente."
+        const val MSG_LINK_OTHER_ACCOUNT =
+            "Este link pertence a outra conta ou não foi pedido neste aparelho. Peça um novo e-mail."
         const val MSG_TOO_MANY = "Muitas tentativas. Aguarde alguns minutos e tente novamente."
         const val MSG_RECENT_LOGIN = "Faça login novamente para continuar."
         const val MSG_OPERATION_NOT_ALLOWED = "Operação não permitida no momento."

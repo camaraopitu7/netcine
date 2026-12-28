@@ -10,3 +10,4 @@ build/
 supabase-local.env
 log-testes.zip
 netcine/logs/
+google-services.json

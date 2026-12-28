@@ -126,7 +126,7 @@ async function signInNetcine(
   password,
   deviceId,
   platform = "Phone",
-  version = "1.2.2",
+  version = "1.2.5",
   details = null,
 ) {
   const extra = details
@@ -1084,19 +1084,19 @@ test('aviso de novo login: 1º dispositivo registra sem alerta; repetido não av
   const deviceC = `inst-${uuid()}`;
 
   // Primeiro login vindo do app (dispositivo A): registra como conhecido, sem alerta.
-  ok(await signInNetcine(created.email, PASSWORD, deviceA, 'Phone', '1.2.2'), 'login dispositivo A');
+  ok(await signInNetcine(created.email, PASSWORD, deviceA, 'Phone', '1.2.5'), 'login dispositivo A');
   let devices = await ownerRows(created.uid, 'cloud_login_devices');
   assert.strictEqual(devices.length, 1);
   assert.strictEqual(devices[0].device_key, `phone:${deviceA}`);
   assert.strictEqual(devices[0].platform, 'phone');
-  assert.strictEqual(devices[0].app_version, '1.2.2');
+  assert.strictEqual(devices[0].app_version, '1.2.5');
   assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 0, '1º dispositivo não gera aviso');
 
   // Repetir login no mesmo aparelho não gera aviso nem duplica dispositivo.
   ok(await signInNetcine(created.email, PASSWORD, deviceA, 'Phone', '1.2.3'), 'login repetido A');
   devices = await ownerRows(created.uid, 'cloud_login_devices');
   assert.strictEqual(devices.length, 1);
-  assert.strictEqual(devices[0].app_version, '1.2.2');
+  assert.strictEqual(devices[0].app_version, '1.2.5');
   assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 0, 'aparelho conhecido não gera aviso');
 
   // Dispositivo desconhecido B: registra e enfileira exatamente um aviso pendente.
@@ -1117,13 +1117,13 @@ test('aviso de novo login: 1º dispositivo registra sem alerta; repetido não av
   assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 1);
 
   // TV com instalação própria é outro dispositivo.
-  ok(await signInNetcine(created.email, PASSWORD, deviceC, 'TV', '0.4.2'), 'login dispositivo C (TV)');
+  ok(await signInNetcine(created.email, PASSWORD, deviceC, 'TV', '0.4.5'), 'login dispositivo C (TV)');
   alerts = await ownerRows(created.uid, 'cloud_login_alerts');
   assert.strictEqual(alerts.length, 2);
   const tvAlert = alerts.find((a) => a.device_key === `tv:${deviceC}`);
   assert.ok(tvAlert, 'alerta da TV deveria existir');
   assert.strictEqual(tvAlert.platform, 'tv');
-  assert.strictEqual(tvAlert.app_version, '0.4.2');
+  assert.strictEqual(tvAlert.app_version, '0.4.5');
   assert.strictEqual(tvAlert.device_name, null, 'User-Agent antigo não envia nome do aparelho');
   assert.strictEqual(tvAlert.device_model, null, 'User-Agent antigo não envia modelo');
 
@@ -1196,8 +1196,8 @@ test('aviso de novo login: 1º dispositivo registra sem alerta; repetido não av
   ok(await signInReq(created.email, PASSWORD, 'Mozilla/5.0 (Linux; Android 15)'), 'login web repetido');
   assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 6);
 
-  ok(await signInReq(created.email, PASSWORD, 'Netcine/1.2.2 (Android Phone; invalido) extra'), 'UA malformado alerta');
-  ok(await signInReq(created.email, PASSWORD, `Netcine/1.2.2 (Android Phone; ${deviceF}; name=%%%; model=***)`), 'UA inválido alerta');
+  ok(await signInReq(created.email, PASSWORD, 'Netcine/1.2.5 (Android Phone; invalido) extra'), 'UA malformado alerta');
+  ok(await signInReq(created.email, PASSWORD, `Netcine/1.2.5 (Android Phone; ${deviceF}; name=%%%; model=***)`), 'UA inválido alerta');
   assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 8);
   assert.strictEqual(await ownerCount(created.uid, 'cloud_login_devices'), 9);
 

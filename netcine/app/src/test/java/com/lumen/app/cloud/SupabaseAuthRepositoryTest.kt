@@ -105,8 +105,8 @@ class SupabaseAuthRepositoryTest {
     @Test
     fun userAgentFollowsAgreedFormatWithoutPersonalData() {
         val id = "11111111-2222-4333-8444-555555555555"
-        assertEquals("Netcine/1.2.2 (Android Phone; $id)", netcineUserAgent("1.2.2", false, id))
-        assertEquals("Netcine/0.4.2 (Android TV; $id)", netcineUserAgent("0.4.2", true, id))
+        assertEquals("Netcine/1.2.5 (Android Phone; $id)", netcineUserAgent("1.2.5", false, id))
+        assertEquals("Netcine/0.4.5 (Android TV; $id)", netcineUserAgent("0.4.5", true, id))
         assertEquals(
             "Netcine/0 (Android Phone; 00000000-0000-0000-0000-000000000000)",
             netcineUserAgent(" \u0000 ", false, " "),
@@ -125,8 +125,8 @@ class SupabaseAuthRepositoryTest {
         val model = java.util.Base64.getUrlEncoder().withoutPadding()
             .encodeToString("Xiaomi 2412DPC0AG".toByteArray(Charsets.UTF_8))
         assertEquals(
-            "Netcine/1.2.2 (Android Phone; $id; name=$name; model=$model)",
-            netcineUserAgent("1.2.2", false, id, "POCO X7 Pro", "Xiaomi 2412DPC0AG"),
+            "Netcine/1.2.5 (Android Phone; $id; name=$name; model=$model)",
+            netcineUserAgent("1.2.5", false, id, "POCO X7 Pro", "Xiaomi 2412DPC0AG"),
         )
 
         // TV: plataforma continua explícita no User-Agent.
@@ -392,6 +392,10 @@ class SupabaseAuthRepositoryTest {
     @Test
     fun completeEmailAuthLinkValidatesTokenAndAdoptsRecoverySession() {
         val repo = newRepo()
+        server.enqueue(jsonResponse(200, "{}"))
+        runBlocking { repo.sendPasswordReset(EMAIL) }
+        assertEquals("/auth/v1/recover", server.takeRequest().path)
+
         server.enqueue(
             jsonResponse(
                 200,
@@ -422,6 +426,98 @@ class SupabaseAuthRepositoryTest {
         assertTrue(session.emailVerified)
         assertEquals("rec-access", prefs.getString("access_token", null))
         assertEquals("rec-refresh", prefs.getString("refresh_token", null))
+        assertNull(prefs.getString("pending_reset_email", null))
+    }
+
+    @Test
+    fun completeEmailAuthLinkRejectsUnexpectedAccountOrUnrequestedEmail() {
+        val repo = newRepo()
+        // Recuperação sem pedido neste aparelho: valida o token, mas não adota a sessão.
+        server.enqueue(
+            jsonResponse(
+                200,
+                JSONObject().put("id", UID).put("email", EMAIL)
+                    .put("email_confirmed_at", "2026-12-27T12:00:00Z").toString(),
+            ),
+        )
+        val unrequested = expectError {
+            repo.completeEmailAuthLink(
+                "netcine://auth-callback#access_token=a&refresh_token=b&type=recovery",
+            )
+        }
+        assertEquals("link_other_account", unrequested.code)
+        assertEquals(SupabaseAuthRepository.MSG_LINK_OTHER_ACCOUNT, unrequested.userMessage)
+        assertNull(repo.currentSession())
+        server.takeRequest()
+
+        // Cadastro pendente para outro e-mail: não adota.
+        prefs.edit().putString("pending_email", "outro@example.com").commit()
+        server.enqueue(
+            jsonResponse(
+                200,
+                JSONObject().put("id", UID).put("email", EMAIL)
+                    .put("email_confirmed_at", "2026-12-27T12:00:00Z").toString(),
+            ),
+        )
+        val otherSignup = expectError {
+            repo.completeEmailAuthLink(
+                "netcine://auth-callback#access_token=a&refresh_token=b&type=signup",
+            )
+        }
+        assertEquals("link_other_account", otherSignup.code)
+        assertNull(repo.currentSession())
+        server.takeRequest()
+
+        // Já conectado em outra conta: um link de fora nunca troca a sessão ativa.
+        prefs.edit()
+            .putString("access_token", "sessao-access")
+            .putString("refresh_token", "sessao-refresh")
+            .putString("uid", "uid-atual")
+            .putString("email", "atual@example.com")
+            .putBoolean("email_verified", true)
+            .putLong("expires_at", now + 3_600_000L)
+            .commit()
+        val active = newRepo()
+        assertEquals("uid-atual", active.currentSession()!!.uid)
+        prefs.edit().putString("pending_email", EMAIL).commit()
+        server.enqueue(
+            jsonResponse(
+                200,
+                JSONObject().put("id", UID).put("email", EMAIL)
+                    .put("email_confirmed_at", "2026-12-27T12:00:00Z").toString(),
+            ),
+        )
+        val outsider = expectError {
+            active.completeEmailAuthLink(
+                "netcine://auth-callback#access_token=a&refresh_token=b&type=signup",
+            )
+        }
+        assertEquals("link_other_account", outsider.code)
+        assertEquals("uid-atual", active.currentSession()!!.uid)
+        assertEquals("sessao-access", prefs.getString("access_token", null))
+        server.takeRequest()
+    }
+
+    @Test
+    fun completeEmailAuthLinkAcceptsSignupLinkForPendingEmail() {
+        val repo = newRepo()
+        prefs.edit().putString("pending_email", EMAIL).commit()
+        server.enqueue(
+            jsonResponse(
+                200,
+                JSONObject().put("id", UID).put("email", EMAIL)
+                    .put("email_confirmed_at", "2026-12-27T12:00:00Z").toString(),
+            ),
+        )
+        val kind = runBlocking {
+            repo.completeEmailAuthLink(
+                "netcine://auth-callback#access_token=s-access&refresh_token=s-refresh&type=signup",
+            )
+        }
+        assertEquals(EmailAuthLinkKind.SIGNUP, kind)
+        assertEquals(UID, repo.currentSession()!!.uid)
+        assertNull(prefs.getString("pending_email", null))
+        server.takeRequest()
     }
 
     @Test
@@ -774,7 +870,7 @@ class SupabaseAuthRepositoryTest {
         private const val API_KEY = "sb_publishable_test_key"
         private const val UID = "11111111-1111-4111-8111-111111111111"
         private const val EMAIL = "ana@example.com"
-        private const val UA = "Netcine/1.2.2 (Android Phone; 11111111-2222-4333-8444-555555555555)"
+        private const val UA = "Netcine/1.2.5 (Android Phone; 11111111-2222-4333-8444-555555555555)"
     }
 }
 

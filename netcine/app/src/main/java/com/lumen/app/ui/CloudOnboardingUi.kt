@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -489,41 +492,136 @@ internal fun PasswordResetGate(cloud: CloudManager) {
 private fun WelcomeStep(
     onContinue: () -> Unit,
 ) {
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        Image(
-            painter = painterResource(R.drawable.onboarding_cover),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            alignment = Alignment.TopCenter,
-            modifier = Modifier.fillMaxSize(),
-        )
-        // Escurece o topo (logo) e o rodapé (botão) sem esconder a arte no centro.
+    // Paisagem (TV/tablet/celular deitado): texto à esquerda e arte à direita.
+    // Retrato: arte compacta acima do texto, sem ocupar a tela inteira.
+    val landscape = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    0f to Color(0xFF1C0508),
+                    0.45f to Color(0xFF070102),
+                    1f to Color.Black,
+                ),
+            ),
+    ) {
+        if (landscape) {
+            Row(
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 48.dp, vertical = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    NetcineLogo(height = 26.dp)
+                    Spacer(Modifier.height(28.dp))
+                    WelcomeHeadline()
+                    Spacer(Modifier.height(20.dp))
+                    WelcomePoints()
+                    Spacer(Modifier.height(30.dp))
+                    Box(Modifier.width(300.dp)) {
+                        OnboardingPrimaryButton(text = "Vamos lá", onClick = onContinue)
+                    }
+                }
+                Spacer(Modifier.width(36.dp))
+                BoxWithConstraints(
+                    Modifier.weight(1f).fillMaxHeight(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val artH = (maxHeight * 0.70f).coerceIn(170.dp, 330.dp)
+                    WelcomePosterFan(height = artH)
+                }
+            }
+        } else {
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp),
+            ) {
+                val artH = (maxHeight * 0.34f).coerceIn(160.dp, 290.dp)
+                Column(Modifier.fillMaxSize()) {
+                    Spacer(Modifier.height(16.dp))
+                    NetcineLogo(height = 26.dp)
+                    Spacer(Modifier.weight(1f))
+                    WelcomePosterFan(height = artH, modifier = Modifier.align(Alignment.CenterHorizontally))
+                    Spacer(Modifier.weight(1f))
+                    WelcomeHeadline()
+                    Spacer(Modifier.height(14.dp))
+                    WelcomePoints()
+                    Spacer(Modifier.height(26.dp))
+                    OnboardingPrimaryButton(text = "Vamos lá", onClick = onContinue)
+                    Spacer(Modifier.height(64.dp))
+                }
+            }
+        }
+    }
+}
+
+private const val WELCOME_ART_RATIO = 887f / 661f
+
+@Composable
+private fun WelcomePosterFan(height: Dp, modifier: Modifier = Modifier) {
+    Box(modifier.size(width = height * WELCOME_ART_RATIO, height = height)) {
         Box(
             Modifier
                 .fillMaxSize()
                 .background(
-                    Brush.verticalGradient(
-                        0f to Color.Black.copy(alpha = 0.42f),
-                        0.22f to Color.Transparent,
-                        0.58f to Color.Transparent,
-                        0.80f to Color.Black.copy(alpha = 0.72f),
-                        1f to Color.Black,
+                    Brush.radialGradient(
+                        listOf(Gold.copy(alpha = 0.26f), Gold.copy(alpha = 0f)),
                     ),
                 ),
         )
-        Column(
+        Image(
+            painter = painterResource(R.drawable.welcome_posters),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+@Composable
+private fun WelcomeHeadline() {
+    Text(
+        text = "Assista a filmes e séries.",
+        color = Color.White,
+        fontSize = 30.sp,
+        lineHeight = 34.sp,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = (-0.5).sp,
+    )
+}
+
+@Composable
+private fun WelcomePoints() {
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        WelcomeBullet("Descubra novos conteúdos.")
+        WelcomeBullet("Aproveite seu entretenimento em um só lugar.")
+    }
+}
+
+@Composable
+private fun WelcomeBullet(text: String) {
+    Row(verticalAlignment = Alignment.Top) {
+        Box(
             Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp),
-        ) {
-            Spacer(Modifier.height(20.dp))
-            NetcineLogo(height = 30.dp)
-            Spacer(Modifier.weight(1f))
-            OnboardingPrimaryButton(text = "Vamos lá", onClick = onContinue)
-            Spacer(Modifier.height(64.dp))
-        }
+                .padding(top = 8.dp)
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(Gold),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = text,
+            color = Muted,
+            fontSize = 15.5.sp,
+            lineHeight = 21.sp,
+        )
     }
 }
 
