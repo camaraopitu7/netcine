@@ -212,8 +212,16 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
 
     implementation("androidx.activity:activity-compose:1.9.3")
+    // Instala o perfil base (assets/dexopt/baseline.prof) já no primeiro uso em
+    // aparelhos antigos; do Android 9 em diante o sistema também compila no install.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+
+    // Desbloqueio por impressão digital: prompt nativo do sistema (adaptado ao sensor do
+    // aparelho) com o PIN do perfil como alternativa. A biometria 1.4.0 dispensa FragmentActivity.
+    implementation("androidx.biometric:biometric:1.4.0")
+    implementation("androidx.biometric:biometric-compose:1.4.0")
 
     // Login Google nativo no celular (seletor de contas do sistema, sem abrir o navegador).
     implementation("androidx.credentials:credentials:1.6.0")

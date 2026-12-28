@@ -165,6 +165,7 @@ import androidx.media3.ui.SubtitleView
 import androidx.media3.ui.PlayerView
 import com.lumen.app.Http
 import com.lumen.app.ImeBackHandler
+import com.lumen.app.PerfMetrics
 import com.lumen.app.PlayRequest
 import com.lumen.app.ProfilePrefs
 import com.lumen.app.TorrentDataSource
@@ -761,14 +762,14 @@ fun PlayerOverlay(
                     else -> 50_000
                 },
                 when {
-                    req.live -> 200
+                    req.live -> 150
                     req.torrent -> 400
-                    else -> 250
+                    else -> 200
                 },
                 when {
-                    req.live -> 450
-                    req.torrent -> 650
-                    else -> 500
+                    req.live -> 380
+                    req.torrent -> 600
+                    else -> 400
                 },
             )
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -838,6 +839,8 @@ fun PlayerOverlay(
     }
 
     var firstFrame by remember(req) { mutableStateOf(false) }
+    val firstFrameStart = remember(req) { System.currentTimeMillis() }
+    var firstFrameLogged by remember(req) { mutableStateOf(false) }
     var trackProblem by remember(req) { mutableStateOf(false) }
     var hasVideoTrack by remember(req) { mutableStateOf(false) }
     val shownDur = if (dur > 0) dur else req.durMs
@@ -927,6 +930,10 @@ fun PlayerOverlay(
             }
 
             override fun onRenderedFirstFrame() {
+                if (!firstFrameLogged) {
+                    firstFrameLogged = true
+                    PerfMetrics.record("player.first_frame_ms", System.currentTimeMillis() - firstFrameStart)
+                }
                 firstFrame = true
             }
 

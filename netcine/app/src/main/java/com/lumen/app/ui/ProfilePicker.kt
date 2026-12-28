@@ -21,7 +21,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.lumen.app.AppPrefs
 import com.lumen.app.ProfilePrefs
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -56,7 +55,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -66,25 +64,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.util.lerp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import androidx.compose.ui.focus.FocusRequester
@@ -102,8 +94,6 @@ import com.lumen.app.PinResult
 import com.lumen.app.SearchRank
 import com.lumen.app.genrePt
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -133,9 +123,7 @@ object StartupGate {
     fun reset() { bannerReady = false }
 }
 
-private val Soft = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
 private val EaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-private val EaseMove = CubicBezierEasing(0.37f, 0f, 0.16f, 1f)
 
 /** Fundo de arte limpa e nítida: só hosts de key art de verdade (sem miniaturas/pôsteres tortos). */
 private val ART_HOSTS = listOf(
@@ -389,8 +377,7 @@ private fun RemoteBanner(m: Meta, name: String, modifier: Modifier = Modifier) {
  */
 @Composable
 fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
-    var chosen by remember { mutableStateOf<String?>(null) }
-    var chosenPin by remember { mutableStateOf<String?>(null) }
+    var switching by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<PickerDialog?>(null) }
     var input by remember { mutableStateOf("") }
@@ -422,15 +409,43 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     }
     val intro = remember { Animatable(0f) }
     val bannerIn = remember { Animatable(0f) }
-    val uiAlpha = remember { Animatable(1f) }
-    val sel = remember { Animatable(0f) }
-    val fly = remember { Animatable(0f) }
-    val bgAlpha = remember { Animatable(1f) }
-    val rects = remember { mutableStateMapOf<String, Rect>() }
     val firstTileFocus = remember { FocusRequester() }
     val doneFocus = remember { FocusRequester() }
     val pinFocus = remember { FocusRequester() }
     val addFocus = remember { FocusRequester() }
+
+    // Entrada animada compartilhada com o resto do app (uma única linha do tempo).
+    val profileIntro = LocalProfileIntro.current
+    fun enterWithAnimation(name: String, enter: () -> Boolean) {
+        if (switching != null) return
+        switching = name
+        val index = vm.profiles.indexOfFirst { it.equals(name, true) }
+        profileIntro.play(
+            name = name,
+            index = index,
+            enter = enter,
+            onDone = { switching = null; onFinished() },
+            onCancelled = { switching = null },
+        )
+    }
+
+    // Digital: o prompt do sistema aparece antes de qualquer animação de entrada;
+    // sucesso entra pela política do ViewModel e qualquer falha/“Usar PIN” abre o PIN.
+    val unlock = rememberBiometricUnlock(
+        onSuccess = { name ->
+            input = ""
+            pinError = false
+            pinMessage = null
+            dialog = null
+            enterWithAnimation(name) { vm.enterProfileWithBiometric(name) }
+        },
+        onFallback = { name ->
+            input = ""
+            pinError = false
+            pinMessage = null
+            dialog = PickerDialog.Pin(name)
+        },
+    )
 
     fun beginCreate() {
         if (!vm.profilesLoaded) { vm.toast("Carregando perfis..."); return }
@@ -445,8 +460,8 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     // TV: o primeiro bloco (o primeiro perfil ou o botão Adicionar) já abre em foco,
     // com o contorno branco. Ao fechar um diálogo ou uma tela interna, o foco volta para ele.
     if (BuildConfig.TV) {
-        LaunchedEffect(start, vm.profiles.size, dialog, createNew, editTarget, chosen, editing, guardianForCreate) {
-            if (start && chosen == null && dialog == null && !createNew && editTarget == null && !guardianForCreate) {
+        LaunchedEffect(start, vm.profiles.size, dialog, createNew, editTarget, switching, editing, guardianForCreate) {
+            if (start && switching == null && dialog == null && !createNew && editTarget == null && !guardianForCreate) {
                 delay(60)
                 runCatching {
                     if (editing) doneFocus.requestFocus() else firstTileFocus.requestFocus()
@@ -475,7 +490,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         // A arte local de reserva já está na tela; a abertura não precisa segurar a rede.
         StartupGate.bannerReady = true
         val stored = withContext(Dispatchers.IO) { BannerStore.load(ctx) }
-        if (stored.isNotEmpty() && usingFallback && chosen == null) {
+        if (stored.isNotEmpty() && usingFallback && switching == null) {
             banners = stored.shuffled(seed)
             usingFallback = false
             idx = 0
@@ -493,7 +508,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         if (!storedChecked) return@LaunchedEffect
         val l = live
         if (!BuildConfig.TV && l != null && l.isNotEmpty()) {
-            if ((banners.isEmpty() || usingFallback) && chosen == null) {
+            if ((banners.isEmpty() || usingFallback) && switching == null) {
                 banners = l.shuffled(seed)
                 usingFallback = false
                 idx = 0
@@ -523,18 +538,18 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     }
     // A capa já aparece enquanto a abertura ainda está saindo: nada de tela preta.
     LaunchedEffect(banners.isNotEmpty()) {
-        if (banners.isNotEmpty()) bannerIn.animateTo(1f, tween(700, easing = EaseOut))
+        if (banners.isNotEmpty()) bannerIn.animateTo(1f, tween(560, easing = EaseOut))
     }
     val textIn = remember { Animatable(0f) }
     LaunchedEffect(banners.isNotEmpty(), start) {
         if (banners.isNotEmpty()) {
             if (!start) delay(250)
-            textIn.animateTo(1f, tween(650, easing = EaseOut))
+            textIn.animateTo(1f, tween(520, easing = EaseOut))
         }
     }
     // Cada capa troca um pouco mais rápido que antes, mantendo a passagem suave.
-    LaunchedEffect(banners.size, chosen, start) {
-        if (!start || banners.size < 2 || chosen != null) return@LaunchedEffect
+    LaunchedEffect(banners.size, switching, start) {
+        if (!start || banners.size < 2 || switching != null) return@LaunchedEffect
         delay(2800)
         while (true) {
             delay(4700)
@@ -547,14 +562,11 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
-            // Fundo lido só no desenho: o fade final não recompõe a tela inteira.
-            .drawBehind { drawRect(Color.Black.copy(alpha = bgAlpha.value)) }
             .then(if (BuildConfig.TV) Modifier.focusProperties { canFocus = false } else Modifier)
+            .then(if (BuildConfig.TV) Modifier.tvFocusGate(switching != null) else Modifier)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { /* bloqueia o que está por baixo */ },
     ) {
         val density = LocalDensity.current
-        val wPx = with(density) { maxWidth.toPx() }
-        val hPx = with(density) { maxHeight.toPx() }
         val navInset = WindowInsets.navigationBars.getBottom(density)
         val panelH = 250.dp + with(density) { navInset.toDp() }
         val panelFrac = if (maxHeight > 0.dp) ((maxHeight - panelH) / maxHeight).coerceIn(0.25f, 0.85f) else 0.68f
@@ -564,7 +576,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         // as capas remotas entram por cima com fade assim que carregam, girando a cada
         // poucos segundos. Na TV o fundo continua preto liso.
         if (!BuildConfig.TV) {
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = uiAlpha.value }) {
+            Box(Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxWidth().fillMaxHeight(0.8f).clipToBounds()) {
                     Image(
                         painter = painterResource(R.drawable.picker_fallback),
@@ -577,11 +589,11 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                         Box(Modifier.fillMaxSize().graphicsLayer { alpha = bannerIn.value }) {
                             Crossfade(
                                 targetState = banners[idx.coerceIn(0, banners.size - 1)],
-                                animationSpec = tween(1100, easing = FastOutSlowInEasing),
+                                animationSpec = tween(650, easing = Motion.Decel),
                                 label = "capa",
                             ) { m ->
                                 val zoom = remember(m.id) { Animatable(1f) }
-                                LaunchedEffect(m.id) { zoom.animateTo(1.085f, tween(5600, easing = LinearEasing)) }
+                                LaunchedEffect(m.id) { zoom.animateTo(1.085f, tween(5200, easing = LinearEasing)) }
                                 Box(Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.value; scaleY = zoom.value }) {
                                     RemoteBanner(m, vm.title(m), Modifier.fillMaxSize())
                                 }
@@ -626,8 +638,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         if (!BuildConfig.TV) {
             Canvas(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .height(panelH)
-                    .graphicsLayer { alpha = uiAlpha.value },
+                    .height(panelH),
             ) {
                 val w = size.width
                 val rise = 14.dp.toPx()
@@ -663,8 +674,8 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
             if (banners.isNotEmpty()) {
                 Crossfade(
                     targetState = banners[idx.coerceIn(0, banners.size - 1)],
-                    animationSpec = tween(700, easing = FastOutSlowInEasing),
-                    modifier = Modifier.graphicsLayer { alpha = textIn.value * uiAlpha.value },
+                    animationSpec = tween(420, easing = Motion.Decel),
+                    modifier = Modifier.graphicsLayer { alpha = textIn.value },
                     label = "titulo",
                 ) { m ->
                     Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -695,9 +706,9 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
             }
             Crossfade(
                 targetState = editing,
-                animationSpec = tween(320, easing = FastOutSlowInEasing),
+                animationSpec = tween(240, easing = Motion.Decel),
                 modifier = Modifier.graphicsLayer {
-                    alpha = ((intro.value - 0.2f) / 0.5f).coerceIn(0f, 1f) * uiAlpha.value
+                    alpha = ((intro.value - 0.2f) / 0.5f).coerceIn(0f, 1f)
                 },
                 label = "subtitulo",
             ) { ed ->
@@ -736,8 +747,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                         Box(
                             Modifier.width(if (BuildConfig.TV) 136.dp else 106.dp).graphicsLayer {
                                 val p = EaseOut.transform(((intro.value - d) / span).coerceIn(0f, 1f))
-                                val fade = if (t is Tile.Person && t.name == chosen) 1f else uiAlpha.value
-                                alpha = p * fade
+                                alpha = p
                                 translationY = (1f - p) * 34.dp.toPx()
                             },
                             contentAlignment = Alignment.TopCenter,
@@ -745,21 +755,21 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                             TileView(
                                 tile = t,
                                 editing = editing,
-                                hidden = t is Tile.Person && t.name == chosen,
                                 modifier = if (BuildConfig.TV && myOrder == 0) Modifier.focusRequester(firstTileFocus) else Modifier,
-                                onBounds = { n, r -> rects[n] = r },
                             ) {
-                                if (chosen != null) return@TileView
+                                // Durante a animação de entrada, novos toques ficam bloqueados.
+                                if (switching != null) return@TileView
                                 when (t) {
                                     is Tile.Person -> when {
                                         editing && vm.profileNeedsPin(t.name) -> {
                                             input = ""; pinError = false; dialog = PickerDialog.Pin(t.name, edit = true)
                                         }
                                         editing -> { editPin = null; editTarget = t.name }
+                                        vm.profileNeedsPin(t.name) && vm.profileCanUseBiometric(t.name) -> unlock(t.name)
                                         vm.profileNeedsPin(t.name) -> {
                                             input = ""; pinError = false; dialog = PickerDialog.Pin(t.name)
                                         }
-                                        else -> { chosenPin = null; chosen = t.name }
+                                        else -> enterWithAnimation(t.name) { vm.enterProfile(t.name) }
                                     }
                                     Tile.Add -> beginCreate()
                                     Tile.Edit -> editing = !editing
@@ -790,8 +800,8 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         // ---- tela "Editar perfil", por cima de tudo
         AnimatedVisibility(
             visible = editTarget != null,
-            enter = slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(260)),
-            exit = slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } + fadeOut(tween(220)),
+            enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it / 5 } + fadeIn(tween(Motion.FadeInMs, easing = Motion.Decel)),
+            exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it / 5 } + fadeOut(tween(Motion.FadeOutMs)),
         ) {
             shownEdit?.let { n ->
                 key(n, editPin) {
@@ -807,8 +817,8 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         // ---- criar perfil novo (tela cheia, igual editar perfil)
         AnimatedVisibility(
             visible = createNew,
-            enter = slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(260)),
-            exit = slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } + fadeOut(tween(220)),
+            enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it / 5 } + fadeIn(tween(Motion.FadeInMs, easing = Motion.Decel)),
+            exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it / 5 } + fadeOut(tween(Motion.FadeOutMs)),
         ) {
             if (createNew) {
                 EditProfileScreen(
@@ -817,86 +827,6 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                 )
             }
         }
-
-        // ---- avatar escolhido: vai ao centro e depois voa até a aba do perfil
-        val who = chosen
-        if (who != null) {
-            val r = rects[who]
-            if (r != null) {
-                val startC = r.center
-                val midC = androidx.compose.ui.geometry.Offset(wPx / 2f, hPx * 0.46f)
-                val itemW = (wPx - with(density) { 32.dp.toPx() }) / 4f
-                // Celular: voa até a aba Minha Netcine embaixo. Televisão: voa
-                // até o item do perfil na faixa lateral (46dp da esquerda).
-                val navC = if (BuildConfig.TV) {
-                    androidx.compose.ui.geometry.Offset(
-                        with(density) { 79.dp.toPx() },
-                        with(density) { 39.dp.toPx() },
-                    )
-                } else {
-                    androidx.compose.ui.geometry.Offset(
-                        wPx - with(density) { 16.dp.toPx() } - itemW / 2f,
-                        hPx - navInset - with(density) { 32.dp.toPx() },
-                    )
-                }
-                val sMid = 176f / 78f
-                val sNav = 26f / 78f
-                val sizePx = with(density) { AVATAR.toPx() }
-                // Posição, escala e alpha são lidos no offset/graphicsLayer: o
-                // avatar voa a 60 fps sem recompor a tela de perfis a cada quadro.
-                Box(
-                    Modifier
-                        .offset {
-                            val f = fly.value
-                            val s = sel.value
-                            val cx = if (f > 0f) lerp(midC.x, navC.x, f) else lerp(startC.x, midC.x, s)
-                            val cy = if (f > 0f) lerp(midC.y, navC.y, f) else lerp(startC.y, midC.y, s)
-                            IntOffset((cx - sizePx / 2f).roundToInt(), (cy - sizePx / 2f).roundToInt())
-                        }
-                        .size(AVATAR)
-                        .graphicsLayer {
-                            val f = fly.value
-                            val s = sel.value
-                            val sc = if (f > 0f) lerp(sMid, sNav, f) else lerp(1f, sMid, s)
-                            scaleX = sc
-                            scaleY = sc
-                            alpha = if (f > 0.88f) 1f - (f - 0.88f) / 0.12f else 1f
-                        },
-                ) { ProfileAvatar(who, AVATAR) }
-            }
-        }
-    }
-
-    // ---- sequência da escolha
-    LaunchedEffect(chosen) {
-        val name = chosen ?: return@LaunchedEffect
-        coroutineScope {
-            val f = async { uiAlpha.animateTo(0f, tween(300, easing = FastOutSlowInEasing)) }
-            val s = async { sel.animateTo(1f, tween(560, easing = CubicBezierEasing(0.32f, 0f, 0.2f, 1f))) }
-            f.await(); s.await()
-        }
-        // Entra no perfil e começa a revelar a tela de trás enquanto o avatar
-        // ainda voa até a barra; a sequência inteira fica ágil, sem travar.
-        delay(380)
-        if (!vm.user?.name.equals(name, true)) {
-            if (!vm.enterProfile(name, chosenPin)) {
-                // Entrada recusada: restaura o seletor em vez de escondê-lo e deixar a tela preta.
-                uiAlpha.snapTo(1f)
-                sel.snapTo(0f)
-                chosen = null
-                chosenPin = null
-                return@LaunchedEffect
-            }
-        } else {
-            vm.showProfileSheet = false
-            vm.goHome()
-        }
-        coroutineScope {
-            val f = async { fly.animateTo(1f, tween(720, easing = EaseMove)) }
-            val b = async { delay(140); bgAlpha.animateTo(0f, tween(620, easing = FastOutSlowInEasing)) }
-            f.await(); b.await()
-        }
-        onFinished()
     }
 
     // ---- criar perfil / PIN
@@ -1073,11 +1003,12 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
             },
             confirmButton = {
                 TextButton(modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)), onClick = {
-                    when (val r = vm.verifyProfilePin(dlg.name, input)) {
+                    val pin = input
+                    when (val r = vm.verifyProfilePin(dlg.name, pin)) {
                         is PinResult.Ok -> {
                             dialog = null
-                            if (dlg.edit) { editPin = input; editTarget = dlg.name }
-                            else { chosenPin = input; chosen = dlg.name }
+                            if (dlg.edit) { editPin = pin; editTarget = dlg.name }
+                            else enterWithAnimation(dlg.name) { vm.enterProfile(dlg.name, pin) }
                         }
                         is PinResult.Locked -> {
                             pinError = true; pinMessage = vm.pinLockedText(r.remainingMs); input = ""
@@ -1108,15 +1039,13 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
 private fun TileView(
     tile: Tile,
     editing: Boolean,
-    hidden: Boolean,
     modifier: Modifier = Modifier,
-    onBounds: (String, Rect) -> Unit,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     val tileShape = RoundedCornerShape(14.dp)
     Column(
-        modifier.graphicsLayer { alpha = if (hidden) 0f else 1f }
+        modifier
             .onFocusChanged { focused = it.isFocused }
             .then(if (BuildConfig.TV && focused) Modifier.border(3.dp, Color.White, tileShape) else Modifier)
             .clip(tileShape).clickable(onClick = onClick).padding(horizontal = 4.dp, vertical = 2.dp),
@@ -1128,9 +1057,7 @@ private fun TileView(
         ) {
             when (tile) {
                 is Tile.Person -> {
-                    Box(Modifier.onGloballyPositioned { onBounds(tile.name, it.boundsInRoot()) }) {
-                        ProfileAvatar(tile.name, AVATAR)
-                    }
+                    ProfileAvatar(tile.name, AVATAR)
                     if (editing) {
                         val shape = RoundedCornerShape(AVATAR * 0.24f)
                         Box(

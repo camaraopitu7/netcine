@@ -2,6 +2,7 @@
 
 package com.lumen.app.ui
 
+import android.os.SystemClock
 import android.view.LayoutInflater
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -42,6 +43,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.lumen.app.Http
+import com.lumen.app.PerfMetrics
 import com.lumen.app.R
 import com.lumen.app.TrailerClip
 import com.lumen.app.TrailerMediaCache
@@ -125,6 +127,9 @@ fun TrailerPlayer(
     var failed by remember(clip.id) { mutableStateOf(false) }
     var retryNonce by remember(clip.id) { mutableIntStateOf(0) }
     val retry = remember(clip.id) { TrailerRetryState() }
+    // Mede o tempo até o primeiro quadro (aparece no Logcat em builds de diagnóstico).
+    val startedAt = remember(clip.id) { SystemClock.elapsedRealtime() }
+    var firstFrameReported by remember(clip.id) { mutableStateOf(false) }
 
     // Falha de rede/link: passa para o próximo clipe na hora (o seguinte já está
     // pré-resolvido), sem reiniciar o mesmo clipe e dobrar a espera.
@@ -278,9 +283,14 @@ fun TrailerPlayer(
             }
     }
 
+    var prepared by remember(exo) { mutableStateOf(false) }
     DisposableEffect(exo, clip.id) {
         val l = object : Player.Listener {
             override fun onRenderedFirstFrame() {
+                if (!firstFrameReported) {
+                    firstFrameReported = true
+                    PerfMetrics.record("trailer.first_frame_ms", SystemClock.elapsedRealtime() - startedAt)
+                }
                 shownCb()
             }
 
@@ -290,7 +300,6 @@ fun TrailerPlayer(
         }
         exo.addListener(l)
         controller?.attach(exo)
-        exo.prepare()
         onDispose {
             controller?.detach(exo)
             exo.removeListener(l)
@@ -298,7 +307,18 @@ fun TrailerPlayer(
         }
     }
 
+    // O clipe ativo prepara na hora, para o primeiro quadro chegar o quanto antes.
+    // A página vizinha (já composta e pausada para o swipe) espera um instante curto:
+    // não disputa rede e decodificador com o primeiro quadro do clipe atual, mas
+    // continua preparada bem antes de a pessoa arrastar.
     LaunchedEffect(exo, active) {
+        if (!prepared) {
+            if (!active) delay(220)
+            if (!prepared) {
+                exo.prepare()
+                prepared = true
+            }
+        }
         if (exo.playWhenReady != active) exo.playWhenReady = active
     }
     // Se o clipe travar no buffer ou ficar parado no mesmo quadro (rede instável

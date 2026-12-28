@@ -1,0 +1,13 @@
+# Perfil base do Netcine (regras HRF com curingas; o R8 reescreve para o APK final).
+# Cobre abertura, seleção/troca de perfil, Início, Clipes, player e biometria.
+HSPLcom/lumen/app/**->**(**)
+HSPLandroidx/compose/runtime/**->**(**)
+HSPLandroidx/compose/ui/platform/**->**(**)
+HSPLandroidx/compose/ui/node/**->**(**)
+HSPLandroidx/compose/animation/**->**(**)
+HSPLandroidx/compose/foundation/gestures/**->**(**)
+HSPLandroidx/compose/foundation/lazy/**->**(**)
+HSPLandroidx/compose/foundation/pager/**->**(**)
+HSPLandroidx/media3/exoplayer/**->**(**)
+HSPLandroidx/media3/ui/**->**(**)
+HSPLandroidx/biometric/**->**(**)

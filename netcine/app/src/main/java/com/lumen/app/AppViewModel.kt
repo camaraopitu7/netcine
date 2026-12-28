@@ -2212,6 +2212,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Milissegundos restantes de bloqueio do PIN (0 = pode tentar). */
     fun pinLockedMs(name: String): Long = ProfilePrefs.pinLockedRemainingMs(name)
 
+    /**
+     * Autorização central da digital: só vale para perfil existente, com PIN cadastrado,
+     * digital ligada e sem bloqueio progressivo pendente. O PIN continua sendo o fallback.
+     */
+    fun profileCanUseBiometric(name: String): Boolean {
+        if (!profilesLoaded) return false
+        val n = ProfilePrefs.normalizeName(name)
+        if (ProfilePrefs.idFor(n) == null) return false
+        if (!ProfilePrefs.hasPin(n)) return false
+        if (!ProfilePrefs.biometricEnabled(n)) return false
+        return ProfilePrefs.pinLockedRemainingMs(n) <= 0L
+    }
+
     private fun pinLockedMessage(ms: Long): String {
         val sec = ((ms + 999L) / 1000L).coerceAtLeast(1L)
         return if (sec >= 60L) "Muitas tentativas. Tente novamente em ${(sec + 59L) / 60L} min."
@@ -2394,6 +2407,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return false
         }
         if (!requirePin(u.name, pin)) return false
+        return enterProfileAuthorized(u)
+    }
+
+    /**
+     * Entrada autorizada pelo prompt de digital. Revalida a política no ViewModel
+     * (flag, PIN e bloqueio progressivo) em vez de confiar só na UI.
+     */
+    fun enterProfileWithBiometric(name: String): Boolean {
+        if (!profilesLoaded) {
+            toast("Carregando perfis...")
+            return false
+        }
+        val n = ProfilePrefs.normalizeName(name)
+        val u = users.load(n) ?: run {
+            toast("Não encontrei esse perfil.")
+            return false
+        }
+        if (!ProfilePrefs.hasPin(u.name) || !ProfilePrefs.biometricEnabled(u.name)) {
+            toast("Digital não ativada neste perfil.")
+            return false
+        }
+        val locked = ProfilePrefs.pinLockedRemainingMs(u.name)
+        if (locked > 0L) {
+            toast(pinLockedMessage(locked))
+            return false
+        }
+        return enterProfileAuthorized(u)
+    }
+
+    private fun enterProfileAuthorized(u: UserData): Boolean {
         val changedProfile = !user?.name.equals(u.name, true)
         flushProfile(user?.name)
         resetProfilePlayback()
@@ -2431,6 +2474,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return true
         }
         return enterProfile(n, pin)
+    }
+
+    /** Troca de perfil autorizada pelo prompt de digital (mesma política de [enterProfileWithBiometric]). */
+    fun switchProfileWithBiometric(name: String): Boolean {
+        val n = ProfilePrefs.normalizeName(name)
+        if (user?.name.equals(n, true)) {
+            if (!profileCanUseBiometric(n)) {
+                val locked = ProfilePrefs.pinLockedRemainingMs(n)
+                if (locked > 0L) toast(pinLockedMessage(locked))
+                return false
+            }
+            showProfileSheet = false
+            return true
+        }
+        return enterProfileWithBiometric(n)
     }
 
     /**
@@ -3109,12 +3167,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             clipFeed.forEach { rememberMeta(it) }
 
             var lastPublishAt = 0L
+            var flushJob: kotlinx.coroutines.Job? = null
             fun publish(force: Boolean = false) {
                 if (seq != clipSeq) return
                 val now = System.currentTimeMillis()
                 // Primeiros itens entram rápido; depois agrupa para não engasgar a rolagem.
                 val interval = if (clipFeed.size < 8) 150L else 400L
-                if (!force && clipFeed.isNotEmpty() && now - lastPublishAt < interval) return
+                if (!force && clipFeed.isNotEmpty() && now - lastPublishAt < interval) {
+                    // Confirmação chegou logo depois de uma publicação: agenda o
+                    // fechamento do lote em vez de esperar a fila inteira de sondagens.
+                    if (flushJob?.isActive != true) {
+                        val wait = (interval - (now - lastPublishAt)).coerceAtLeast(16L)
+                        flushJob = launch {
+                            delay(wait)
+                            publish(force = true)
+                        }
+                    }
+                    return
+                }
                 lastPublishAt = now
                 val out = clipFeed.toMutableList()
                 var added = false
@@ -3147,7 +3217,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             coroutineScope {
-                val sem = Semaphore(6)
+                // Sondagem inicial mais enxuta: três títulos por vez deixam o
+                // primeiro clipe (e os seguintes) prontos sem saturar a rede com
+                // dezenas de buscas simultâneas; o feed continua crescendo depois.
+                val sem = Semaphore(3)
                 toProbe.map { idx ->
                     val m = candidates[idx]
                     val mKey = candidateKeys[idx]

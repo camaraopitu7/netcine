@@ -104,6 +104,47 @@ class ProfilePrefsSecurityInstrumentedTest {
     }
 
     @Test
+    fun biometricFlagRequiresPinStaysLocalAndClearsWhenPinIsRemoved() {
+        store.create("Ana")
+        // Sem PIN não há desbloqueio biométrico nem como ativar a flag.
+        assertFalse(ProfilePrefs.biometricEnabled("Ana"))
+        assertFalse(ProfilePrefs.setBiometric("Ana", true))
+        assertFalse(ProfilePrefs.biometricEnabled("Ana"))
+
+        ProfilePrefs.setPin("Ana", "1234")
+        assertTrue(ProfilePrefs.setBiometric("Ana", true))
+        assertTrue(ProfilePrefs.biometricEnabled("Ana"))
+
+        // Trocar o PIN do mesmo perfil preserva a digital...
+        ProfilePrefs.setPin("Ana", "5678")
+        assertTrue(ProfilePrefs.biometricEnabled("Ana"))
+
+        // ...mas remover o PIN desliga a digital.
+        ProfilePrefs.setPin("Ana", null)
+        assertFalse(ProfilePrefs.biometricEnabled("Ana"))
+        assertFalse(ProfilePrefs.setBiometric("Ana", true))
+
+        // Flag órfã gravada à mão sem PIN não libera nada (fail-closed).
+        val id = store.idFor("Ana")!!
+        AppPrefs.open(ctx, UserStore.PROFILE_PREFS).edit().putBoolean("$id|bio", true).commit()
+        assertFalse(ProfilePrefs.biometricEnabled("Ana"))
+
+        // A digital fica só no aparelho: nunca entra nas preferências sincronizadas.
+        ProfilePrefs.setPin("Ana", "1234")
+        assertTrue(ProfilePrefs.setBiometric("Ana", true))
+        assertFalse(ProfilePrefs.syncablePrefs(id).containsKey("bio"))
+
+        // Desligar volta ao PIN apenas, e a flag não vaza para outro perfil.
+        assertTrue(ProfilePrefs.setBiometric("Ana", false))
+        assertFalse(ProfilePrefs.biometricEnabled("Ana"))
+        store.create("Bia")
+        ProfilePrefs.setPin("Bia", "1111")
+        assertFalse(ProfilePrefs.biometricEnabled("Bia"))
+        assertTrue(ProfilePrefs.setBiometric("Bia", true))
+        assertFalse(ProfilePrefs.biometricEnabled("Ana"))
+    }
+
+    @Test
     fun renameIsNoOpAndCorruptSaltFailsClosed() {
         store.create("Ana")
         ProfilePrefs.setPin("Ana", "1234")

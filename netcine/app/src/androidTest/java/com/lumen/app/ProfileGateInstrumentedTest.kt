@@ -128,6 +128,56 @@ class ProfileGateInstrumentedTest {
     }
 
     @Test
+    fun biometricEntryAndSwitchRequirePinFlagAndRespectLockout() {
+        val vm = newVm()
+        assertTrue(vm.createProfile("Ana"))
+        ProfilePrefs.setPin("Ana", "1234")
+
+        // Sem digital ligada, biometria não entra e não cria atalho para pular o PIN.
+        assertFalse(vm.profileCanUseBiometric("Ana"))
+        assertFalse(vm.enterProfileWithBiometric("Ana"))
+        assertFalse(vm.enterProfileWithBiometric("NaoExiste"))
+        assertNull(vm.user)
+
+        assertTrue(ProfilePrefs.setBiometric("Ana", true))
+        assertTrue(vm.profileCanUseBiometric("Ana"))
+
+        // O bloqueio progressivo do PIN também bloqueia a biometria.
+        repeat(PinLockout.FREE_ATTEMPTS) { vm.verifyProfilePin("Ana", "0000") }
+        assertTrue(vm.pinLockedMs("Ana") > 0L)
+        assertFalse(vm.profileCanUseBiometric("Ana"))
+        assertFalse(vm.enterProfileWithBiometric("Ana"))
+        assertNull(vm.user)
+
+        // Redefinir o PIN mantém a digital e zera o bloqueio; aí sim entra por biometria.
+        ProfilePrefs.setPin("Ana", "1234")
+        assertTrue(vm.profileCanUseBiometric("Ana"))
+        assertTrue(vm.enterProfileWithBiometric("Ana"))
+        assertEquals("Ana", vm.user?.name)
+
+        assertTrue(vm.createProfile("Bia", "1234"))
+        ProfilePrefs.setPin("Bia", "4321")
+        // Bia ainda sem digital: a troca por biometria é recusada e o perfil atual permanece.
+        assertFalse(vm.switchProfileWithBiometric("Bia"))
+        assertEquals("Ana", vm.user?.name)
+        assertTrue(ProfilePrefs.setBiometric("Bia", true))
+        assertTrue(vm.switchProfileWithBiometric("Bia"))
+        assertEquals("Bia", vm.user?.name)
+
+        // Perfil sem PIN não usa a política biométrica (o caminho normal continua sem PIN).
+        assertTrue(vm.createProfile("Carla", "1234"))
+        assertFalse(vm.switchProfileWithBiometric("Carla"))
+        assertEquals("Bia", vm.user?.name)
+
+        // Remover o PIN de Bia desliga a digital: não entra mais por biometria.
+        vm.signOut()
+        ProfilePrefs.setPin("Bia", null)
+        assertFalse(vm.profileCanUseBiometric("Bia"))
+        assertFalse(vm.enterProfileWithBiometric("Bia"))
+        assertNull(vm.user)
+    }
+
+    @Test
     fun verifyProfilePinReportsLockoutAfterFiveFailures() {
         val vm = newVm()
         assertTrue(vm.createProfile("Ana"))

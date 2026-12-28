@@ -146,6 +146,11 @@ private fun EditProfileScreenContent(
         else ProfilePrefs.defaultGameId(name)
     }
     var hasPin by remember { mutableStateOf(if (create) false else ProfilePrefs.hasPin(name)) }
+    // Digital: só existe como atalho do PIN, nunca sem ele. O sensor é consultado
+    // uma vez; sem sensor utilizável a opção simplesmente não aparece.
+    val bioAvailable = remember(ctx) { biometricAvailable(ctx) }
+    var bioOn by remember { mutableStateOf(if (create) false else ProfilePrefs.biometricEnabled(name)) }
+    var offerBio by remember { mutableStateOf(false) }
     // Modo criar: avatar escolhido localmente até salvar.
     var pendingAvatar by remember { mutableStateOf("p" + kotlin.random.Random.nextInt(AVATAR_PRESETS.size)) }
     var pendingPhotoUri by remember { mutableStateOf<android.net.Uri?>(null) }
@@ -228,8 +233,11 @@ private fun EditProfileScreenContent(
             "new" -> { firstPin = d; pinInput = ""; pinStep = "confirm" }
             "confirm" -> if (d == firstPin) {
                 ProfilePrefs.setPin(name, d); hasPin = true; authPin = d
+                bioOn = ProfilePrefs.biometricEnabled(name)
                 vm.toast("Bloqueio de perfil criado.")
                 pinInput = ""; page = "main"
+                // Ao criar/ativar o PIN numérico num aparelho com sensor, oferece a digital.
+                if (bioAvailable && !bioOn) offerBio = true
             } else { pinError = true; pinErrorMsg = null; pinInput = "" }
             "verify_change" -> when (val r = vm.verifyProfilePin(name, d)) {
                 is PinResult.Ok -> { pinInput = ""; pinStep = "new" }
@@ -238,7 +246,7 @@ private fun EditProfileScreenContent(
             }
             "verify_remove" -> when (val r = vm.verifyProfilePin(name, d)) {
                 is PinResult.Ok -> {
-                    ProfilePrefs.setPin(name, null); hasPin = false; authPin = null
+                    ProfilePrefs.setPin(name, null); hasPin = false; authPin = null; bioOn = false
                     vm.toast("Bloqueio de perfil removido.")
                     pinInput = ""; page = "main"
                 }
@@ -290,10 +298,24 @@ private fun EditProfileScreenContent(
                 onBack = {
                     if (pinStep != "intro" && pinStep != "manage") { pinInput = ""; pinError = false; pinErrorMsg = null; pinStep = pinHome() } else page = "main"
                 },
-                onStart = { pinInput = ""; pinError = false; pinStep = "new" },
+                onStart = {
+                    pinInput = ""; pinError = false; pinStep = "new"
+                    // PIN novo nasce sem digital; a oferta aparece depois de confirmar.
+                    bioOn = false
+                    ProfilePrefs.setBiometric(name, false)
+                },
                 onChange = { pinInput = ""; pinError = false; pinStep = "verify_change" },
                 onRemove = { pinInput = ""; pinError = false; pinStep = "verify_remove" },
                 onDigits = ::onPinDigits,
+                biometricAvailable = bioAvailable,
+                biometricOn = bioOn,
+                onToggleBiometric = {
+                    val next = !bioOn
+                    if (ProfilePrefs.setBiometric(name, next)) {
+                        bioOn = next
+                        vm.toast(if (next) "Entrada por digital ativada." else "Entrada por digital desativada.")
+                    }
+                },
             )
         } else if (page == "avatar") {
             val hasPendingPhoto = create && pendingPhotoUri != null
@@ -560,6 +582,48 @@ private fun EditProfileScreenContent(
             )
         }
     }
+
+    // Depois de criar/ativar o PIN num aparelho com sensor, oferece a digital
+    // (opcional). O PIN já está salvo; qualquer escolha aqui não desfaz o bloqueio.
+    if (offerBio) {
+        val offerFocus = remember { FocusRequester() }
+        if (com.lumen.app.BuildConfig.TV) {
+            LaunchedEffect(Unit) {
+                delay(140)
+                runCatching { offerFocus.requestFocus() }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { offerBio = false },
+            containerColor = Color(0xFF2B2B2B),
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFCFCFCF),
+            title = { Text("Usar impressão digital?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Além do PIN, você pode entrar em $name usando a digital cadastrada neste aparelho. O PIN continua valendo como alternativa.",
+                    color = Color(0xFFCFCFCF), fontSize = 14.sp, lineHeight = 20.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp)),
+                    onClick = {
+                        if (ProfilePrefs.setBiometric(name, true)) bioOn = true
+                        offerBio = false
+                    },
+                ) { Text("Ativar", color = Gold, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(
+                    modifier = Modifier
+                        .then(if (com.lumen.app.BuildConfig.TV) Modifier.focusRequester(offerFocus) else Modifier)
+                        .tvFocusRing(RoundedCornerShape(8.dp)),
+                    onClick = { offerBio = false },
+                ) { Text("Agora não", color = Color.White) }
+            },
+        )
+    }
 }
 
 @Composable
@@ -743,6 +807,9 @@ private fun PinPage(
     onChange: () -> Unit,
     onRemove: () -> Unit,
     onDigits: (String) -> Unit,
+    biometricAvailable: Boolean = false,
+    biometricOn: Boolean = false,
+    onToggleBiometric: () -> Unit = {},
 ) {
     val entering = step != "intro" && step != "manage"
     val firstBtnFocus = remember { FocusRequester() }
@@ -776,6 +843,14 @@ private fun PinPage(
                     color = SubText, fontSize = 16.sp, lineHeight = 23.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 14.dp),
                 )
+                if (step == "manage" && biometricAvailable) {
+                    Text(
+                        if (biometricOn) "A digital cadastrada no aparelho também desbloqueia este perfil."
+                        else "Você pode ativar a digital cadastrada no aparelho como atalho, mantendo o PIN.",
+                        color = SubText, fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
             }
             Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (step == "manage") {
@@ -783,6 +858,13 @@ private fun PinPage(
                         "Alterar PIN", true, onChange,
                         if (com.lumen.app.BuildConfig.TV) Modifier.focusRequester(firstBtnFocus) else Modifier,
                     )
+                    if (biometricAvailable) {
+                        PinButton(
+                            if (biometricOn) "Desativar entrada por digital" else "Usar digital para entrar",
+                            false,
+                            onToggleBiometric,
+                        )
+                    }
                     PinButton("Remover bloqueio", false, onRemove)
                 } else {
                     PinButton(
