@@ -103,7 +103,11 @@ class ProfileIntroTest {
         assertTrue(ProfileIntroTimeline.EnterMs >= 450)
         assertTrue(ProfileIntroTimeline.HoldMs >= 200)
         assertTrue(ProfileIntroTimeline.ExitMs >= 600)
-        assertEquals(ProfileIntroTimeline.TotalMs.toFloat(), ProfileIntroTimeline.EnterMs + ProfileIntroTimeline.HoldMs + ProfileIntroTimeline.ExitMs)
+        assertEquals(
+            ProfileIntroTimeline.TotalMs.toFloat(),
+            (ProfileIntroTimeline.EnterMs + ProfileIntroTimeline.HoldMs + ProfileIntroTimeline.ExitMs).toFloat(),
+            0.0001f,
+        )
     }
 
     @Test
