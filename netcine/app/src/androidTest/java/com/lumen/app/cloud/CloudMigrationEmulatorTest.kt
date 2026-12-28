@@ -1046,7 +1046,7 @@ class CloudMigrationEmulatorTest {
                             40_000L, 100_000L, 1_700_000_000_000L,
                         ),
                     ),
-                    ratings = mapOf("tt-rest-ana" to 3),
+                    ratings = mapOf("tt-rest-ana" to 2),
                     trailers = listOf(CloudEmu.savedTitle("tt-rest-trailer", "Trailer Ana")),
                     searches = listOf("busca-local-ana-restore"),
                     ts = 1_700_000_000_000L,
@@ -1133,7 +1133,7 @@ class CloudMigrationEmulatorTest {
         val restoredAna = users.loadById(ana)!!
         assertTrue("lista restaurada", restoredAna.list.any { it.id == "tt-rest-ana" })
         assertTrue("histórico restaurado", restoredAna.history.values.any { it.id == "tt-rest-ana" })
-        assertEquals("avaliação restaurada", 3, restoredAna.ratings["tt-rest-ana"])
+        assertEquals("avaliação restaurada", 2, restoredAna.ratings["tt-rest-ana"])
         assertTrue("trailer restaurado", restoredAna.trailers.any { it.id == "tt-rest-trailer" })
         assertEquals("en", ProfilePrefs.syncablePrefs(ana)["audio"])
         assertEquals("12", ProfilePrefs.syncablePrefs(ana)["parental"])
