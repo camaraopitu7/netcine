@@ -3,6 +3,7 @@ package com.lumen.app
 import com.lumen.app.ui.ProfileIntroController
 import com.lumen.app.ui.ProfileIntroTimeline
 import com.lumen.app.ui.ProfileOrigin
+import com.lumen.app.ui.profileDestinationFor
 import com.lumen.app.ui.profileOriginFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -107,6 +108,24 @@ class ProfileIntroTest {
             assertTrue(f.alpha in 0f..1f)
             i++
         }
+    }
+
+    @Test
+    fun destinationMatchesTheRealAvatarInPhoneNavBarAndTvTopBar() {
+        // Celular: 4º item da barra (largura - 32dp de margem, 8dp de padding interno,
+        // 4 itens) e avatar centralizado na coluna (27dp + 3dp + 13dp de rótulo em 52dp).
+        val unit = 3f
+        val navBottom = 60f
+        val phone = profileDestinationFor(1080f, 2400f, navBottom, unit, tv = false)
+        assertEquals(1080f * 0.875f - 15f * unit, phone.x, 0.5f)
+        assertEquals(2400f - navBottom - 47f * unit, phone.y, 0.5f)
+        assertEquals(27f / ProfileIntroTimeline.AvatarDp, phone.scale, 0.0001f)
+
+        // TV: barra superior com margem de 48dp, item com 16dp/8dp e avatar de 30dp.
+        val tv = profileDestinationFor(1920f, 1080f, 0f, unit, tv = true)
+        assertEquals((48f + 16f + 15f) * unit, tv.x, 0.5f)
+        assertEquals((16f + 8f + 15f) * unit, tv.y, 0.5f)
+        assertEquals(30f / ProfileIntroTimeline.AvatarDp, tv.scale, 0.0001f)
     }
 
     @Test

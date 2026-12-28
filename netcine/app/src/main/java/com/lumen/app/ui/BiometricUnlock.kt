@@ -13,13 +13,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import com.lumen.app.BuildConfig
 
-/** Existe sensor biométrico forte utilizável neste aparelho? */
-internal fun biometricAvailable(ctx: Context): Boolean = runCatching {
-    BiometricManager.from(ctx)
-        .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
-        BiometricManager.BIOMETRIC_SUCCESS
-}.getOrDefault(false)
+/** Existe sensor biométrico forte utilizável neste aparelho? Na TV nunca: lá só há PIN. */
+internal fun biometricAvailable(ctx: Context): Boolean {
+    if (BuildConfig.TV) return false
+    return runCatching {
+        BiometricManager.from(ctx)
+            .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+    }.getOrDefault(false)
+}
 
 /**
  * Fluxo "tocar no perfil → prompt nativo de digital → sucesso ou fallback".

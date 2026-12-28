@@ -57,6 +57,38 @@ fun profileOriginFor(index: Int): ProfileOrigin = when (index.coerceAtLeast(0)) 
 /** Posição (centro), escala e opacidade do avatar voador num instante da linha do tempo. */
 data class ProfileFlight(val cx: Float, val cy: Float, val scale: Float, val alpha: Float)
 
+/** Ponto (centro) e escala em que o avatar animado pousa sobre o avatar fixo da barra. */
+data class ProfileDestination(val x: Float, val y: Float, val scale: Float)
+
+/**
+ * Destino do avatar no avatar fixo do app: no celular, o 4º item da barra inferior
+ * (avatar de 27dp); na TV, o avatar do topo esquerdo (30dp, 79dp/39dp do canto).
+ * As medidas acompanham [com.lumen.app.MainActivity] (nav bar) e [com.lumen.app.ui.TvTopBar]
+ * para o avatar animado terminar exatamente sobre o avatar real, sem pulo no fim.
+ */
+fun profileDestinationFor(
+    width: Float,
+    height: Float,
+    navBottom: Float,
+    unit: Float,
+    tv: Boolean,
+): ProfileDestination = if (tv) {
+    ProfileDestination(
+        x = 79f * unit,
+        y = 39f * unit,
+        scale = 30f / ProfileIntroTimeline.AvatarDp,
+    )
+} else {
+    ProfileDestination(
+        // Largura útil = width - 40dp (16dp de cada lado + 4dp de cada lado da Row),
+        // dividida em 4 itens iguais; centro do 4º item = 20dp + 3,5 * item.
+        x = width * 0.875f - 15f * unit,
+        // Altura da barra (62dp) + 8dp de margem; coluna (27 + 3 + 13dp) centrada em 52dp.
+        y = height - navBottom - 47f * unit,
+        scale = 27f / ProfileIntroTimeline.AvatarDp,
+    )
+}
+
 /**
  * Linha do tempo única da entrada/troca de perfil. Um só progresso (0..1), avançado em
  * tempo linear, comanda avatar, fundo preto e revelação do app: tudo é função pura do
@@ -314,20 +346,14 @@ fun ProfileIntroHost(controller: ProfileIntroController, modifier: Modifier = Mo
         val hPx = with(density) { maxHeight.toPx() }
         val centerX = wPx / 2f
         val centerY = if (BuildConfig.TV) hPx * 0.48f else hPx * 0.46f
-        val itemW = (wPx - with(density) { 32.dp.toPx() }) / 4f
         // Destino no avatar da barra: embaixo à direita no celular, topo à esquerda na TV.
-        val destX: Float
-        val destY: Float
-        val destScale: Float
-        if (BuildConfig.TV) {
-            destX = with(density) { 79.dp.toPx() }
-            destY = with(density) { 39.dp.toPx() }
-            destScale = 30f / ProfileIntroTimeline.AvatarDp
-        } else {
-            destX = wPx - with(density) { 16.dp.toPx() } - itemW / 2f
-            destY = hPx - navBottom - with(density) { 32.dp.toPx() }
-            destScale = 27f / ProfileIntroTimeline.AvatarDp
+        val unit = density.density
+        val dest = remember(wPx, hPx, navBottom, unit) {
+            profileDestinationFor(wPx, hPx, navBottom.toFloat(), unit, BuildConfig.TV)
         }
+        val destX = dest.x
+        val destY = dest.y
+        val destScale = dest.scale
         val origin = remember(req.id, req.index) { profileOriginFor(req.index) }
 
         // Fundo preto puro atrás do avatar (lido só no desenho: nenhuma recomposição por quadro).
