@@ -2,6 +2,7 @@ package com.lumen.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -54,6 +55,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -80,6 +82,7 @@ import com.lumen.app.cloud.CloudAccountLookup
 import com.lumen.app.cloud.CloudManager
 import com.lumen.app.cloud.CloudSession
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Crédito discreto do desenvolvedor nas telas iniciais (nome do GitHub, sem @). */
 internal const val NC_DEV_CREDIT = "camaraopitu7"
@@ -492,47 +495,61 @@ internal fun PasswordResetGate(cloud: CloudManager) {
 private fun WelcomeStep(
     onContinue: () -> Unit,
 ) {
-    // Paisagem (TV/tablet/celular deitado): texto à esquerda e arte à direita.
-    // Retrato: arte compacta acima do texto, sem ocupar a tela inteira.
+    // Retrato: logo, cartão com a colagem, título, benefícios e botão.
+    // Paisagem (celular deitado/tablet): texto à esquerda e o mesmo cartão à direita.
+    // Fundo preto puro, sem preço/assinatura: só conteúdo.
     val landscape = LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    0f to Color(0xFF1C0508),
-                    0.45f to Color(0xFF070102),
-                    1f to Color.Black,
-                ),
-            ),
-    ) {
+    val animate = remember { Motion.enabled() }
+    val cardIn = remember { Animatable(if (animate) 0f else 1f) }
+    val textIn = remember { Animatable(if (animate) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (!animate) return@LaunchedEffect
+        // O cartão abre a cena e o texto entra junto (atraso curto de 90 ms).
+        launch { textIn.animateTo(1f, tween(360, delayMillis = 90, easing = Motion.Decel)) }
+        cardIn.animateTo(1f, tween(460, easing = Motion.Push))
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (landscape) {
             Row(
                 Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 48.dp, vertical = 20.dp),
+                    .padding(horizontal = 40.dp, vertical = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f)) {
-                    NetcineLogo(height = 26.dp)
-                    Spacer(Modifier.height(28.dp))
+                Column(
+                    Modifier.weight(1f).graphicsLayer {
+                        alpha = textIn.value
+                        translationY = (1f - textIn.value) * 16.dp.toPx()
+                    },
+                ) {
+                    NetcineLogo(height = 28.dp)
+                    Spacer(Modifier.height(26.dp))
                     WelcomeHeadline()
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(16.dp))
                     WelcomePoints()
-                    Spacer(Modifier.height(30.dp))
+                    Spacer(Modifier.height(28.dp))
                     Box(Modifier.width(300.dp)) {
                         OnboardingPrimaryButton(text = "Vamos lá", onClick = onContinue)
                     }
                 }
-                Spacer(Modifier.width(36.dp))
+                Spacer(Modifier.width(32.dp))
                 BoxWithConstraints(
-                    Modifier.weight(1f).fillMaxHeight(),
+                    Modifier.weight(1f).fillMaxHeight().graphicsLayer {
+                        alpha = cardIn.value
+                        val s = 0.96f + 0.04f * cardIn.value
+                        scaleX = s
+                        scaleY = s
+                    },
                     contentAlignment = Alignment.Center,
                 ) {
-                    val artH = (maxHeight * 0.70f).coerceIn(170.dp, 330.dp)
-                    WelcomePosterFan(height = artH)
+                    val cardW = minOf(
+                        maxWidth * 0.94f,
+                        (maxHeight - 40.dp).coerceAtLeast(120.dp) * 0.80f * WELCOME_ART_RATIO,
+                        400.dp,
+                    )
+                    WelcomeCard(width = cardW)
                 }
             }
         } else {
@@ -541,21 +558,37 @@ private fun WelcomeStep(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 24.dp),
+                    .padding(horizontal = 22.dp),
             ) {
-                val artH = (maxHeight * 0.34f).coerceIn(160.dp, 290.dp)
+                val cardW = minOf(maxWidth, (maxHeight * 0.38f * WELCOME_ART_RATIO).coerceIn(190.dp, 340.dp))
                 Column(Modifier.fillMaxSize()) {
-                    Spacer(Modifier.height(16.dp))
-                    NetcineLogo(height = 26.dp)
-                    Spacer(Modifier.weight(1f))
-                    WelcomePosterFan(height = artH, modifier = Modifier.align(Alignment.CenterHorizontally))
-                    Spacer(Modifier.weight(1f))
-                    WelcomeHeadline()
                     Spacer(Modifier.height(14.dp))
-                    WelcomePoints()
-                    Spacer(Modifier.height(26.dp))
-                    OnboardingPrimaryButton(text = "Vamos lá", onClick = onContinue)
-                    Spacer(Modifier.height(64.dp))
+                    NetcineLogo(height = 28.dp)
+                    Spacer(Modifier.weight(1f))
+                    WelcomeCard(
+                        width = cardW,
+                        modifier = Modifier.align(Alignment.CenterHorizontally).graphicsLayer {
+                            alpha = cardIn.value
+                            val s = 0.96f + 0.04f * cardIn.value
+                            scaleX = s
+                            scaleY = s
+                        },
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Column(
+                        Modifier.graphicsLayer {
+                            alpha = textIn.value
+                            translationY = (1f - textIn.value) * 16.dp.toPx()
+                        },
+                    ) {
+                        WelcomeHeadline()
+                        Spacer(Modifier.height(12.dp))
+                        WelcomePoints()
+                        Spacer(Modifier.height(24.dp))
+                        OnboardingPrimaryButton(text = "Vamos lá", onClick = onContinue)
+                    }
+                    // Espaço do crédito "Desenvolvido por camaraopitu7" (canto inferior direito).
+                    Spacer(Modifier.height(52.dp))
                 }
             }
         }
@@ -564,31 +597,51 @@ private fun WelcomeStep(
 
 private const val WELCOME_ART_RATIO = 887f / 661f
 
+/**
+ * Cartão único da tela de boas-vindas: colagem de pôsteres (arte local) e indicadores
+ * de página decorativos. Fundo preto puro, igual ao fundo externo da tela.
+ */
 @Composable
-private fun WelcomePosterFan(height: Dp, modifier: Modifier = Modifier) {
-    Box(modifier.size(width = height * WELCOME_ART_RATIO, height = height)) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        listOf(Gold.copy(alpha = 0.26f), Gold.copy(alpha = 0f)),
-                    ),
-                ),
-        )
+private fun WelcomeCard(width: Dp, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        modifier
+            .width(width)
+            .clip(shape)
+            .background(Color.Black)
+            .border(1.dp, Color.White.copy(alpha = 0.12f), shape),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Image(
             painter = painterResource(R.drawable.welcome_posters),
-            contentDescription = null,
+            contentDescription = "Pôsteres de filmes e séries",
             contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxWidth().height(width / WELCOME_ART_RATIO),
         )
+        Row(
+            Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 14.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Indicadores decorativos: a tela não navega entre páginas.
+            repeat(3) { i ->
+                if (i > 0) Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier
+                        .height(6.dp)
+                        .width(if (i == 0) 20.dp else 6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (i == 0) Gold else Color.White.copy(alpha = 0.28f)),
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun WelcomeHeadline() {
     Text(
-        text = "Assista a filmes e séries.",
+        text = "Filmes, séries e muito mais.",
         color = Color.White,
         fontSize = 30.sp,
         lineHeight = 34.sp,
@@ -600,8 +653,8 @@ private fun WelcomeHeadline() {
 @Composable
 private fun WelcomePoints() {
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        WelcomeBullet("Descubra novos conteúdos.")
-        WelcomeBullet("Aproveite seu entretenimento em um só lugar.")
+        WelcomeBullet("Descubra novos títulos todos os dias.")
+        WelcomeBullet("Assista no celular ou na TV.")
     }
 }
 
@@ -618,7 +671,7 @@ private fun WelcomeBullet(text: String) {
         Spacer(Modifier.width(10.dp))
         Text(
             text = text,
-            color = Muted,
+            color = Color(0xFFCFCFCF),
             fontSize = 15.5.sp,
             lineHeight = 21.sp,
         )

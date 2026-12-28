@@ -111,6 +111,13 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     var pinNeed by remember { mutableStateOf<ProfilePinNeed?>(null) }
     var dialogPin by remember { mutableStateOf<String?>(null) }
 
+    // Troca com digital: o prompt nativo adapta-se ao sensor do aparelho; erro,
+    // cancelamento ou "Usar PIN" caem no diálogo de PIN de sempre.
+    val unlock = rememberBiometricUnlock(
+        onSuccess = { name -> vm.switchProfileWithBiometric(name) },
+        onFallback = { name -> pinNeed = ProfilePinNeed.Switch(name) },
+    )
+
     fun beginCreate() {
         if (!vm.profilesLoaded) { vm.toast("Carregando perfis..."); return }
         createPin = null
@@ -128,8 +135,11 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
         }
     }
     fun requestSwitch(name: String) {
-        if (vm.profileNeedsPin(name)) pinNeed = ProfilePinNeed.Switch(name)
-        else vm.switchProfile(name)
+        when {
+            !vm.profileNeedsPin(name) -> vm.switchProfile(name)
+            vm.profileCanUseBiometric(name) -> unlock(name)
+            else -> pinNeed = ProfilePinNeed.Switch(name)
+        }
     }
     fun requestRename(name: String, value: String) {
         input = value
@@ -323,6 +333,11 @@ fun ProfileTab(vm: AppViewModel) {
     var createPin by remember { mutableStateOf<String?>(null) }
     var guardianForCreate by remember { mutableStateOf(false) }
 
+    val unlock = rememberBiometricUnlock(
+        onSuccess = { name -> vm.switchProfileWithBiometric(name) },
+        onFallback = { name -> pinNeed = ProfilePinNeed.Switch(name) },
+    )
+
     fun beginCreate() {
         if (!vm.profilesLoaded) { vm.toast("Carregando perfis..."); return }
         createPin = null
@@ -333,7 +348,11 @@ fun ProfileTab(vm: AppViewModel) {
         }
     }
     fun requestSwitch(name: String) {
-        if (vm.profileNeedsPin(name)) pinNeed = ProfilePinNeed.Switch(name) else vm.switchProfile(name)
+        when {
+            !vm.profileNeedsPin(name) -> vm.switchProfile(name)
+            vm.profileCanUseBiometric(name) -> unlock(name)
+            else -> pinNeed = ProfilePinNeed.Switch(name)
+        }
     }
     fun requestRename(name: String, value: String) {
         input = value
@@ -812,6 +831,11 @@ fun ProfileGate(vm: AppViewModel) {
     var createPin by remember { mutableStateOf<String?>(null) }
     var guardianForCreate by remember { mutableStateOf(false) }
 
+    val unlock = rememberBiometricUnlock(
+        onSuccess = { name -> vm.enterProfileWithBiometric(name) },
+        onFallback = { name -> pinName = name },
+    )
+
     fun beginCreate() {
         if (!vm.profilesLoaded) { vm.toast("Carregando perfis..."); return }
         createPin = null
@@ -839,7 +863,11 @@ fun ProfileGate(vm: AppViewModel) {
                     row.forEach { name ->
                         Column(
                             Modifier.width(96.dp).clickable {
-                                if (vm.profileNeedsPin(name)) pinName = name else vm.enterProfile(name)
+                                when {
+                                    !vm.profileNeedsPin(name) -> vm.enterProfile(name)
+                                    vm.profileCanUseBiometric(name) -> unlock(name)
+                                    else -> pinName = name
+                                }
                             },
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {

@@ -259,6 +259,8 @@ object ProfilePrefs {
         if (pin == null) {
             e.remove(k(id, "pin"))
             e.remove(k(id, "salt"))
+            // Sem PIN não há alternativa garantida: a digital ligada ao bloqueio sai junto.
+            e.remove(k(id, "bio"))
         } else {
             val salt = PinHasher.newSalt()
             e.putString(k(id, "salt"), salt)
@@ -268,6 +270,27 @@ object ProfilePrefs {
         e.remove(k(id, "pin_fails"))
         e.remove(k(id, "pin_until"))
         e.commit()
+    }
+
+    /**
+     * Digital habilitada para entrar neste perfil. É um atalho local do aparelho
+     * (nunca sincronizado): exige PIN cadastrado e some quando o PIN é removido.
+     */
+    fun biometricEnabled(name: String): Boolean {
+        if (!hasPin(name)) return false
+        val id = idFor(name) ?: return false
+        return p?.getBoolean(k(id, "bio"), false) ?: false
+    }
+
+    /**
+     * Liga/desliga a entrada por digital deste perfil. Ligar sem PIN é recusado
+     * (o PIN continua sendo a alternativa/fallback obrigatória).
+     */
+    fun setBiometric(name: String, on: Boolean): Boolean {
+        val id = idFor(name) ?: return false
+        val sp = p ?: return false
+        if (on && !hasPin(name)) return false
+        return sp.edit().putBoolean(k(id, "bio"), on).commit()
     }
 
     private fun failures(id: String): Int = p?.getInt(k(id, "pin_fails"), 0) ?: 0

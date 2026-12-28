@@ -21,4 +21,7 @@ object Motion {
     const val ExitMs = 260
     const val FadeInMs = 200
     const val FadeOutMs = 110
+
+    /** Falso quando o sistema pede para remover animações (escala de animação em 0). */
+    fun enabled(): Boolean = runCatching { android.animation.ValueAnimator.areAnimatorsEnabled() }.getOrDefault(true)
 }

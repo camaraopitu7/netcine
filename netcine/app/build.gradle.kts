@@ -215,6 +215,11 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
 
+    // Desbloqueio por impressão digital: prompt nativo do sistema (adaptado ao sensor do
+    // aparelho) com o PIN do perfil como alternativa. A biometria 1.4.0 dispensa FragmentActivity.
+    implementation("androidx.biometric:biometric:1.4.0")
+    implementation("androidx.biometric:biometric-compose:1.4.0")
+
     // Login Google nativo no celular (seletor de contas do sistema, sem abrir o navegador).
     implementation("androidx.credentials:credentials:1.6.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.6.0")

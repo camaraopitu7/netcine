@@ -391,6 +391,7 @@ private fun RemoteBanner(m: Meta, name: String, modifier: Modifier = Modifier) {
 fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     var chosen by remember { mutableStateOf<String?>(null) }
     var chosenPin by remember { mutableStateOf<String?>(null) }
+    var chosenBio by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<PickerDialog?>(null) }
     var input by remember { mutableStateOf("") }
@@ -431,6 +432,26 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     val doneFocus = remember { FocusRequester() }
     val pinFocus = remember { FocusRequester() }
     val addFocus = remember { FocusRequester() }
+
+    // Digital: o prompt do sistema aparece antes de qualquer animação de entrada;
+    // sucesso entra pela política do ViewModel e qualquer falha/“Usar PIN” abre o PIN.
+    val unlock = rememberBiometricUnlock(
+        onSuccess = { name ->
+            input = ""
+            pinError = false
+            pinMessage = null
+            dialog = null
+            chosenPin = null
+            chosenBio = true
+            chosen = name
+        },
+        onFallback = { name ->
+            input = ""
+            pinError = false
+            pinMessage = null
+            dialog = PickerDialog.Pin(name)
+        },
+    )
 
     fun beginCreate() {
         if (!vm.profilesLoaded) { vm.toast("Carregando perfis..."); return }
@@ -756,10 +777,11 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                                             input = ""; pinError = false; dialog = PickerDialog.Pin(t.name, edit = true)
                                         }
                                         editing -> { editPin = null; editTarget = t.name }
+                                        vm.profileNeedsPin(t.name) && vm.profileCanUseBiometric(t.name) -> unlock(t.name)
                                         vm.profileNeedsPin(t.name) -> {
                                             input = ""; pinError = false; dialog = PickerDialog.Pin(t.name)
                                         }
-                                        else -> { chosenPin = null; chosen = t.name }
+                                        else -> { chosenBio = false; chosenPin = null; chosen = t.name }
                                     }
                                     Tile.Add -> beginCreate()
                                     Tile.Edit -> editing = !editing
@@ -879,12 +901,14 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         // ainda voa até a barra; a sequência inteira fica ágil, sem travar.
         delay(380)
         if (!vm.user?.name.equals(name, true)) {
-            if (!vm.enterProfile(name, chosenPin)) {
+            val entered = if (chosenBio) vm.enterProfileWithBiometric(name) else vm.enterProfile(name, chosenPin)
+            if (!entered) {
                 // Entrada recusada: restaura o seletor em vez de escondê-lo e deixar a tela preta.
                 uiAlpha.snapTo(1f)
                 sel.snapTo(0f)
                 chosen = null
                 chosenPin = null
+                chosenBio = false
                 return@LaunchedEffect
             }
         } else {
@@ -1077,7 +1101,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                         is PinResult.Ok -> {
                             dialog = null
                             if (dlg.edit) { editPin = input; editTarget = dlg.name }
-                            else { chosenPin = input; chosen = dlg.name }
+                            else { chosenBio = false; chosenPin = input; chosen = dlg.name }
                         }
                         is PinResult.Locked -> {
                             pinError = true; pinMessage = vm.pinLockedText(r.remainingMs); input = ""
