@@ -81,6 +81,48 @@ class ProfileIntroTest {
     }
 
     @Test
+    fun scrimStaysClearWhileAvatarLiftsFromTheTappedProfile() {
+        // No começo do voo o perfil tocado continua visível: o preto só entra
+        // depois que o avatar descolou, então não há corte para "avatar no meio".
+        val early = ProfileIntroTimeline.EnterEnd * 0.10f
+        assertEquals(0f, ProfileIntroTimeline.scrim(early), 0.0001f)
+        val lifting = ProfileIntroTimeline.EnterEnd * 0.20f
+        assertTrue(ProfileIntroTimeline.scrim(lifting) < 0.35f)
+        // Meio da entrada: já escurecendo, mas ainda longe de preto total.
+        val half = ProfileIntroTimeline.EnterEnd * 0.5f
+        assertTrue(ProfileIntroTimeline.scrim(half) in 0.05f..0.95f)
+        // Fim da entrada: preto puro para a pausa central.
+        assertEquals(1f, ProfileIntroTimeline.scrim(ProfileIntroTimeline.EnterEnd), 0.0001f)
+        // O fundo nunca volta a clarear durante a pausa nem no começo da saída.
+        val exitMid = ProfileIntroTimeline.ExitStart + (1f - ProfileIntroTimeline.ExitStart) * 0.2f
+        assertTrue(ProfileIntroTimeline.scrim(exitMid) >= 0.95f)
+    }
+
+    @Test
+    fun phasesAreLongEnoughToReadAsContinuousMotion() {
+        assertTrue(ProfileIntroTimeline.EnterMs >= 450)
+        assertTrue(ProfileIntroTimeline.HoldMs >= 200)
+        assertTrue(ProfileIntroTimeline.ExitMs >= 600)
+        assertEquals(ProfileIntroTimeline.TotalMs.toFloat(), ProfileIntroTimeline.EnterMs + ProfileIntroTimeline.HoldMs + ProfileIntroTimeline.ExitMs)
+    }
+
+    @Test
+    fun realDestinationBoundsMeasuredByTheNavBarDriveTheLanding() {
+        val intro = ProfileIntroController()
+        assertNull(intro.destinationBounds)
+        val rect = Rect(800f, 2250f, 881f, 2331f)
+        intro.noteDestination(rect)
+        assertEquals(rect, intro.destinationBounds)
+        // Atualizações equivalentes (subpixel) não disparam recomposição.
+        intro.noteDestination(Rect(800.1f, 2250.1f, 881.1f, 2331.1f))
+        assertEquals(rect, intro.destinationBounds)
+        intro.noteDestination(Rect(10f, 20f, 100f, 110f))
+        assertEquals(Rect(10f, 20f, 100f, 110f), intro.destinationBounds)
+        intro.clearDestination()
+        assertNull(intro.destinationBounds)
+    }
+
+    @Test
     fun timelineMovesFromTappedAvatarToCenterThenToBarWithoutGoingBack() {
         val start = ProfileStart(300f, 1900f, base * 66f / 78f)
         val startScale = start.sizePx / base

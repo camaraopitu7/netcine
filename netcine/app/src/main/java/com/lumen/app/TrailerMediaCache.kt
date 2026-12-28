@@ -65,7 +65,22 @@ object TrailerMediaCache {
         return cache
     }
 
-    /** Fonte do player: lê do cache quando existe; miss baixa e guarda em fragmentos. */
+    /**
+     * Fonte do player: lê os trechos já gravados pelo prefetch e, ao passar
+     * deles, continua direto no upstream sem escrever no cache. Só o prefetch
+     * escreve no SimpleCache; assim um player nunca disputa a trava de escrita
+     * de uma mesma URL com o prefetch (o que fazia o CacheDataSource.open
+     * falhar com DataSourceException e derrubar o trailer).
+     */
+    fun playbackDataSourceFactory(context: Context, upstream: DataSource.Factory): DataSource.Factory {
+        val c = runCatching { ensureCache(context) }.getOrNull() ?: return upstream
+        return CacheDataSource.Factory()
+            .setCache(c)
+            .setUpstreamDataSourceFactory(upstream)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    /** Fonte de escrita do prefetch: baixa e guarda em fragmentos de 2 MiB. */
     fun dataSourceFactory(context: Context, upstream: DataSource.Factory): DataSource.Factory {
         val c = runCatching { ensureCache(context) }.getOrNull() ?: return upstream
         return CacheDataSource.Factory()

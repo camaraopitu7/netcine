@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -55,6 +56,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -194,8 +197,13 @@ fun TvTopBar(vm: AppViewModel, modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Perfil: troca de perfil na tela "Quem está assistindo?".
+        val intro = LocalProfileIntro.current
+        DisposableEffect(intro) { onDispose { intro.clearDestination() } }
         TvNavItem(selected = false, onClick = { vm.signOut() }) {
-            ProfileAvatar(vm, 30.dp, corner = 0.2f)
+            ProfileAvatar(
+                vm, 30.dp, corner = 0.2f,
+                modifier = Modifier.onGloballyPositioned { intro.noteDestination(it.boundsInRoot()) },
+            )
             Text("▾", color = TvSoft, fontSize = 11.sp, modifier = Modifier.padding(start = 5.dp))
         }
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {

@@ -251,7 +251,7 @@ fun TrailerPlayer(
             )
             .build()
             .apply {
-                val dsf = TrailerMediaCache.dataSourceFactory(context, mediaFactory(s.headers))
+                val dsf = TrailerMediaCache.playbackDataSourceFactory(context, mediaFactory(s.headers))
                 val item = MediaItem.fromUri(s.url)
                 // Uma falha de rede não fica repetindo com espera longa: o clipe
                 // passa para a próxima fonte em vez de travar a tela.
@@ -262,7 +262,7 @@ fun TrailerPlayer(
                 } else if (!audioUrl.isNullOrBlank()) {
                     // YouTube/DASH: vídeo e áudio vêm em faixas separadas; o player
                     // sincroniza as duas e toca como um trailer único.
-                    val audioDsf = TrailerMediaCache.dataSourceFactory(
+                    val audioDsf = TrailerMediaCache.playbackDataSourceFactory(
                         context,
                         mediaFactory(if (s.audioHeaders.isNotEmpty()) s.audioHeaders else s.headers),
                     )

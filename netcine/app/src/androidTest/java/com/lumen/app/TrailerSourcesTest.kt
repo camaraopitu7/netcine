@@ -581,12 +581,14 @@ class TrailerSourcesTest {
         assertTrue(mediaPaths.contains("/media/prefetch-video"))
         assertTrue(mediaPaths.contains("/media/prefetch-audio"))
         assertTrue(fake.mediaRanges.isNotEmpty())
-        // O CDN do YouTube recusa `bytes=0-` aberto com 403: o primeiro bloco
-        // precisa ser fechado (até 1 MiB) para vídeo e áudio tocarem.
+        // O Range inicial precisa ser aberto: um bloco fechado (1 MiB) faz o CDN
+        // devolver só esse trecho e o extrator de MP4 termina em EOF no meio do
+        // arquivo. `bytes=0-` devolve o arquivo inteiro e aceita seeks depois.
+        assertEquals("bytes=0-", TrailerSources.YT_INITIAL_RANGE)
         assertTrue(
             "Ranges enviados: ${fake.mediaRanges}",
-            fake.mediaRanges.all { it == TrailerSources.YT_INITIAL_RANGE },
+            fake.mediaRanges.isNotEmpty() && fake.mediaRanges.all { it == TrailerSources.YT_INITIAL_RANGE },
         )
-        assertTrue(TrailerSources.YT_INITIAL_RANGE.matches(Regex("bytes=0-\\d+")))
+        assertFalse(TrailerSources.YT_INITIAL_RANGE.matches(Regex("bytes=0-\\d+")))
     }
 }

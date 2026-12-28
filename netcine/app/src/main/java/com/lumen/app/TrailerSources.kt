@@ -87,11 +87,12 @@ object TrailerSources {
     private const val YT_VISIONOS_UA =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
     /**
-     * Primeiro bloco pedido ao CDN do YouTube quando o player não manda Range.
-     * Um bloco fechado de até 1 MiB é aceito por qualquer CDN de mídia; o Range
-     * aberto `bytes=0-` e a requisição sem Range já foram recusados com 403.
+     * Range inicial aberto pedido ao CDN do YouTube quando o player não manda
+     * um Range: `bytes=0-` satisfaz os CDNs que exigem Range e devolve o arquivo
+     * inteiro (206 com o tamanho total), sem o corte artificial de 1 MiB que
+     * fazia o extrator de MP4 receber EOF no meio do vídeo.
      */
-    internal const val YT_INITIAL_RANGE = "bytes=0-1048575"
+    internal const val YT_INITIAL_RANGE = "bytes=0-"
     // Donos verificados de portais de cinema no Dailymotion (IDs estáveis; o
     // screenname "ingresso.com" com ponto não funciona no endpoint /user).
     private val DM_OFFICIAL_OWNERS = listOf("xo8br", "Filmow", "x1h2ya9")
@@ -157,10 +158,13 @@ object TrailerSources {
         .build()
 
     /**
-     * Cliente de mídia do YouTube/DASH: quando o player não manda Range, entra já
-     * na posição 0 um bloco fechado de 1 MiB (mais compatível entre os CDNs do
-     * googlevideo). Em seeks/leituras seguintes o próprio OkHttpDataSource manda
-     * o Range certo e o cliente IOS_PRODUCER aceita o arquivo inteiro.
+     * Cliente de mídia do YouTube/DASH: quando o player não manda Range, manda
+     * um Range aberto a partir da posição 0 (`bytes=0-`). O CDN devolve 206 com
+     * o tamanho total do arquivo, então o player e o cache leem o MP4 inteiro;
+     * um Range fechado (ex.: `bytes=0-1048575`) fazia o OkHttpDataSource tratar
+     * o fim do bloco como fim do arquivo e quebrava o MP4 com EOFException.
+     * Em seeks/leituras seguintes o próprio OkHttpDataSource manda o Range
+     * exato da posição pedida.
      */
     val ytMediaClient: OkHttpClient = mediaClient.newBuilder()
         .addNetworkInterceptor { chain ->

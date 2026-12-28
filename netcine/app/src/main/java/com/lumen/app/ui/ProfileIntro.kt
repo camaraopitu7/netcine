@@ -86,15 +86,16 @@ fun profileDestinationFor(
  *
  * 1) entrada: avatar parte exatamente de onde está o avatar tocado (mesmo centro e
  *    tamanho) e cresce até o centro enquanto a tela vira preto puro;
- * 2) pausa curta no centro (o perfil é autenticado no fim dela);
+ * 2) pausa curta no centro (o perfil é autenticado no começo dela, com o app
+ *    montando atrás do preto enquanto o avatar ainda está parado);
  * 3) saída: avatar encolhe voando até o avatar da barra (celular embaixo, TV no topo)
  *    enquanto o preto some e o app aparece atrás.
  */
 object ProfileIntroTimeline {
-    const val EnterMs = 420
-    const val HoldMs = 240
-    const val ExitMs = 660
-    const val CancelMs = 240
+    const val EnterMs = 520
+    const val HoldMs = 280
+    const val ExitMs = 680
+    const val CancelMs = 280
     const val TotalMs = EnterMs + HoldMs + ExitMs
 
     /** Frações do progresso total em que cada fase começa/termina. */
@@ -105,10 +106,22 @@ object ProfileIntroTimeline {
     const val CenterAvatarDp = 176f
     const val MidScale = CenterAvatarDp / AvatarDp
 
-    private val EnterEase = Motion.Push
-    private val ExitEase = CubicBezierEasing(0.37f, 0f, 0.12f, 1f)
-    private val ScrimInEase = Motion.Decel
-    private val ScrimOutEase = Motion.Push
+    // Curvas com aceleração e assentamento suaves: o avatar descola do lugar
+    // devagar (sem "pular" para o centro) e termina sem trancada.
+    private val EnterEase = CubicBezierEasing(0.33f, 0f, 0.12f, 1f)
+    private val ExitEase = CubicBezierEasing(0.42f, 0f, 0.14f, 1f)
+    private val ScrimInEase = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+    private val ScrimOutEase = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+
+    // O fundo só começa a escurecer depois que o avatar já saiu do lugar: assim
+    // a pessoa vê o avatar real sendo "levantado" do perfil tocado, em vez de
+    // um corte para o preto com o avatar já no meio da tela.
+    private const val ScrimInStart = 0.14f
+    private const val ScrimInSpan = 0.86f
+    // Na saída o preto segura a cena enquanto a tela principal é montada atrás
+    // dele e só então se dissolve, deixando o app aparecer com o avatar voando.
+    private const val ExitScrimHold = 0.16f
+    private const val ExitScrimSpan = 0.66f
 
     fun flight(
         progress: Float,
@@ -133,13 +146,15 @@ object ProfileIntroTimeline {
             t < ExitStart -> {
                 val v = ((t - EnterEnd) / (ExitStart - EnterEnd)).coerceIn(0f, 1f)
                 // Respiração leve no centro para o avatar não parecer congelado.
-                val breathe = 1f + 0.022f * sin(v * Math.PI).toFloat()
+                val breathe = 1f + 0.018f * sin(v * Math.PI).toFloat()
                 ProfileFlight(centerX, centerY, MidScale * breathe, 1f)
             }
             else -> {
                 val v = ((t - ExitStart) / (1f - ExitStart)).coerceIn(0f, 1f)
                 val p = ExitEase.transform(v)
-                val fade = (1f - ((v - 0.9f) / 0.1f).coerceIn(0f, 1f)).let { it * it * (3f - 2f * it) }
+                // Fica opaco até quase encostar no avatar da barra e some no
+                // último instante, quando o avatar real já está exatamente ali.
+                val fade = (1f - ((v - 0.92f) / 0.08f).coerceIn(0f, 1f)).let { it * it * (3f - 2f * it) }
                 ProfileFlight(
                     cx = centerX + (destX - centerX) * p,
                     cy = centerY + (destY - centerY) * p,
@@ -154,19 +169,22 @@ object ProfileIntroTimeline {
     fun scrim(progress: Float): Float {
         val t = progress.coerceIn(0f, 1f)
         return when {
-            t < EnterEnd -> ScrimInEase.transform((t / (EnterEnd * 0.62f)).coerceIn(0f, 1f))
+            t < EnterEnd -> {
+                val v = (t / EnterEnd).coerceIn(0f, 1f)
+                val p = ((v - ScrimInStart) / ScrimInSpan).coerceIn(0f, 1f)
+                ScrimInEase.transform(p)
+            }
             t < ExitStart -> 1f
             else -> {
                 val v = ((t - ExitStart) / (1f - ExitStart)).coerceIn(0f, 1f)
-                // Segura o preto para a folha/aba de origem terminar de sair; depois revela o app.
-                val p = ((v - 0.17f) / (0.84f - 0.17f)).coerceIn(0f, 1f)
+                val p = ((v - ExitScrimHold) / ExitScrimSpan).coerceIn(0f, 1f)
                 1f - ScrimOutEase.transform(p)
             }
         }
     }
 }
 
-/** Pedido de entrada animada num perfil: [enter] roda no fim da pausa central. */
+/** Pedido de entrada animada num perfil: [enter] roda no começo da pausa central. */
 class ProfileIntroRequest internal constructor(
     internal val id: Long,
     val name: String,
@@ -194,8 +212,32 @@ class ProfileIntroController {
     var progress by mutableFloatStateOf(0f)
         internal set
 
+    /**
+     * Limites reais (px da raiz) do avatar de destino na barra inferior ou no
+     * topo da TV, medidos pelo próprio avatar real. O voo pousa exatamente nele;
+     * [profileDestinationFor] fica só como reserva antes da primeira medição.
+     */
+    var destinationBounds by mutableStateOf<Rect?>(null)
+        internal set
+
     internal var attached by mutableStateOf(false)
     private var seq = 0L
+
+    fun noteDestination(rect: Rect) {
+        if (rect.width <= 0.5f || rect.height <= 0.5f) return
+        val cur = destinationBounds
+        if (cur != null &&
+            kotlin.math.abs(cur.left - rect.left) < 0.5f &&
+            kotlin.math.abs(cur.top - rect.top) < 0.5f &&
+            kotlin.math.abs(cur.right - rect.right) < 0.5f &&
+            kotlin.math.abs(cur.bottom - rect.bottom) < 0.5f
+        ) return
+        destinationBounds = rect
+    }
+
+    fun clearDestination() {
+        if (destinationBounds != null) destinationBounds = null
+    }
 
     /** True enquanto alguma entrada/troca animada está em curso. */
     val active: Boolean get() = request != null
@@ -260,12 +302,11 @@ fun ProfileIntroHost(controller: ProfileIntroController, modifier: Modifier = Mo
         ) { v, _ ->
             controller.progress = v
         }
-        animate(
-            ProfileIntroTimeline.EnterEnd, ProfileIntroTimeline.ExitStart,
-            animationSpec = tween(ProfileIntroTimeline.HoldMs, easing = LinearEasing),
-        ) { v, _ ->
-            controller.progress = v
-        }
+        // A autenticação troca o perfil no meio da animação, no começo da pausa
+        // central: a tela principal é montada atrás do preto enquanto o avatar
+        // ainda está parado no centro. A saída só começa depois que a pausa
+        // termina, então a composição pesada do app nunca trava o voo de saída
+        // (era isso que fazia a animação pular etapas e parecer "do nada").
         val ok = runCatching { req.enter() }.getOrDefault(false)
         if (!ok) {
             // Recusou: volta a animação para o seletor em vez de deixar a tela preta.
@@ -284,6 +325,12 @@ fun ProfileIntroHost(controller: ProfileIntroController, modifier: Modifier = Mo
             return@LaunchedEffect
         }
         controller.entered = true
+        animate(
+            ProfileIntroTimeline.EnterEnd, ProfileIntroTimeline.ExitStart,
+            animationSpec = tween(ProfileIntroTimeline.HoldMs, easing = LinearEasing),
+        ) { v, _ ->
+            controller.progress = v
+        }
         animate(
             ProfileIntroTimeline.ExitStart, 1f,
             animationSpec = tween(ProfileIntroTimeline.ExitMs, easing = LinearEasing),
@@ -314,14 +361,26 @@ fun ProfileIntroHost(controller: ProfileIntroController, modifier: Modifier = Mo
         val hPx = with(density) { maxHeight.toPx() }
         val centerX = wPx / 2f
         val centerY = if (BuildConfig.TV) hPx * 0.48f else hPx * 0.46f
-        // Destino no avatar da barra: embaixo à direita no celular, topo à esquerda na TV.
+        // Destino no avatar real da barra (medido por onGloballyPositioned): embaixo
+        // à direita no celular, topo à esquerda na TV. A fórmula é só reserva até a
+        // primeira medição; com o retângulo real o avatar pousa exatamente nele.
         val unit = density.density
-        val dest = remember(wPx, hPx, navBottom, unit) {
+        val fallback = remember(wPx, hPx, navBottom, unit) {
             profileDestinationFor(wPx, hPx, navBottom.toFloat(), unit, BuildConfig.TV)
         }
-        val destX = dest.x
-        val destY = dest.y
-        val destScale = dest.scale
+        val measured = controller.destinationBounds
+        val destX: Float
+        val destY: Float
+        val destScale: Float
+        if (measured != null && measured.width > 0.5f && measured.height > 0.5f) {
+            destX = measured.center.x
+            destY = measured.center.y
+            destScale = measured.width / basePx
+        } else {
+            destX = fallback.x
+            destY = fallback.y
+            destScale = fallback.scale
+        }
         // Sem limites medidos (só em chamadas sem layout), cresce no lugar em vez de
         // entrar pela borda da tela.
         val start = req.start ?: ProfileStart(centerX, centerY, basePx)

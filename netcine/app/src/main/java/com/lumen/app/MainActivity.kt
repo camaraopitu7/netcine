@@ -60,6 +60,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
@@ -83,6 +84,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -768,7 +771,14 @@ private fun RowScope.NavItem(vm: AppViewModel, index: Int, label: String, icon: 
                 contentAlignment = Alignment.Center,
             ) {
                 if (index == 3) {
-                    ProfileAvatar(vm, 27.dp)
+                    // O avatar real da barra informa onde o avatar da animação de
+                    // perfil deve pousar (coordenadas reais, sem fórmula fixa).
+                    val intro = LocalProfileIntro.current
+                    DisposableEffect(intro) { onDispose { intro.clearDestination() } }
+                    ProfileAvatar(
+                        vm, 27.dp,
+                        modifier = Modifier.onGloballyPositioned { intro.noteDestination(it.boundsInRoot()) },
+                    )
                 } else {
                     Box(Modifier.graphicsLayer { alpha = 0.52f + 0.48f * sel.value }) {
                         LIcon(icon, Color.White, 25.dp, stroke = 2.0f)
