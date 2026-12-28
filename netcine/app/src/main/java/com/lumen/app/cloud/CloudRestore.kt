@@ -22,6 +22,19 @@ object CloudRestorePlanner {
         remoteProfiles: List<CloudRecord>,
         localIds: Set<String> = emptySet(),
     ): List<CloudRestoreCandidate> {
-        return emptyList()
+        val out = ArrayList<CloudRestoreCandidate>()
+        val seen = HashSet<String>()
+        for (rec in remoteProfiles) {
+            if (rec.ref.kind != CloudItemKind.PROFILE || rec.deleted) continue
+            val profileId = rec.ref.key
+            if (!ProfileIdentity.isValidId(profileId)) continue
+            if (profileId in localIds) continue
+            val rawName = (rec.payload as? CloudPayload.ProfileName)?.name ?: continue
+            val name = ProfileIdentity.normalizeName(rawName)
+            if (ProfileIdentity.nameError(name) != null) continue
+            if (!seen.add(profileId)) continue
+            out += CloudRestoreCandidate(profileId, name)
+        }
+        return out
     }
 }

@@ -77,6 +77,13 @@ Google está ativo):
    token) e não gasta e-mail; na TV ou sem Google Play Services cai no OAuth + PKCE.
 7. Na tela de e-mail, **Continuar sem conta** (abaixo do Google) pede confirmação e encerra
    o onboarding mantendo perfis, listas e histórico somente neste aparelho.
+8. Ao entrar em um aparelho sem perfis locais (instalação limpa ou dados apagados), o app
+   consulta os perfis da conta na nuvem e oferece **restaurar** um ou todos antes de abrir
+   o seletor. A restauração reutiliza o UUID e baixa histórico, lista, avaliações, trailers
+   e preferências; o PIN nunca sai do aparelho antigo, então o perfil restaurado nasce sem
+   PIN. Se a conta ainda não tiver perfis (ou a pessoa pular), o app segue para criar o
+   primeiro perfil local. A importação individual também continua disponível em
+   **Conta → Perfis na nuvem**.
 
 Em **Authentication > Providers > Email**, mantenha **Email** habilitado e:
 
@@ -219,7 +226,8 @@ NETCINE_SUPABASE_ANON_KEY="<anon-key>" \
   aparelho novo enfileira, RLS e exclusão em cascata). O CI executa isso no job
   `supabase-tests`.
 - **Emulador**: `CloudAuthInstrumentedTest`, `CloudSyncEmulatorTest` e
-  `CloudMigrationEmulatorTest` rodam contra a stack local (`10.0.2.2:54321`).
+  `CloudMigrationEmulatorTest` (inclui restauração em instalação limpa) rodam contra a
+  stack local (`10.0.2.2:54321`).
 - **JVM**: `SupabaseAuthRepositoryTest` usa `MockWebServer` para cadastro com
   `redirect_to`, consulta de conta, links de confirmação/recuperação, nova senha, OTP de
   exclusão, Google PKCE, User-Agent e tradução de erros; os demais fluxos usam fakes,

@@ -102,6 +102,19 @@ class CloudManager(
     var remoteProfilesLoading by mutableStateOf(false); private set
     var devicesLoading by mutableStateOf(false); private set
 
+    // ---------------------------------------------------------------- restauração em aparelho sem perfis
+
+    /** Consulta inicial dos perfis da conta para restaurar em um aparelho sem perfis locais. */
+    var restoreLoading by mutableStateOf(false); private set
+    /** UID cuja lista de perfis restauráveis já foi consultada com sucesso. */
+    var restoreLoadedUid by mutableStateOf<String?>(null); private set
+    /** Perfis da conta que ainda podem ser restaurados neste aparelho. */
+    var restoreCandidates by mutableStateOf<List<CloudRestoreCandidate>>(emptyList()); private set
+    /** Restauração em andamento (cria perfis locais e baixa os dados da nuvem). */
+    var restoring by mutableStateOf(false); private set
+    var restoreError by mutableStateOf<String?>(null); private set
+    var restoreNotice by mutableStateOf<String?>(null); private set
+
     // ---------------------------------------------------------------- migração (estado observável)
 
     /** Execução (resume) da migração em andamento. */
@@ -145,6 +158,7 @@ class CloudManager(
     private var migrationLoadJob: Job? = null
     private var migrationRetryJob: Job? = null
     private var migrationRetryAttempt = 0
+    private var restoreLoadJob: Job? = null
     /** Confirmação de migração aberta (somente leitura fora do gerenciador; escrita interna). */
     var migrationConfirming = false
         private set
@@ -216,6 +230,7 @@ class CloudManager(
             cancelAllSyncJobs()
             cancelMigrationJobs()
             clearMigrationMemory()
+            clearRestoreState()
             refreshCounts(null)
             if (old != null && errorMessage == null && statusMessage == null) {
                 statusMessage = "Você saiu da conta. Seus dados continuam neste aparelho."
@@ -246,6 +261,7 @@ class CloudManager(
         cancelAllSyncJobs()
         cancelMigrationJobs()
         clearMigrationMemory()
+        clearRestoreState()
         onAccountActive(newSession)
     }
 
@@ -504,6 +520,17 @@ class CloudManager(
         migrationOfferReadyUid = null
         pendingMigrationIds = emptySet()
         migrationRetryAttempt = 0
+    }
+
+    private fun clearRestoreState() {
+        restoreLoadJob?.cancel()
+        restoreLoadJob = null
+        restoreLoading = false
+        restoreLoadedUid = null
+        restoreCandidates = emptyList()
+        restoring = false
+        restoreError = null
+        restoreNotice = null
     }
 
     private fun cancelMigrationJobs(except: Job? = null) {
@@ -1576,6 +1603,7 @@ class CloudManager(
         cancelAllSyncJobs()
         cancelMigrationJobs()
         clearMigrationMemory()
+        clearRestoreState()
         linkedCache = emptySet()
         session = null
         remoteProfiles = emptyList()
@@ -1722,6 +1750,326 @@ class CloudManager(
         }
     }
 
+    // ---------------------------------------------------------------- restauração em aparelho sem perfis
+
+    /**
+     * Consulta a nuvem e monta a lista de perfis da conta que podem ser restaurados neste
+     * aparelho (usada quando não há perfis locais, como após uma instalação limpa). Não
+     * cria nem vincula nada até [restoreCloudProfiles].
+     */
+    fun loadRestoreProfiles(force: Boolean = false) {
+        val c = cloud ?: return
+        val s = session ?: return
+        if (!s.emailVerified) return
+        if (restoring) return
+        val uid = s.uid
+        if (!force && (restoreLoading || restoreLoadedUid == uid)) return
+        restoreLoadJob?.cancel()
+        restoreError = null
+        restoreNotice = null
+        restoreLoading = true
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val self = coroutineContext[Job]
+            try {
+                val remote = withContext(Dispatchers.IO) { c.gateway.listProfiles(uid) }
+                if (session?.uid != uid || deleting) return@launch
+                val localIds = withContext(Dispatchers.IO) {
+                    runCatching { users.knownIds().toSet() }.getOrDefault(emptySet())
+                }
+                if (session?.uid != uid || deleting) return@launch
+                restoreCandidates = CloudRestorePlanner.candidates(remote, localIds)
+                restoreLoadedUid = uid
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!handleSessionExpired(c, e) && session?.uid == uid && !deleting) {
+                    restoreError = friendly(
+                        e,
+                        "Não foi possível verificar os perfis na nuvem agora. Tente novamente.",
+                    )
+                }
+            } finally {
+                if (restoreLoadJob === self) {
+                    restoreLoadJob = null
+                    if (session?.uid == uid) restoreLoading = false
+                }
+            }
+        }
+        restoreLoadJob = job
+        job.start()
+    }
+
+    /**
+     * Restaura da nuvem os perfis indicados (ou todos os candidatos): cria os perfis locais
+     * com o mesmo UUID e baixa histórico, lista, avaliações, trailers e preferências.
+     * PIN nunca é copiado da nuvem; o perfil restaurado nasce sem PIN.
+     */
+    fun restoreCloudProfiles(ids: Collection<String> = restoreCandidates.map { it.profileId }) {
+        val c = cloud ?: run { restoreError = UNAVAILABLE_MESSAGE; return }
+        val s = session ?: run { restoreError = "Entre na sua conta para restaurar perfis."; return }
+        if (!s.emailVerified) { restoreError = VERIFY_EMAIL_MESSAGE; return }
+        if (restoring || busy || restoreLoading) return
+        if (deleting || migrating || migrationConfirming || migrationState?.hasPending == true) {
+            restoreError = "Aguarde a migração de perfis terminar antes de restaurar."
+            return
+        }
+        val wanted = ids.filter { ProfileIdentity.isValidId(it) }.distinct()
+        if (wanted.isEmpty()) {
+            restoreError = "Selecione pelo menos um perfil para restaurar."
+            return
+        }
+        val uid = s.uid
+        restoreError = null
+        restoreNotice = null
+        scope.launch {
+            busy = true
+            restoring = true
+            var restored = 0
+            val restoredIds = LinkedHashSet<String>()
+            val failures = LinkedHashSet<String>()
+            var aborted = false
+            try {
+                mutex.withLock {
+                    if (session?.uid != uid || deleting) { aborted = true; return@withLock }
+                    // Dispositivo revogado não pode gravar nada (checagem antes de qualquer escrita).
+                    if (!syncDevicesAndCheckRevoked(c, uid)) { aborted = true; return@withLock }
+                    if (session?.uid != uid || deleting) { aborted = true; return@withLock }
+                    for (remoteId in wanted) {
+                        if (session?.uid != uid || deleting) { aborted = true; break }
+                        when (val outcome = importOneLocked(c, uid, remoteId)) {
+                            is ImportOutcome.Done -> {
+                                restoredIds += remoteId
+                                if (outcome.created) restored++
+                                outcome.warning?.let { failures += it }
+                            }
+                            is ImportOutcome.Failed -> failures += outcome.message
+                            ImportOutcome.Aborted -> { aborted = true; break }
+                        }
+                    }
+                    if (!aborted) refreshCounts(uid)
+                }
+                if (!aborted && session?.uid == uid && !deleting) {
+                    tryRefreshRemote(c, uid)
+                    tryRefreshDevices(c, uid)
+                }
+                if (session?.uid == uid && !deleting) {
+                    if (restoredIds.isNotEmpty()) {
+                        restoreCandidates = restoreCandidates.filterNot { it.profileId in restoredIds }
+                    }
+                    if (restored > 0) {
+                        restoreNotice = if (restored == 1) {
+                            "Perfil restaurado da nuvem."
+                        } else {
+                            "$restored perfis restaurados da nuvem."
+                        }
+                        statusMessage = restoreNotice
+                        onNotice(restoreNotice!!)
+                        restoredIds.forEach { onProfileImported(it) }
+                        onProfilesChanged()
+                    }
+                    if (failures.isNotEmpty()) {
+                        restoreError = when {
+                            restored > 0 -> "Alguns perfis não puderam ser restaurados: ${failures.first()}"
+                            failures.size == 1 -> failures.first()
+                            else -> "${failures.size} perfis não puderam ser restaurados. ${failures.first()}"
+                        }
+                        errorMessage = restoreError
+                        syncFailure = CloudSyncFailure.ERROR
+                    } else if (restored > 0) {
+                        errorMessage = null
+                        syncFailure = null
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!handleSessionExpired(c, e) && session?.uid == uid && !deleting) {
+                    restoreError = friendly(e, "Não foi possível restaurar os perfis agora. Tente novamente.")
+                    errorMessage = restoreError
+                }
+            } finally {
+                restoring = false
+                busy = false
+            }
+        }
+    }
+
+    private sealed interface ImportOutcome {
+        data class Done(
+            val created: Boolean,
+            val applied: Boolean,
+            val pushed: Int,
+            val pulled: Int,
+            val warning: String?,
+        ) : ImportOutcome
+        data class Failed(val message: String) : ImportOutcome
+        data object Aborted : ImportOutcome
+    }
+
+    /**
+     * Importa (ou atualiza) um perfil remoto mantendo o UUID. Cria um registro local vazio
+     * com o UUID remoto e roda o motor de sync; se o sync falhar, desfaz o registro criado.
+     * Recusa UUID já vinculado a outra conta neste aparelho.
+     *
+     * O chamador precisa estar com [mutex] adquirido e sessão/UID já validados.
+     */
+    private suspend fun importOneLocked(c: CloudBackend, uid: String, remoteId: String): ImportOutcome {
+        if (session?.uid != uid || deleting) return ImportOutcome.Aborted
+        val owners = withContext(Dispatchers.IO) { storage.linkedAccountsForProfile(remoteId) }
+        if (owners.any { it != uid }) {
+            return ImportOutcome.Failed("Este perfil já está vinculado a outra conta neste aparelho.")
+        }
+        var createdNow = false
+        var createdName: String? = null
+        try {
+            var localName = withContext(Dispatchers.IO) { users.nameFor(remoteId) }
+            if (localName != null) {
+                if (remoteId in pendingMigrationIds) {
+                    return ImportOutcome.Failed("Conclua ou cancele a migração deste perfil antes de importá-lo.")
+                }
+                // Um perfil local existente protegido por PIN só pode receber dados da
+                // nuvem quando ELE é o perfil ativo (desbloqueado) no momento do uso —
+                // revalida dentro do mutex, nunca confia em parâmetro capturado.
+                if (ProfilePrefs.hasPin(localName) &&
+                    runCatching { currentProfileId() }.getOrNull() != remoteId
+                ) {
+                    return ImportOutcome.Failed("Desbloqueie esse perfil para importar os dados da nuvem nele.")
+                }
+                // Perfil local existente só é importado quando é logicamente igual ao
+                // remoto (SAME). Conflito/exclusão/ausência remota nunca sobrescreve
+                // nem cria vínculo silencioso: isso é papel da migração consentida.
+                val snap = withContext(Dispatchers.IO) { service.snapshot(remoteId) }
+                    ?: return ImportOutcome.Failed("Perfil não encontrado neste aparelho.")
+                val localProfile = withContext(Dispatchers.IO) {
+                    CloudMigrationLocalProfile(
+                        profileId = remoteId,
+                        snapshot = snap,
+                        hasPin = runCatching { ProfilePrefs.hasPin(snap.name) }.getOrDefault(true),
+                        linkedAccounts = runCatching { storage.linkedAccountsForProfile(remoteId) }
+                            .getOrDefault(emptySet()),
+                    )
+                }
+                if (localProfile.linkedAccounts.any { it != uid }) {
+                    return ImportOutcome.Failed("Este perfil já está vinculado a outra conta neste aparelho.")
+                }
+                val remoteSnap = withContext(Dispatchers.IO) { c.gateway.pullProfile(uid, remoteId) }
+                when (CloudMigrationPlanner.classify(uid, localProfile, remoteSnap)) {
+                    CloudMigrationClass.SAME -> Unit
+                    CloudMigrationClass.CONFLICT -> {
+                        return ImportOutcome.Failed(
+                            "Esse perfil já existe neste aparelho com dados diferentes. Nada foi alterado.",
+                        )
+                    }
+                    CloudMigrationClass.REMOTE_DELETED -> {
+                        return ImportOutcome.Failed("Esse perfil foi excluído na nuvem e não será restaurado.")
+                    }
+                    CloudMigrationClass.LINKED_OTHER_ACCOUNT -> {
+                        return ImportOutcome.Failed("Este perfil já está vinculado a outra conta neste aparelho.")
+                    }
+                    CloudMigrationClass.NEW -> {
+                        return ImportOutcome.Failed("Não encontrei esse perfil na nuvem.")
+                    }
+                }
+            }
+            if (localName == null) {
+                val rec = withContext(Dispatchers.IO) {
+                    val list = runCatching { c.gateway.listProfiles(uid) }.getOrNull()
+                    list?.firstOrNull { it.ref.key == remoteId && !it.deleted }
+                        ?: c.gateway.pullProfile(uid, remoteId).profile?.takeIf { !it.deleted }
+                } ?: return ImportOutcome.Failed("Não encontrei esse perfil na nuvem.")
+                val remoteName = (rec.payload as? CloudPayload.ProfileName)?.name
+                    ?.let { ProfileIdentity.normalizeName(it) }.orEmpty()
+                if (ProfileIdentity.nameError(remoteName) != null) {
+                    return ImportOutcome.Failed("O nome desse perfil na nuvem não é válido neste aparelho.")
+                }
+                if (withContext(Dispatchers.IO) { users.knownIds().size } >= UserStore.MAX_PROFILES) {
+                    return ImportOutcome.Failed(
+                        "Você já tem 5 perfis neste aparelho. Exclua um perfil antes de importar.",
+                    )
+                }
+                val clash = withContext(Dispatchers.IO) {
+                    val target = ProfileIdentity.nameKey(remoteName)
+                    users.knownUsers().any { ProfileIdentity.nameKey(it) == target }
+                }
+                if (clash) {
+                    return ImportOutcome.Failed(
+                        "Já existe neste aparelho um perfil chamado “$remoteName”. Renomeie-o antes de importar.",
+                    )
+                }
+                val ok = withContext(Dispatchers.IO) {
+                    users.importProfile(remoteId, remoteName, UserData(name = remoteName, profileId = remoteId))
+                }
+                if (!ok) return ImportOutcome.Failed("Não foi possível criar o perfil neste aparelho.")
+                createdName = remoteName
+                createdNow = true
+            }
+            val res = try {
+                service.syncProfile(c.gateway, uid, remoteId, "device")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (createdNow) {
+                    rollbackImport(uid, remoteId, createdName)
+                    createdNow = false
+                    createdName = null
+                }
+                if (handleSessionExpired(c, e)) return ImportOutcome.Aborted
+                return ImportOutcome.Failed(
+                    friendly(e, "Não foi possível importar o perfil agora. Tente novamente."),
+                )
+            }
+            if (res == null || res.outcome.detached) {
+                if (createdNow) {
+                    rollbackImport(uid, remoteId, createdName)
+                    createdNow = false
+                    createdName = null
+                }
+                return ImportOutcome.Failed(
+                    if (res?.outcome?.detached == true) {
+                        "Esse perfil foi removido da nuvem."
+                    } else {
+                        "Não foi possível importar o perfil agora."
+                    },
+                )
+            }
+            val linked = withContext(Dispatchers.IO) { storage.linkProfile(uid, remoteId) }
+            if (!linked) {
+                if (createdNow) {
+                    rollbackImport(uid, remoteId, createdName)
+                    createdNow = false
+                    createdName = null
+                }
+                return ImportOutcome.Failed("Este perfil já está vinculado a outra conta neste aparelho.")
+            }
+            val created = createdNow
+            createdNow = false
+            createdName = null
+            linkedCache = linkedCache + remoteId
+            val tally = SyncTally()
+            handleResult(uid, res, tally)
+            lastSyncAt = maxOf(lastSyncAt, System.currentTimeMillis())
+            retryAttempt = 0
+            return ImportOutcome.Done(
+                created = created,
+                applied = res.applied,
+                pushed = tally.pushed,
+                pulled = tally.pulled,
+                warning = res.warning?.takeIf { !res.applied },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (createdNow) {
+                val stillLinked = withContext(Dispatchers.IO) {
+                    runCatching { remoteId in storage.linkedProfiles(uid) }.getOrDefault(false)
+                }
+                if (!stillLinked) rollbackImport(uid, remoteId, createdName)
+            }
+            if (handleSessionExpired(c, e)) return ImportOutcome.Aborted
+            return ImportOutcome.Failed(friendly(e, "Não foi possível importar o perfil agora. Tente novamente."))
+        }
+    }
+
     /**
      * Importa (ou atualiza) um perfil remoto mantendo o UUID. Cria um registro local vazio
      * com o UUID remoto e roda o motor de sync; se o sync falhar, desfaz o registro criado.
@@ -1741,173 +2089,40 @@ class CloudManager(
             busy = true
             errorMessage = null
             val uid = s.uid
-            var createdName: String? = null
             try {
-                val owners = withContext(Dispatchers.IO) { storage.linkedAccountsForProfile(remoteId) }
-                if (owners.any { it != uid }) {
-                    errorMessage = "Este perfil já está vinculado a outra conta neste aparelho."
-                    return@launch
-                }
                 mutex.withLock {
                     if (session?.uid != uid || deleting) return@withLock
                     // Dispositivo revogado não pode importar/gravar nada (checagem antes de qualquer escrita).
                     if (!syncDevicesAndCheckRevoked(c, uid)) return@withLock
                     if (session?.uid != uid || deleting) return@withLock
-                    var localName = withContext(Dispatchers.IO) { users.nameFor(remoteId) }
-                    var createdNow = false
-                    if (localName != null) {
-                        if (remoteId in pendingMigrationIds) {
-                            errorMessage = "Conclua ou cancele a migração deste perfil antes de importá-lo."
-                            return@withLock
-                        }
-                        // Um perfil local existente protegido por PIN só pode receber dados da
-                        // nuvem quando ELE é o perfil ativo (desbloqueado) no momento do uso —
-                        // revalida dentro do mutex, nunca confia em parâmetro capturado.
-                        if (ProfilePrefs.hasPin(localName) &&
-                            runCatching { currentProfileId() }.getOrNull() != remoteId
-                        ) {
-                            errorMessage = "Desbloqueie esse perfil para importar os dados da nuvem nele."
-                            return@withLock
-                        }
-                        // Perfil local existente só é importado quando é logicamente igual ao
-                        // remoto (SAME). Conflito/exclusão/ausência remota nunca sobrescreve
-                        // nem cria vínculo silencioso: isso é papel da migração consentida.
-                        val snap = withContext(Dispatchers.IO) { service.snapshot(remoteId) }
-                        if (snap == null) {
-                            errorMessage = "Perfil não encontrado neste aparelho."
-                            return@withLock
-                        }
-                        val localProfile = withContext(Dispatchers.IO) {
-                            CloudMigrationLocalProfile(
-                                profileId = remoteId,
-                                snapshot = snap,
-                                hasPin = runCatching { ProfilePrefs.hasPin(snap.name) }.getOrDefault(true),
-                                linkedAccounts = runCatching { storage.linkedAccountsForProfile(remoteId) }
-                                    .getOrDefault(emptySet()),
-                            )
-                        }
-                        if (localProfile.linkedAccounts.any { it != uid }) {
-                            errorMessage = "Este perfil já está vinculado a outra conta neste aparelho."
-                            return@withLock
-                        }
-                        val remoteSnap = withContext(Dispatchers.IO) { c.gateway.pullProfile(uid, remoteId) }
-                        when (CloudMigrationPlanner.classify(uid, localProfile, remoteSnap)) {
-                            CloudMigrationClass.SAME -> Unit
-                            CloudMigrationClass.CONFLICT -> {
-                                errorMessage = "Esse perfil já existe neste aparelho com dados diferentes. " +
-                                    "Nada foi alterado."
-                                return@withLock
+                    when (val outcome = importOneLocked(c, uid, remoteId)) {
+                        is ImportOutcome.Done -> {
+                            refreshCounts(uid)
+                            val applyWarning = outcome.warning
+                            if (applyWarning != null) {
+                                errorMessage = applyWarning
+                                syncFailure = CloudSyncFailure.ERROR
+                                statusMessage = null
+                            } else {
+                                errorMessage = null
+                                syncFailure = null
+                                statusMessage = if (outcome.pushed == 0 && outcome.pulled == 0) {
+                                    "Tudo sincronizado."
+                                } else {
+                                    "Sincronizado: ${outcome.pushed} enviado(s), ${outcome.pulled} recebido(s)."
+                                }
                             }
-                            CloudMigrationClass.REMOTE_DELETED -> {
-                                errorMessage = "Esse perfil foi excluído na nuvem e não será restaurado."
-                                return@withLock
+                            if (outcome.created) {
+                                onProfileImported(remoteId)
+                                onNotice("Perfil importado da nuvem.")
+                            } else if (outcome.applied) {
+                                onNotice("Perfil atualizado pela nuvem.")
                             }
-                            CloudMigrationClass.LINKED_OTHER_ACCOUNT -> {
-                                errorMessage = "Este perfil já está vinculado a outra conta neste aparelho."
-                                return@withLock
-                            }
-                            CloudMigrationClass.NEW -> {
-                                errorMessage = "Não encontrei esse perfil na nuvem."
-                                return@withLock
-                            }
+                            onProfilesChanged()
                         }
+                        is ImportOutcome.Failed -> errorMessage = outcome.message
+                        ImportOutcome.Aborted -> Unit
                     }
-                    if (localName == null) {
-                        val rec = withContext(Dispatchers.IO) {
-                            val list = runCatching { c.gateway.listProfiles(uid) }.getOrNull()
-                            list?.firstOrNull { it.ref.key == remoteId && !it.deleted }
-                                ?: c.gateway.pullProfile(uid, remoteId).profile?.takeIf { !it.deleted }
-                        }
-                        if (rec == null) {
-                            errorMessage = "Não encontrei esse perfil na nuvem."
-                            return@withLock
-                        }
-                        val remoteName = (rec.payload as? CloudPayload.ProfileName)?.name
-                            ?.let { ProfileIdentity.normalizeName(it) }.orEmpty()
-                        if (ProfileIdentity.nameError(remoteName) != null) {
-                            errorMessage = "O nome desse perfil na nuvem não é válido neste aparelho."
-                            return@withLock
-                        }
-                        if (withContext(Dispatchers.IO) { users.knownIds().size } >= UserStore.MAX_PROFILES) {
-                            errorMessage = "Você já tem 5 perfis neste aparelho. Exclua um perfil antes de importar."
-                            return@withLock
-                        }
-                        val clash = withContext(Dispatchers.IO) {
-                            val target = ProfileIdentity.nameKey(remoteName)
-                            users.knownUsers().any { ProfileIdentity.nameKey(it) == target }
-                        }
-                        if (clash) {
-                            errorMessage = "Já existe neste aparelho um perfil chamado “$remoteName”. Renomeie-o antes de importar."
-                            return@withLock
-                        }
-                        val ok = withContext(Dispatchers.IO) {
-                            users.importProfile(remoteId, remoteName, UserData(name = remoteName, profileId = remoteId))
-                        }
-                        if (!ok) {
-                            errorMessage = "Não foi possível criar o perfil neste aparelho."
-                            return@withLock
-                        }
-                        localName = remoteName
-                        createdName = remoteName
-                        createdNow = true
-                    }
-                    val res = try {
-                        service.syncProfile(c.gateway, uid, remoteId, "device")
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        if (createdNow) rollbackImport(uid, remoteId, createdName)
-                        createdName = null
-                        if (!handleSessionExpired(c, e)) {
-                            errorMessage = friendly(e, "Não foi possível importar o perfil agora. Tente novamente.")
-                        }
-                        return@withLock
-                    }
-                    if (res == null || res.outcome.detached) {
-                        if (createdNow) rollbackImport(uid, remoteId, createdName)
-                        createdName = null
-                        errorMessage = if (res?.outcome?.detached == true) {
-                            "Esse perfil foi removido da nuvem."
-                        } else {
-                            "Não foi possível importar o perfil agora."
-                        }
-                        return@withLock
-                    }
-                    val linked = withContext(Dispatchers.IO) { storage.linkProfile(uid, remoteId) }
-                    if (!linked) {
-                        if (createdNow) rollbackImport(uid, remoteId, createdName)
-                        createdName = null
-                        errorMessage = "Este perfil já está vinculado a outra conta neste aparelho."
-                        return@withLock
-                    }
-                    createdName = null
-                    linkedCache = linkedCache + remoteId
-                    val tally = SyncTally()
-                    handleResult(uid, res, tally)
-                    lastSyncAt = maxOf(lastSyncAt, System.currentTimeMillis())
-                    retryAttempt = 0
-                    val applyWarning = res.warning?.takeIf { !res.applied }
-                    if (applyWarning != null) {
-                        errorMessage = applyWarning
-                        syncFailure = CloudSyncFailure.ERROR
-                        statusMessage = null
-                    } else {
-                        errorMessage = null
-                        syncFailure = null
-                        statusMessage = if (tally.pushed == 0 && tally.pulled == 0) {
-                            "Tudo sincronizado."
-                        } else {
-                            "Sincronizado: ${tally.pushed} enviado(s), ${tally.pulled} recebido(s)."
-                        }
-                    }
-                    refreshCounts(uid)
-                    if (createdNow) {
-                        onProfileImported(remoteId)
-                        onNotice("Perfil importado da nuvem.")
-                    } else if (res.applied) {
-                        onNotice("Perfil atualizado pela nuvem.")
-                    }
-                    onProfilesChanged()
                 }
                 if (session?.uid == uid && !deleting) {
                     tryRefreshRemote(c, uid)
@@ -1916,13 +2131,6 @@ class CloudManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                val pendingName = createdName
-                if (pendingName != null) {
-                    val stillLinked = withContext(Dispatchers.IO) {
-                        runCatching { remoteId in storage.linkedProfiles(uid) }.getOrDefault(false)
-                    }
-                    if (!stillLinked) rollbackImport(uid, remoteId, pendingName)
-                }
                 if (!handleSessionExpired(c, e)) {
                     errorMessage = friendly(e, "Não foi possível importar o perfil agora. Tente novamente.")
                 }
@@ -2396,6 +2604,7 @@ class CloudManager(
         cancelAllSyncJobs(except = currentJob)
         cancelMigrationJobs(except = currentJob)
         clearMigrationMemory()
+        clearRestoreState()
         session = null
         linkedCache = emptySet()
         remoteProfiles = emptyList()
@@ -2417,6 +2626,7 @@ class CloudManager(
         cancelAllSyncJobs(except = currentJob)
         cancelMigrationJobs(except = currentJob)
         clearMigrationMemory()
+        clearRestoreState()
         session = null
         linkedCache = emptySet()
         remoteProfiles = emptyList()
@@ -2482,6 +2692,7 @@ class CloudManager(
         cancelAllSyncJobs()
         cancelMigrationJobs()
         clearMigrationMemory()
+        clearRestoreState()
     }
 
     private fun registerNetworkCallback() {

@@ -1023,6 +1023,168 @@ class CloudMigrationEmulatorTest {
         assertEquals("conta antiga continua sem dados remotos", 404, CloudEmu.ownerGet("users/$uidA/profiles/$ana").first)
         assertNull(cloudStorage.loadMigrationState(uidA))
     }
+
+    // ------------------------------------------------------------ instalação limpa com perfis na nuvem
+
+    @Test
+    fun freshInstallRestoresCloudProfilesIndividuallyAndAllWithData() {
+        val cloudA = newCloud("devA")
+        val mA = newManager(cloudA)
+        signIn(mA)
+        val uid = CloudEmu.onMain { mA.session!!.uid }
+
+        val ana = createProfile("Ana")
+        val bia = createProfile("Bia")
+        activeProfileId = ana
+        assertTrue(
+            saveData(ana) { d ->
+                d.copy(
+                    list = listOf(CloudEmu.savedTitle("tt-rest-ana", "Filme Ana Restaurado")),
+                    history = mapOf(
+                        "tt-rest-ana" to CloudEmu.watchEntry(
+                            "tt-rest-ana", "tt-rest-ana", "Filme Ana Restaurado",
+                            40_000L, 100_000L, 1_700_000_000_000L,
+                        ),
+                    ),
+                    ratings = mapOf("tt-rest-ana" to 3),
+                    trailers = listOf(CloudEmu.savedTitle("tt-rest-trailer", "Trailer Ana")),
+                    searches = listOf("busca-local-ana-restore"),
+                    ts = 1_700_000_000_000L,
+                )
+            },
+        )
+        assertTrue(
+            saveData(bia) { d ->
+                d.copy(
+                    list = listOf(CloudEmu.savedTitle("tt-rest-bia", "Filme Bia Restaurado")),
+                    history = mapOf(
+                        "tt-rest-bia" to CloudEmu.watchEntry(
+                            "tt-rest-bia", "tt-rest-bia", "Filme Bia Restaurado",
+                            60_000L, 100_000L, 1_700_000_000_000L,
+                        ),
+                    ),
+                    ts = 1_700_000_000_000L,
+                )
+            },
+        )
+        ProfilePrefs.setAudioLang("Ana", "en")
+        ProfilePrefs.setParental("Ana", "12")
+        ProfilePrefs.setAvatar("Ana", "avatar-local-ana-restore")
+        ProfilePrefs.setAudioLang("Bia", "es")
+        ProfilePrefs.setParental("Bia", "16")
+
+        CloudEmu.onMain { mA.refreshMigrationOffer() }
+        awaitOffer(mA, 2)
+        CloudEmu.onMain { mA.startMigration(setOf(ana, bia)) }
+        awaitMigrationDone(mA, setOf(ana, bia))
+        CloudEmu.awaitUntil("conteúdo dos dois perfis na nuvem", 30_000) {
+            CloudEmu.ownerDocExists(uid, "profiles/$ana/preferences/audio") &&
+                CloudEmu.ownerDocExists(uid, "profiles/$bia/preferences/audio") &&
+                CloudEmu.ownerDocumentCount(uid, "profiles/$ana/history") >= 1 &&
+                CloudEmu.ownerDocumentCount(uid, "profiles/$bia/history") >= 1
+        }
+        val dumpA = CloudEmu.ownerProfileDump(uid, ana)
+        assertTrue(dumpA.contains("Filme Ana Restaurado"))
+        assertFalse(dumpA.contains("busca-local-ana-restore"))
+        assertFalse(dumpA.contains("avatar-local-ana-restore"))
+
+        // Fecha o aparelho e limpa todos os dados locais: simula instalação limpa.
+        releaseManager(mA)
+        CloudEmu.closeCloud(cloudA)
+        clouds.remove(cloudA)
+        users = CloudEmu.resetLocalState()
+        cloudStorage = AndroidCloudStorage(CloudEmu.context())
+        activeProfileId = null
+        assertTrue("nenhum perfil local após limpar os dados", users.knownIds().isEmpty())
+        assertTrue("nenhum vínculo local após limpar os dados", cloudStorage.linkedProfiles(uid).isEmpty())
+
+        val cloudB = newCloud("devB")
+        val mB = newManager(cloudB)
+        signIn(mB)
+        assertEquals(uid, CloudEmu.onMain { mB.session!!.uid })
+
+        CloudEmu.onMain { mB.loadRestoreProfiles() }
+        CloudEmu.awaitUntil("lista de restauração carregada", 30_000) {
+            CloudEmu.onMain { mB.restoreLoadedUid == uid && !mB.restoreLoading && !mB.restoring }
+        }
+        val candidates = CloudEmu.onMain { mB.restoreCandidates }
+        assertEquals(
+            listOf(ana to "Ana", bia to "Bia"),
+            candidates.map { it.profileId to it.name },
+        )
+        assertNull(CloudEmu.onMain { mB.restoreError })
+        assertTrue("consulta não cria perfis locais", users.knownIds().isEmpty())
+        assertTrue("consulta não vincula nada", cloudStorage.linkedProfiles(uid).isEmpty())
+
+        // Restaura só Ana: Bia continua disponível para restaurar depois.
+        CloudEmu.onMain { mB.restoreCloudProfiles(listOf(ana)) }
+        CloudEmu.awaitUntil("Ana restaurada da nuvem", 60_000) {
+            CloudEmu.onMain {
+                !mB.busy && !mB.restoring &&
+                    mB.restoreCandidates.map { it.profileId } == listOf(bia)
+            }
+        }
+        assertNull(CloudEmu.onMain { mB.restoreError })
+        assertNotNull(CloudEmu.onMain { mB.restoreNotice })
+        assertEquals("Ana", users.nameFor(ana))
+        assertNull("Bia não foi restaurada ainda", users.nameFor(bia))
+        assertEquals(setOf(ana), cloudStorage.linkedProfiles(uid))
+
+        val restoredAna = users.loadById(ana)!!
+        assertTrue("lista restaurada", restoredAna.list.any { it.id == "tt-rest-ana" })
+        assertTrue("histórico restaurado", restoredAna.history.values.any { it.id == "tt-rest-ana" })
+        assertEquals("avaliação restaurada", 3, restoredAna.ratings["tt-rest-ana"])
+        assertTrue("trailer restaurado", restoredAna.trailers.any { it.id == "tt-rest-trailer" })
+        assertEquals("en", ProfilePrefs.syncablePrefs(ana)["audio"])
+        assertEquals("12", ProfilePrefs.syncablePrefs(ana)["parental"])
+        assertFalse("PIN não vem da nuvem", ProfilePrefs.hasPin("Ana"))
+        assertTrue("buscas locais do aparelho antigo não são restauradas", restoredAna.searches.isEmpty())
+        assertNull("avatar local não é restaurado", ProfilePrefs.avatar("Ana"))
+
+        // Restaura o restante (Bia) mantendo dados distintos e vínculo da conta.
+        CloudEmu.onMain { mB.restoreCloudProfiles() }
+        CloudEmu.awaitUntil("Bia restaurada da nuvem", 60_000) {
+            CloudEmu.onMain {
+                !mB.busy && !mB.restoring && mB.restoreCandidates.isEmpty()
+            }
+        }
+        assertNull(CloudEmu.onMain { mB.restoreError })
+        assertEquals("Bia", users.nameFor(bia))
+        assertEquals(setOf(ana, bia), cloudStorage.linkedProfiles(uid))
+        val restoredBia = users.loadById(bia)!!
+        assertTrue("lista de Bia restaurada", restoredBia.list.any { it.id == "tt-rest-bia" })
+        assertTrue("histórico de Bia restaurado", restoredBia.history.values.any { it.id == "tt-rest-bia" })
+        assertEquals("es", ProfilePrefs.syncablePrefs(bia)["audio"])
+        assertEquals("16", ProfilePrefs.syncablePrefs(bia)["parental"])
+        assertFalse("PIN não vem da nuvem", ProfilePrefs.hasPin("Bia"))
+
+        // Sincronização posterior continua funcionando no aparelho restaurado.
+        assertTrue(
+            saveData(bia) { d ->
+                d.copy(list = d.list + CloudEmu.savedTitle("tt-rest-bia-2", "Novo no aparelho novo"))
+            },
+        )
+        CloudEmu.onMain { mB.syncNow() }
+        CloudEmu.awaitUntil("alteração do aparelho novo chega à nuvem", 30_000) {
+            CloudEmu.ownerProfileDump(uid, bia).contains("tt-rest-bia-2")
+        }
+    }
+
+    @Test
+    fun freshInstallAccountWithoutProfilesLoadsEmptyRestoreList() {
+        val cloud = newCloud("vazio")
+        val m = newManager(cloud)
+        val mail = CloudEmu.uniqueEmail("vazio")
+        signIn(m, mail, password)
+        val uid = CloudEmu.onMain { m.session!!.uid }
+        CloudEmu.onMain { m.loadRestoreProfiles() }
+        CloudEmu.awaitUntil("consulta de restauração vazia", 30_000) {
+            CloudEmu.onMain { m.restoreLoadedUid == uid && !m.restoreLoading && !m.restoring }
+        }
+        assertTrue(CloudEmu.onMain { m.restoreCandidates.isEmpty() })
+        assertNull(CloudEmu.onMain { m.restoreError })
+        assertTrue("consulta não cria perfis locais", users.knownIds().isEmpty())
+    }
 }
 
 /** Gateway que simula falha de rede só no envio (push), mantendo leitura/confirm/dispositivos. */
