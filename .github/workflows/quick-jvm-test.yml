@@ -28,5 +28,5 @@ jobs:
           :app:compileTvDebugKotlin
           :app:compilePhoneDebugAndroidTestKotlin
           :app:testPhoneDebugUnitTest
-          --tests com.lumen.app.cloud.SupabaseAuthRepositoryTest
+          --tests "com.lumen.app.cloud.*"
           --no-daemon --stacktrace
