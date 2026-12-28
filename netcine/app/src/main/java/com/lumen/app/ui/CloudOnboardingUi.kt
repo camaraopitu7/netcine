@@ -878,6 +878,503 @@ private fun ConfirmEmailStep(
     }
 }
 
+private fun CloudPostLoginGate(
+    vm: AppViewModel,
+    cloud: CloudManager,
+    session: CloudSession,
+    onFinished: () -> Unit,
+) {
+    val profilesLoaded = vm.profilesLoaded
+    val hasLocalProfiles = vm.profiles.isNotEmpty()
+    val ready = cloud.migrationOfferReadyUid == session.uid && !cloud.migrationLoading
+    var seenResult by remember(session.uid) { mutableStateOf(false) }
+    LaunchedEffect(cloud.migrationState) {
+        if (cloud.migrationState != null) seenResult = true
+    }
+    val state = cloud.migrationState
+    val candidates = cloud.migrationCandidates
+    val migrationError = cloud.migrationError
+
+    LaunchedEffect(
+        profilesLoaded,
+        hasLocalProfiles,
+        session.emailVerified,
+        ready,
+        state,
+        candidates,
+        migrationError,
+        cloud.migrationOfferDismissed,
+    ) {
+        if (!profilesLoaded) return@LaunchedEffect
+        if (!hasLocalProfiles || !session.emailVerified) {
+            onFinished()
+            return@LaunchedEffect
+        }
+        if (!ready) return@LaunchedEffect
+        if (state != null) return@LaunchedEffect
+        if (cloud.migrationOfferDismissed || seenResult ||
+            (candidates.isEmpty() && migrationError == null)
+        ) {
+            onFinished()
+        }
+    }
+
+    if (profilesLoaded && (!hasLocalProfiles || !session.emailVerified)) return
+
+    val busy = cloud.busy || cloud.migrating
+    OnboardingBackdrop {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) { NetcineLogo(height = 22.dp) }
+            Spacer(Modifier.height(32.dp))
+            Text(
+                text = "Sincronizar seus perfis?",
+                color = Color.White,
+                fontSize = 29.sp,
+                lineHeight = 33.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-0.4).sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Sua conta foi conectada. Escolha os perfis deste aparelho que deseja enviar " +
+                    "para a nuvem ou pule para escolher um perfil.",
+                color = Muted,
+                fontSize = 15.sp,
+                lineHeight = 21.sp,
+            )
+            Spacer(Modifier.height(22.dp))
+
+            val loading = !profilesLoaded || (!ready && state == null && cloud.migrationLoading)
+            when {
+                loading -> {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            color = Gold,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(Modifier.size(12.dp))
+                        Text("Verificando perfis na nuvem...", color = Muted, fontSize = 14.sp)
+                    }
+                }
+
+                state != null -> {
+                    MigrationResultCard(vm, cloud)
+                    Spacer(Modifier.height(12.dp))
+                    OnboardingSecondaryButton(
+                        text = "Pular e escolher perfil",
+                        enabled = !busy,
+                        onClick = {
+                            cloud.dismissMigrationOffer()
+                            onFinished()
+                        },
+                    )
+                }
+
+                candidates.isNotEmpty() || migrationError != null -> {
+                    MigrationOfferCard(vm, cloud, session)
+                    Spacer(Modifier.height(12.dp))
+                    OnboardingSecondaryButton(
+                        text = "Pular e escolher perfil",
+                        enabled = !busy,
+                        onClick = {
+                            cloud.dismissMigrationOffer()
+                            onFinished()
+                        },
+                    )
+                }
+
+                else -> {
+                    Text(
+                        "Tudo certo. Abrindo os perfis...",
+                        color = Muted,
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(vertical = 24.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(28.dp))
+        }
+    }
+}
+
+// ---------------------------------------------------------------- telas
+
+@Composable
+private fun WelcomeStep(
+    hasLocalProfiles: Boolean,
+    onContinue: () -> Unit,
+    onSkip: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 22.dp),
+    ) {
+        Spacer(Modifier.height(20.dp))
+        NetcineLogo(height = 27.dp)
+        Spacer(Modifier.height(56.dp))
+        Text(
+            text = if (hasLocalProfiles) NC_WELCOME_EXISTING_TITLE else NC_WELCOME_NEW_TITLE,
+            color = Color.White,
+            fontSize = 31.sp,
+            lineHeight = 35.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = (-0.4).sp,
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = if (hasLocalProfiles) NC_WELCOME_EXISTING_BODY else NC_WELCOME_NEW_BODY,
+            color = Muted,
+            fontSize = 16.sp,
+            lineHeight = 23.sp,
+        )
+        Spacer(Modifier.height(36.dp))
+        OnboardingPrimaryButton(text = "Entrar ou criar conta", onClick = onContinue)
+        Spacer(Modifier.height(8.dp))
+        OnboardingSecondaryButton(text = "Agora não", onClick = onSkip)
+        Spacer(Modifier.height(56.dp))
+    }
+}
+
+@Composable
+private fun EmailStep(
+    email: String,
+    onEmailChange: (String) -> Unit,
+    emailFocus: FocusRequester,
+    localError: String?,
+    busy: Boolean,
+    googleAvailable: Boolean,
+    error: String?,
+    status: String?,
+    onBack: () -> Unit,
+    onSubmit: () -> Unit,
+    onGoogle: () -> Unit,
+    onPassword: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 22.dp),
+    ) {
+        OnboardingTopBar(onBack = onBack)
+        Spacer(Modifier.height(40.dp))
+        Text(
+            text = "Qual é o seu e-mail?",
+            color = Color.White,
+            fontSize = 31.sp,
+            lineHeight = 35.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = (-0.4).sp,
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = "Vamos enviar um código de 6 dígitos para você entrar ou criar sua conta.",
+            color = Muted,
+            fontSize = 16.sp,
+            lineHeight = 23.sp,
+        )
+        Spacer(Modifier.height(28.dp))
+        OnboardingTextField(
+            value = email,
+            onValueChange = { value ->
+                onEmailChange(ncSanitizeEmailInput(value))
+            },
+            placeholder = "E-mail",
+            enabled = !busy,
+            keyboardType = KeyboardType.Email,
+            imeAction = ImeAction.Done,
+            onImeAction = onSubmit,
+            modifier = Modifier.focusRequester(emailFocus),
+        )
+        localError?.let {
+            Spacer(Modifier.height(8.dp))
+            OnboardingError(it)
+        }
+        error?.takeIf { it.isNotBlank() }?.let {
+            Spacer(Modifier.height(8.dp))
+            OnboardingError(it)
+        }
+        status?.takeIf { it.isNotBlank() }?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+        }
+        Spacer(Modifier.height(14.dp))
+        OnboardingPrimaryButton(
+            text = if (busy) "Enviando..." else "Continuar",
+            enabled = !busy,
+            onClick = onSubmit,
+        )
+        if (googleAvailable) {
+            Spacer(Modifier.height(12.dp))
+            GoogleCard(enabled = !busy, onClick = onGoogle)
+        }
+        Spacer(Modifier.height(18.dp))
+        OnboardingLink(
+            text = "Entrar com senha",
+            enabled = !busy,
+            onClick = onPassword,
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+        )
+        Spacer(Modifier.height(52.dp))
+    }
+}
+
+@Composable
+private fun CodeStep(
+    email: String,
+    code: String,
+    onCodeChange: (String) -> Unit,
+    busy: Boolean,
+    error: String?,
+    resendAvailableAt: Long,
+    onBack: () -> Unit,
+    onChangeEmail: () -> Unit,
+    onResend: () -> Unit,
+) {
+    val now by produceState(initialValue = System.currentTimeMillis(), key1 = resendAvailableAt) {
+        while (true) {
+            value = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    val remaining = ((resendAvailableAt - now + 999L) / 1000L).coerceAtLeast(0L)
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 22.dp),
+    ) {
+        OnboardingTopBar(onBack = onBack)
+        Spacer(Modifier.height(40.dp))
+        Text(
+            text = "Informe o código que enviamos para o seu e-mail",
+            color = Color.White,
+            fontSize = 31.sp,
+            lineHeight = 35.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = (-0.4).sp,
+        )
+        Spacer(Modifier.height(24.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(5.dp))
+                .background(Color(0xFF2B2B2B))
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = email,
+                color = Color.White,
+                fontSize = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.size(12.dp))
+            Text(
+                text = "Trocar",
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                textDecoration = TextDecoration.Underline,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(enabled = !busy, role = Role.Button) { onChangeEmail() }
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+        Spacer(Modifier.height(26.dp))
+        OtpCodeField(
+            code = code,
+            onCodeChange = onCodeChange,
+            enabled = !busy,
+            modifier = Modifier.semantics { contentDescription = "Código de 6 dígitos" },
+        )
+        error?.takeIf { it.isNotBlank() }?.let {
+            Spacer(Modifier.height(10.dp))
+            OnboardingError(it)
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = "Este código expira em 15 minutos.",
+            color = Muted,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Não recebeu o código? ", color = Muted, fontSize = 14.sp, lineHeight = 20.sp)
+            if (remaining > 0L) {
+                Text(
+                    text = "Reenviar em ${remaining}s",
+                    color = Subtle,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                )
+            } else {
+                Text(
+                    text = "Reenviar código",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    textDecoration = TextDecoration.Underline,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(enabled = !busy, role = Role.Button) { onResend() }
+                        .padding(vertical = 2.dp),
+                )
+            }
+        }
+        if (busy) {
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(
+                    color = Gold,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.size(10.dp))
+                Text("Verificando...", color = Muted, fontSize = 13.sp)
+            }
+        }
+        Spacer(Modifier.height(52.dp))
+    }
+}
+
+@Composable
+private fun PasswordStep(
+    email: String,
+    onEmailChange: (String) -> Unit,
+    password: String,
+    onPasswordChange: (String) -> Unit,
+    emailFocus: FocusRequester,
+    passwordFocus: FocusRequester,
+    localError: String?,
+    busy: Boolean,
+    error: String?,
+    status: String?,
+    onBack: () -> Unit,
+    onSubmit: () -> Unit,
+    onForgot: () -> Unit,
+    onBackToCode: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 22.dp),
+    ) {
+        OnboardingTopBar(onBack = onBack)
+        Spacer(Modifier.height(40.dp))
+        Text(
+            text = "Entrar com senha",
+            color = Color.White,
+            fontSize = 31.sp,
+            lineHeight = 35.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = (-0.4).sp,
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = "Use o e-mail e a senha da sua conta Netcine.",
+            color = Muted,
+            fontSize = 16.sp,
+            lineHeight = 23.sp,
+        )
+        Spacer(Modifier.height(28.dp))
+        OnboardingTextField(
+            value = email,
+            onValueChange = { value -> onEmailChange(ncSanitizeEmailInput(value)) },
+            placeholder = "E-mail",
+            enabled = !busy,
+            keyboardType = KeyboardType.Email,
+            imeAction = ImeAction.Next,
+            onImeAction = {
+                runCatching { passwordFocus.requestFocus() }
+            },
+            modifier = Modifier.focusRequester(emailFocus),
+        )
+        Spacer(Modifier.height(12.dp))
+        OnboardingTextField(
+            value = password,
+            onValueChange = onPasswordChange,
+            placeholder = "Senha",
+            enabled = !busy,
+            keyboardType = KeyboardType.Password,
+            imeAction = ImeAction.Done,
+            onImeAction = onSubmit,
+            isPassword = true,
+            modifier = Modifier.focusRequester(passwordFocus),
+        )
+        localError?.let {
+            Spacer(Modifier.height(8.dp))
+            OnboardingError(it)
+        }
+        error?.takeIf { it.isNotBlank() }?.let {
+            Spacer(Modifier.height(8.dp))
+            OnboardingError(it)
+        }
+        status?.takeIf { it.isNotBlank() }?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+        }
+        Spacer(Modifier.height(6.dp))
+        OnboardingLink(
+            text = "Esqueci a senha",
+            enabled = !busy,
+            onClick = onForgot,
+            modifier = Modifier.align(Alignment.End),
+        )
+        Spacer(Modifier.height(14.dp))
+        OnboardingPrimaryButton(
+            text = if (busy) "Entrando..." else "Entrar",
+            enabled = !busy,
+            onClick = onSubmit,
+        )
+        Spacer(Modifier.height(18.dp))
+        OnboardingLink(
+            text = "Voltar para entrar com código",
+            enabled = !busy,
+            onClick = onBackToCode,
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+        )
+        Spacer(Modifier.height(52.dp))
+    }
+}
+
 // ---------------------------------------------------------------- componentes de onboarding
 
 @Composable

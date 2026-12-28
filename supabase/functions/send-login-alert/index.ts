@@ -182,9 +182,11 @@ async function processAlert(cfg: Cfg, id: string) {
     ? Number(alert.attempts)
     : 0;
   const attempts = baseAttempts + 1;
+  let recipient = "";
 
   try {
     const to = await recipientEmail(cfg, alert.user_id);
+    recipient = to || "";
     if (!to) {
       await patchAlert(cfg, id, {
         status: "skipped",
@@ -218,6 +220,8 @@ async function processAlert(cfg: Cfg, id: string) {
   } catch (err) {
     const message = String(err instanceof Error ? err.message : err)
       .split(cfg.smtpPassword || "\u0000")
+      .join("***")
+      .split(recipient || "\u0000")
       .join("***")
       .replace(/\s+/g, " ")
       .slice(0, 280);

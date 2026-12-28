@@ -91,7 +91,7 @@ texto em português e **não mencionam Netflix**:
 
 | Template do painel | Assunto sugerido | Arquivo | Variável usada |
 | --- | --- | --- | --- |
-| Magic Link | `Seu código de acesso ao Netcine` | [`email-templates/magic-link.html`](email-templates/magic-link.html) | `{{ .Token }}` (código de 6 dígitos da exclusão) |
+| Magic Link | `Seu código de segurança do Netcine` | [`email-templates/magic-link.html`](email-templates/magic-link.html) | `{{ .Token }}` (código de 6 dígitos da exclusão) |
 | Confirm signup | `Confirme seu e-mail no Netcine` | [`email-templates/confirm-signup.html`](email-templates/confirm-signup.html) | `{{ .ConfirmationURL }}` |
 | Reset password (Recovery) | `Redefinir senha do Netcine` | [`email-templates/recovery.html`](email-templates/recovery.html) | `{{ .ConfirmationURL }}` |
 
