@@ -394,7 +394,7 @@ class SupabaseAuthRepositoryTest {
         val repo = newRepo()
         server.enqueue(jsonResponse(200, "{}"))
         runBlocking { repo.sendPasswordReset(EMAIL) }
-        assertEquals("/auth/v1/recover", server.takeRequest().path)
+        assertEquals("/auth/v1/recover", server.takeRequest().requestUrl!!.encodedPath)
 
         server.enqueue(
             jsonResponse(
