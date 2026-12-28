@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumen.app.AppViewModel
+import com.lumen.app.BuildConfig
 import com.lumen.app.cloud.CloudAccountLookup
 import com.lumen.app.cloud.CloudManager
 import com.lumen.app.cloud.CloudSession

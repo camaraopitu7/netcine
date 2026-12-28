@@ -18,6 +18,15 @@ object CloudCodec {
 
     private fun clip(v: String?, max: Int): String? = v?.let { if (it.length > max) it.substring(0, max) else it }
 
+    private val HTTP_URL_RE = Regex("^https?://[^\\s\"<>\\\\]+$", RegexOption.IGNORE_CASE)
+
+    /** Arte só aceita http(s) (ou vazio); o servidor rejeita qualquer outro esquema. */
+    private fun safeUrl(raw: String?, max: Int): String? {
+        val v = clip(raw?.trim(), max) ?: return null
+        if (v.isEmpty()) return v
+        return v.takeIf { HTTP_URL_RE.matches(it) }
+    }
+
     private fun normGenres(raw: List<String>?): List<String> =
         raw.orEmpty()
             .map { it.trim().take(CloudSchema.MAX_GENRE_LEN) }
@@ -30,8 +39,8 @@ object CloudCodec {
         id = clip(s.id, CloudSchema.MAX_TITLE_ID) ?: "",
         type = clip(s.type, 40)?.ifBlank { "movie" } ?: "movie",
         name = clip(s.name, CloudSchema.MAX_NAME_LEN) ?: "",
-        poster = clip(s.poster, CloudSchema.MAX_URL_LEN),
-        background = clip(s.background, CloudSchema.MAX_URL_LEN),
+        poster = safeUrl(s.poster, CloudSchema.MAX_URL_LEN),
+        background = safeUrl(s.background, CloudSchema.MAX_URL_LEN),
         genres = normGenres(s.genres),
         releaseInfo = clip(s.releaseInfo, CloudSchema.MAX_URL_LEN),
         ageRating = clip(s.ageRating, 40),
@@ -45,8 +54,8 @@ object CloudCodec {
             id = clip(e.id, CloudSchema.MAX_TITLE_ID) ?: "",
             type = clip(e.type, 40)?.ifBlank { "movie" } ?: "movie",
             name = clip(e.name, CloudSchema.MAX_NAME_LEN) ?: "",
-            poster = clip(e.poster, CloudSchema.MAX_URL_LEN),
-            background = clip(e.background, CloudSchema.MAX_URL_LEN),
+            poster = safeUrl(e.poster, CloudSchema.MAX_URL_LEN),
+            background = safeUrl(e.background, CloudSchema.MAX_URL_LEN),
             genres = normGenres(e.genres),
             season = e.season.coerceAtLeast(0),
             episode = e.episode.coerceAtLeast(0),

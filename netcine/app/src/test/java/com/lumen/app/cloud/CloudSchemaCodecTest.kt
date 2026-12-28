@@ -196,7 +196,8 @@ class CloudSchemaCodecTest {
     fun normalizeSavedTruncatesAndNormalizesGenres() {
         val longId = "i".repeat(CloudSchema.MAX_TITLE_ID + 30)
         val longName = "n".repeat(CloudSchema.MAX_NAME_LEN + 30)
-        val longUrl = "u".repeat(CloudSchema.MAX_URL_LEN + 30)
+        val longUrl = "https://img.example/" + "u".repeat(CloudSchema.MAX_URL_LEN + 30)
+        val longRelease = "r".repeat(CloudSchema.MAX_URL_LEN + 30)
         val raw = SavedTitle(
             id = longId,
             type = "   ",
@@ -204,7 +205,7 @@ class CloudSchemaCodecTest {
             poster = longUrl,
             background = longUrl,
             genres = listOf("  Ação ", "", "ação", "Drama", "Drama") + (1..30).map { "g$it" },
-            releaseInfo = longUrl,
+            releaseInfo = longRelease,
             ageRating = "1".repeat(60),
         )
         val n = CloudCodec.normalizeSaved(raw)
@@ -225,6 +226,50 @@ class CloudSchemaCodecTest {
     }
 
     @Test
+    fun normalizeDropsNonHttpArtworkUrls() {
+        val raw = SavedTitle(
+            id = "tt1",
+            type = "movie",
+            name = "Filme",
+            poster = "javascript:alert(1)",
+            background = "data:image/svg+xml;base64,PHN2Zz4=",
+            genres = emptyList(),
+            releaseInfo = "2020",
+            ageRating = null,
+        )
+        val saved = CloudCodec.normalizeSaved(raw)
+        assertNull(saved.poster)
+        assertNull(saved.background)
+        assertEquals("2020", saved.releaseInfo)
+
+        val entry = WatchEntry(
+            key = "tt1",
+            id = "tt1",
+            type = "movie",
+            name = "Filme",
+            poster = "file:///dados/segredo.png",
+            background = "https://img.example/backdrop.jpg",
+            genres = emptyList(),
+            season = 0,
+            episode = 0,
+            epTitle = "",
+            pos = 0L,
+            dur = 0L,
+            t = 0L,
+            done = false,
+            releaseInfo = "https://não-é-url",
+            ageRating = null,
+            videoId = "",
+            updatedAt = 1L,
+            completedAt = null,
+        )
+        val watch = CloudCodec.normalizeWatch(entry)
+        assertNull(watch.poster)
+        assertEquals("https://img.example/backdrop.jpg", watch.background)
+        assertEquals("https://não-é-url", watch.releaseInfo)
+    }
+
+    @Test
     fun normalizeWatchClampsFieldsAndFillsCompletion() {
         val longKey = "k".repeat(CloudSchema.MAX_KEY_LEN + 5)
         val raw = WatchEntry(
@@ -232,8 +277,8 @@ class CloudSchemaCodecTest {
             id = "i".repeat(CloudSchema.MAX_TITLE_ID + 5),
             type = "",
             name = "n".repeat(CloudSchema.MAX_NAME_LEN + 5),
-            poster = "p".repeat(CloudSchema.MAX_URL_LEN + 5),
-            background = "b".repeat(CloudSchema.MAX_URL_LEN + 5),
+            poster = "https://img.example/" + "p".repeat(CloudSchema.MAX_URL_LEN + 5),
+            background = "https://img.example/" + "b".repeat(CloudSchema.MAX_URL_LEN + 5),
             genres = listOf("B", "A", "A"),
             season = -2,
             episode = -3,

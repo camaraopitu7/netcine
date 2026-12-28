@@ -1386,9 +1386,9 @@ class CloudManager(
                     applySession(current)
                     if (!current.emailVerified) {
                         statusMessage = if (verificationSent) {
-                            "Conta criada. Enviamos um e-mail de verificação para $mail."
+                            "Conta criada. Enviamos um código de 6 dígitos para $mail."
                         } else {
-                            "Conta criada, mas não foi possível enviar o e-mail de verificação agora. Toque em “Reenviar e-mail”."
+                            "Conta criada, mas não foi possível enviar o código agora. Peça um novo código."
                         }
                     }
                 } else if (confirmationPending) {
@@ -1466,7 +1466,7 @@ class CloudManager(
             busy = true
             try {
                 withContext(Dispatchers.IO) { c.auth.sendVerificationEmail() }
-                statusMessage = "E-mail de verificação reenviado. Confira também a caixa de spam."
+                statusMessage = "Enviamos um novo código de 6 dígitos. Confira também a caixa de spam."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
