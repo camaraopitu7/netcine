@@ -245,7 +245,7 @@ fun NetcineRoot(vm: AppViewModel) {
             LaunchedEffect(vm.user == null) { if (vm.user == null) picker = true }
 
             // Onboarding da conta na nuvem: só no celular, só com Supabase configurado e
-            // só quando ainda não há sessão nesta abertura. "Agora não"/pular encerra só
+            // só quando ainda não há sessão nesta abertura. "Continuar sem conta" encerra só
             // nesta abertura (a dispensa não é persistida).
             val cloud = vm.cloudManager
             val onboardingSupported = !BuildConfig.TV && cloud?.available == true

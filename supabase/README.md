@@ -67,16 +67,22 @@ Google está ativo):
 1. A pessoa informa o e-mail. O app chama a Edge Function `account-exists`, que consulta
    `cloud_account_lookup` e diz se já existe conta com aquele e-mail.
 2. Se existir: tela de senha, com "Esqueci a senha" e Google.
-3. Se não existir: tela para criar a senha. O Supabase cria a conta e envia **um link de
-   confirmação**; ao abrir o link, o app confirma e entra.
+3. Se não existir: tela para criar a senha. Com **Confirm email** ligado, o Supabase cria a
+   conta e envia **um link de confirmação**; ao abrir o link, o app confirma e entra. Com
+   `mailer_autoconfirm=true` (modo temporário), a conta já entra confirmada e o app adapta
+   os textos lendo `mailer_autoconfirm` em `GET /auth/v1/settings`.
 4. "Esqueci a senha" envia um link que abre o app na tela **Crie uma nova senha**.
 5. O código de 6 dígitos ficou restrito à confirmação de **exclusão de conta**.
-6. Login com Google usa OAuth + PKCE e não gasta e-mail.
+6. Login com Google no celular usa o seletor de contas nativo (Credential Manager + ID
+   token) e não gasta e-mail; na TV ou sem Google Play Services cai no OAuth + PKCE.
+7. Na tela de e-mail, **Continuar sem conta** (abaixo do Google) pede confirmação e encerra
+   o onboarding mantendo perfis, listas e histórico somente neste aparelho.
 
 Em **Authentication > Providers > Email**, mantenha **Email** habilitado e:
 
 - **Confirm email ligado**: o sync só é liberado no servidor com `email_confirmed_at`
-  preenchido (`cloud_is_verified()`).
+  preenchido (`cloud_is_verified()`). Mantenha desligado (`mailer_autoconfirm=true`) apenas
+  enquanto o envio de e-mails estiver pausado; ao reativar o domínio/Resend, ligue de novo.
 - **Email OTP Expiration**: `900` segundos (usado pelo código de exclusão).
 - **Email OTP Length**: `6`.
 - **Rate Limits**: ajuste os limites de envio de e-mail para o volume esperado (o Gmail
@@ -137,9 +143,14 @@ Para habilitar **Continuar com Google** no app:
 1. Crie um cliente OAuth 2.0 (tipo "Aplicativo da Web") no Google Cloud Console com
    URI de redirecionamento autorizado
    `https://<project-ref>.supabase.co/auth/v1/callback`.
-2. Em **Authentication > Providers > Google**, ative o provedor e cole Client ID e Client
-   Secret **apenas no painel** (nunca no app, no BuildConfig, no GitHub ou em logs).
-3. O app consulta `GET /auth/v1/settings` e só exibe o card "Continuar com Google" quando
+2. Crie também um cliente OAuth 2.0 do tipo **Android** com o pacote `com.lumen.app` e o
+   SHA-1 da chave release. O login nativo do celular usa o Web Client ID como
+   `serverClientId` (valor público em `netcine/gradle.properties`, sem Client Secret).
+3. Em **Authentication > Providers > Google**, ative o provedor e cole os Client IDs
+   (Web e Android, separados por vírgula) e o Client Secret **apenas no painel** (nunca no
+   app, no BuildConfig, no GitHub ou em logs). Ative **Skip nonce checks** para o ID token
+   emitido pelo Credential Manager.
+4. O app consulta `GET /auth/v1/settings` e só exibe o card "Continuar com Google" quando
    `external.google` estiver `true`.
 
 ### Aviso de login em dispositivo desconhecido
