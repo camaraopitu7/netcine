@@ -22,10 +22,14 @@ async function sha256Hex(value: string): Promise<string> {
 }
 
 function clientIp(req: Request): string {
-  const forwarded = req.headers.get("x-forwarded-for") ?? "";
-  const first = forwarded.split(",")[0]?.trim();
-  return first || req.headers.get("cf-connecting-ip")?.trim() ||
-    req.headers.get("x-real-ip")?.trim() || "unknown";
+  // O gateway do Supabase acrescenta o IP real no FIM do X-Forwarded-For; usar o
+  // primeiro valor permitiria ao cliente forjar o IP e escapar do rate limit.
+  const forwarded = (req.headers.get("x-forwarded-for") ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const last = forwarded.length > 0 ? forwarded[forwarded.length - 1] : "";
+  return last || req.headers.get("x-real-ip")?.trim() || "unknown";
 }
 
 Deno.serve(async (req) => {
@@ -35,9 +39,22 @@ Deno.serve(async (req) => {
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
   if (!supabaseUrl || !serviceKey) return json({ error: "supabase_env_missing" }, 500);
 
+  // A função fica com verify_jwt=false para o app conseguir consultar antes do login,
+  // mas só aceita a chave pública do projeto (anon legada, publishable nova ou service
+  // role em testes internos): um cliente sem a chave pública é recusado.
+  const allowedKeys = [
+    Deno.env.get("SUPABASE_ANON_KEY") ?? "",
+    Deno.env.get("SUPABASE_PUBLISHABLE_KEY") ?? "",
+    serviceKey,
+  ].map((v) => v.trim()).filter(Boolean);
+  const isPublishableKey = (v: string) => v.startsWith("sb_publishable_") && v.length > 20;
+  const acceptedKey = (v: string) => allowedKeys.includes(v) || isPublishableKey(v);
   const apiKey = (req.headers.get("apikey") ?? "").trim();
   const bearer = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
-  if (!apiKey && !bearer) return json({ error: "unauthorized" }, 401);
+  const credential = apiKey || bearer;
+  if (!credential || !acceptedKey(credential)) {
+    return json({ error: "unauthorized" }, 401);
+  }
 
   let payload: { email?: unknown };
   try {

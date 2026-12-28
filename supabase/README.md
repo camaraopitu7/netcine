@@ -41,7 +41,9 @@ O segundo cria o aviso de login em dispositivo desconhecido:
   `Netcine/<versão> (Android Phone|TV; <id da instalação>; name=<b64url>; model=<b64url>)`
   (e o formato antigo sem `name`/`model`): a primeira sessão/dispositivo da conta só é
   registrada, login repetido no mesmo aparelho não gera aviso e um aparelho novo enfileira
-  exatamente um aviso `pending`.
+  exatamente um aviso `pending`. Sessões de clientes fora desse padrão (navegador, script)
+  entram como dispositivo `other` (hash do User-Agent, sem IP) e também geram aviso na
+  primeira vez — trocar o cabeçalho não contorna o alerta.
 
 O terceiro acrescenta à fila o nome configurado (`device_name`), o modelo real
 (`device_model`) e o IP da sessão (`ip`, usado só para localização aproximada e apagado
@@ -52,6 +54,13 @@ O quarto cria a tabela `public.cloud_account_lookup_buckets` e a função
 responde se existe conta com o e-mail e se ela tem senha e/ou Google, com limite de 60
 consultas por hora por hash de IP e 10 por hora por hash de e-mail. Guarda só hashes e
 contadores, nunca o e-mail ou o IP em texto puro.
+
+O quinto (`20261227200000_netcine_security_hardening.sql`) aplica o endurecimento da
+auditoria: `poster`/`background` só aceitam URL `http(s)` (ou vazia), `releaseInfo` usa
+validação de texto; o gatilho de aviso de login deixa de ignorar User-Agents fora do
+padrão (viram `other` com hash do UA); `cloud_revoke_device` também apaga em
+`auth.sessions` as sessões do aparelho (o User-Agent do app contém o id da instalação),
+invalidando o refresh token na hora; e o bucket por e-mail do lookup usa SHA-256.
 
 Alternativa por CLI (com `supabase login` e `supabase link --project-ref <ref>`):
 
@@ -68,11 +77,16 @@ Google está ativo):
    `cloud_account_lookup` e diz se já existe conta com aquele e-mail.
 2. Se existir: tela de senha, com "Esqueci a senha" e Google.
 3. Se não existir: tela para criar a senha. Com **Confirm email** ligado, o Supabase cria a
-   conta e envia **um link de confirmação**; ao abrir o link, o app confirma e entra. Com
-   `mailer_autoconfirm=true` (modo temporário), a conta já entra confirmada e o app adapta
-   os textos lendo `mailer_autoconfirm` em `GET /auth/v1/settings`.
-4. "Esqueci a senha" envia um link que abre o app na tela **Crie uma nova senha**.
-5. O código de 6 dígitos ficou restrito à confirmação de **exclusão de conta**.
+   conta e envia **um código de 6 dígitos**; a pessoa digita o código no app, que confirma e
+   entra. Com `mailer_autoconfirm=true` (modo temporário), a conta já entra confirmada e o
+   app adapta os textos lendo `mailer_autoconfirm` em `GET /auth/v1/settings`.
+4. "Esqueci a senha" envia um **código de 6 dígitos**; a pessoa digita o código e cria a
+   nova senha na tela **Redefina sua senha** do app.
+5. O mesmo código de 6 dígitos é usado na confirmação de **exclusão de conta**.
+   Confirmação de cadastro e recuperação **nunca** usam links em `netcine://auth-callback`:
+   o esquema customizado pode ser interceptado por outro app, então o app ignora e recusa
+   tokens de e-mail vindos por deep link (o deep link continua só para o login Google com
+   PKCE).
 6. Login com Google no celular usa o seletor de contas nativo (Credential Manager + ID
    token) e não gasta e-mail; na TV ou sem Google Play Services cai no OAuth + PKCE.
 7. Na tela de e-mail, **Continuar sem conta** (abaixo do Google) pede confirmação e encerra
@@ -90,7 +104,7 @@ Em **Authentication > Providers > Email**, mantenha **Email** habilitado e:
 - **Confirm email ligado**: o sync só é liberado no servidor com `email_confirmed_at`
   preenchido (`cloud_is_verified()`). Mantenha desligado (`mailer_autoconfirm=true`) apenas
   enquanto o envio de e-mails estiver pausado; ao reativar o domínio/Resend, ligue de novo.
-- **Email OTP Expiration**: `900` segundos (usado pelo código de exclusão).
+- **Email OTP Expiration**: `900` segundos (usado nos códigos de confirmação, recuperação e exclusão).
 - **Email OTP Length**: `6`.
 - **Rate Limits**: ajuste os limites de envio de e-mail para o volume esperado (o Gmail
   gratuito aceita cerca de 500 e-mails por dia).
@@ -105,15 +119,15 @@ texto em português e **não mencionam Netflix**:
 | Template do painel | Assunto sugerido | Arquivo | Variável usada |
 | --- | --- | --- | --- |
 | Magic Link | `Seu código de segurança do Netcine` | [`email-templates/magic-link.html`](email-templates/magic-link.html) | `{{ .Token }}` (código de 6 dígitos da exclusão) |
-| Confirm signup | `Confirme seu e-mail no Netcine` | [`email-templates/confirm-signup.html`](email-templates/confirm-signup.html) | `{{ .ConfirmationURL }}` |
-| Reset password (Recovery) | `Redefinir senha do Netcine` | [`email-templates/recovery.html`](email-templates/recovery.html) | `{{ .ConfirmationURL }}` |
+| Confirm signup | `Confirme seu e-mail no Netcine` | [`email-templates/confirm-signup.html`](email-templates/confirm-signup.html) | `{{ .Token }}` (código de 6 dígitos) |
+| Reset password (Recovery) | `Redefinir senha do Netcine` | [`email-templates/recovery.html`](email-templates/recovery.html) | `{{ .Token }}` (código de 6 dígitos) |
 
-O endpoint `/auth/v1/otp` de e-mail (usado só para o código de exclusão) usa o template
-**Magic Link** do GoTrue; por isso ele precisa conter `{{ .Token }}` (e não apenas um link).
-Os links de confirmação e recuperação usam `{{ .ConfirmationURL }}`: o app envia
-`redirect_to=netcine://auth-callback`, o Supabase valida o token e redireciona para o app
-com os tokens no fragmento. O app então busca o usuário, guarda a sessão e, no caso de
-recuperação, exige definir a nova senha.
+Os três templates usam `{{ .Token }}` (código de 6 dígitos) e **não** incluem
+`{{ .ConfirmationURL }}`: o app não envia `redirect_to` em cadastro, recuperação nem
+reenvio, e recusa tokens de e-mail que cheguem pelo deep link `netcine://auth-callback`.
+No cadastro o app verifica com `POST /auth/v1/verify` `type=signup`; na recuperação,
+`type=recovery` seguido de `PUT /auth/v1/user` com a nova senha. Exige **Email OTP Length**
+`6` e **Email OTP Expiration** `900` (ou mais, se quiser códigos mais duradouros).
 
 ### SMTP (Gmail) para o Auth
 
@@ -140,10 +154,10 @@ em dispositivo desconhecido (login com senha ou Google não envia e-mail).
 Em **Authentication > URL Configuration**:
 
 - **Site URL**: endereço público do Netcine (ex.: `https://camaraopitu7.github.io/netcine/`);
-- **Additional Redirect URLs**: adicione `netcine://auth-callback`. É usado pelo login
-  Google (PKCE, `?code=...`) e pelos links de confirmação de cadastro e recuperação de senha
-  (`#access_token=...&type=signup|recovery`). O Android declara esse deep link e o
-  `CloudManager.handleAuthCallback` encaminha cada formato.
+- **Additional Redirect URLs**: adicione `netcine://auth-callback`. É usado **somente**
+  pelo login Google web/PKCE (`?code=...`). Confirmação de cadastro e recuperação de senha
+  usam código OTP digitado no app; tokens de e-mail que cheguem por esse deep link são
+  recusados pelo `CloudManager.handleAuthCallback`.
 
 Para habilitar **Continuar com Google** no app:
 
@@ -228,10 +242,9 @@ NETCINE_SUPABASE_ANON_KEY="<anon-key>" \
 - **Emulador**: `CloudAuthInstrumentedTest`, `CloudSyncEmulatorTest` e
   `CloudMigrationEmulatorTest` (inclui restauração em instalação limpa) rodam contra a
   stack local (`10.0.2.2:54321`).
-- **JVM**: `SupabaseAuthRepositoryTest` usa `MockWebServer` para cadastro com
-  `redirect_to`, consulta de conta, links de confirmação/recuperação, nova senha, OTP de
-  exclusão, Google PKCE, User-Agent e tradução de erros; os demais fluxos usam fakes,
-  sem rede.
+- **JVM**: `SupabaseAuthRepositoryTest` usa `MockWebServer` para cadastro sem `redirect_to`,
+  consulta de conta, códigos OTP de confirmação/recuperação, nova senha, OTP de exclusão,
+  Google PKCE, User-Agent e tradução de erros; os demais fluxos usam fakes, sem rede.
 
 ## Referência rápida do contrato
 

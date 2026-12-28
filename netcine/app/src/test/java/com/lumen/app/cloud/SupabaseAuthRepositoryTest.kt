@@ -42,7 +42,15 @@ class SupabaseAuthRepositoryTest {
         server.shutdown()
     }
 
-    private fun newRepo(): SupabaseAuthRepository {
+    private object PrefixCipher : SecretCipher {
+        override fun encrypt(plain: String): String =
+            if (plain.startsWith("enc:")) plain else "enc:$plain"
+
+        override fun decrypt(value: String): String? =
+            if (value.startsWith("enc:")) value.removePrefix("enc:") else value
+    }
+
+    private fun newRepo(secretCipher: SecretCipher = PlainSecretCipher): SupabaseAuthRepository {
         val config = SupabaseConfig(server.url("/").toString().trimEnd('/'), API_KEY)
         val http = SupabaseHttpClient(
             config,
@@ -54,6 +62,7 @@ class SupabaseAuthRepositoryTest {
             config = config,
             http = http,
             clock = { now },
+            secretCipher = secretCipher,
         )
     }
 
@@ -284,10 +293,41 @@ class SupabaseAuthRepositoryTest {
         assertEquals("email", JSONObject(req.body.readUtf8()).getString("type"))
     }
 
+    @Test
+    fun sessionSecretsUseCipherWhileLegacyPlaintextStillLoads() {
+        // Sessão gravada por versão anterior em texto puro continua carregando.
+        prefs.edit()
+            .putString("access_token", "legacy-access")
+            .putString("refresh_token", "legacy-refresh")
+            .putString("uid", UID)
+            .putString("email", EMAIL)
+            .putBoolean("email_verified", true)
+            .putLong("expires_at", now + 3_600_000L)
+            .commit()
+        val repo = newRepo(PrefixCipher)
+        assertNotNull(repo.currentSession())
+        assertEquals(UID, repo.currentSession()!!.uid)
+
+        // Novo login grava os valores sensíveis cifrados.
+        server.enqueue(jsonResponse(200, sessionJson(access = "cipher-access", refresh = "cipher-refresh")))
+        runBlocking { repo.verifyEmailCode(EMAIL, "123456") }
+        assertEquals("enc:cipher-access", prefs.getString("access_token", null))
+        assertEquals("enc:cipher-refresh", prefs.getString("refresh_token", null))
+        assertEquals("enc:$UID", prefs.getString("uid", null))
+        assertEquals("enc:$EMAIL", prefs.getString("email", null))
+        assertNull(prefs.getString("pending_email", null))
+
+        // Outra instância recarrega e decifra a sessão com o mesmo cofre.
+        val reopened = newRepo(PrefixCipher)
+        assertEquals(UID, reopened.currentSession()!!.uid)
+        assertEquals(EMAIL, reopened.currentSession()!!.email)
+        assertTrue(reopened.currentSession()!!.emailVerified)
+    }
+
     // ---------------------------------------------------------------- e-mail + senha
 
     @Test
-    fun registerSendsEmailRedirectToAppAndKeepsPendingVerification() {
+    fun registerDoesNotSendDeepLinkRedirectAndKeepsPendingVerification() {
         server.enqueue(
             jsonResponse(
                 200,
@@ -305,7 +345,10 @@ class SupabaseAuthRepositoryTest {
         val req = server.takeRequest()
         assertEquals("POST", req.method)
         assertEquals("/auth/v1/signup", req.requestUrl!!.encodedPath)
-        assertEquals("netcine://auth-callback", req.requestUrl!!.queryParameter("redirect_to"))
+        assertNull(
+            "Confirmação usa código OTP; nunca redireciona para deep link interceptável",
+            req.requestUrl!!.queryParameter("redirect_to"),
+        )
         val body = JSONObject(req.body.readUtf8())
         assertEquals("Ana@Example.com", body.getString("email"))
         assertEquals("senha-forte", body.getString("password"))
@@ -317,14 +360,14 @@ class SupabaseAuthRepositoryTest {
     }
 
     @Test
-    fun passwordResetAndResendUseRedirectToApp() {
+    fun passwordResetAndResendDoNotUseDeepLinkRedirect() {
         val repo = newRepo()
         server.enqueue(jsonResponse(200, "{}"))
         runBlocking { repo.sendPasswordReset("  Ana@Example.com ") }
         val recover = server.takeRequest()
         assertEquals("POST", recover.method)
         assertEquals("/auth/v1/recover", recover.requestUrl!!.encodedPath)
-        assertEquals("netcine://auth-callback", recover.requestUrl!!.queryParameter("redirect_to"))
+        assertNull(recover.requestUrl!!.queryParameter("redirect_to"))
         assertEquals("Ana@Example.com", JSONObject(recover.body.readUtf8()).getString("email"))
 
         prefs.edit().putString("pending_email", EMAIL).commit()
@@ -333,7 +376,7 @@ class SupabaseAuthRepositoryTest {
         val resend = server.takeRequest()
         assertEquals("POST", resend.method)
         assertEquals("/auth/v1/resend", resend.requestUrl!!.encodedPath)
-        assertEquals("netcine://auth-callback", resend.requestUrl!!.queryParameter("redirect_to"))
+        assertNull(resend.requestUrl!!.queryParameter("redirect_to"))
         val body = JSONObject(resend.body.readUtf8())
         assertEquals("signup", body.getString("type"))
         assertEquals(EMAIL, body.getString("email"))
@@ -388,92 +431,68 @@ class SupabaseAuthRepositoryTest {
     }
 
     @Test
-    fun emailSignupLinkVerifiesUserAdoptsSessionAndClearsGooglePkce() {
+    fun verifySignupCodePostsSignupTypeAndAdoptsVerifiedSession() {
         val repo = newRepo()
-        runBlocking { repo.startGoogleSignIn() }
-        assertNotNull(prefs.getString("pkce_verifier", null))
-
-        server.enqueue(
-            jsonResponse(
-                200,
-                JSONObject()
-                    .put("id", UID)
-                    .put("email", EMAIL)
-                    .put("email_confirmed_at", "2026-12-27T12:00:00Z")
-                    .toString(),
-            ),
-        )
         val events = CopyOnWriteArrayList<CloudSession?>()
         repo.addSessionListener { events += it }
+        server.enqueue(jsonResponse(200, sessionJson(access = "signup-access", refresh = "signup-refresh")))
 
-        val kind = runBlocking {
-            repo.completeEmailAuthLink(
-                "netcine://auth-callback#access_token=link-access&expires_in=3600&refresh_token=link-refresh&token_type=bearer&type=signup",
-            )
-        }
+        runBlocking { repo.verifySignupCode("  Ana@Example.com ", "123-456") }
 
-        assertEquals(EmailAuthLinkKind.SIGNUP, kind)
         val req = server.takeRequest()
-        assertEquals("GET", req.method)
-        assertEquals("/auth/v1/user", req.path)
-        assertEquals("Bearer link-access", req.getHeader("Authorization"))
+        assertEquals("POST", req.method)
+        assertEquals("/auth/v1/verify", req.path)
         assertEquals(UA, req.getHeader("User-Agent"))
+        val body = JSONObject(req.body.readUtf8())
+        assertEquals("signup", body.getString("type"))
+        assertEquals(EMAIL, body.getString("email"))
+        assertEquals("123456", body.getString("token"))
 
         val session = repo.currentSession()
         assertNotNull(session)
         assertEquals(UID, session!!.uid)
         assertEquals(EMAIL, session.email)
         assertTrue(session.emailVerified)
-        assertEquals("link-access", prefs.getString("access_token", null))
-        assertEquals("link-refresh", prefs.getString("refresh_token", null))
+        assertEquals("signup-access", prefs.getString("access_token", null))
+        assertEquals("signup-refresh", prefs.getString("refresh_token", null))
         assertEquals(listOf<CloudSession?>(session), events)
-        assertNull(prefs.getString("pkce_verifier", null))
-        assertNull(repo.pendingVerificationEmail)
     }
 
     @Test
-    fun recoveryLinkReturnsRecoveryAndInvalidOrExpiredLinksAreRejected() {
+    fun verifyRecoveryCodeRejectsInvalidCodeWithoutAdoptingSessionAndAcceptsValidOne() {
         val repo = newRepo()
+        val shortCode = expectError { repo.verifyRecoveryCode(EMAIL, "12345") }
+        assertEquals("invalid_code", shortCode.code)
+        assertEquals(0, server.requestCount)
+
         server.enqueue(
             jsonResponse(
-                200,
+                403,
                 JSONObject()
-                    .put("id", UID)
-                    .put("email", EMAIL)
-                    .put("email_confirmed_at", "2026-12-27T12:00:00Z")
+                    .put("error_code", "otp_expired")
+                    .put("msg", "Token has expired or is invalid")
                     .toString(),
             ),
         )
-        val kind = runBlocking {
-            repo.completeEmailAuthLink(
-                "netcine://auth-callback#access_token=rec-access&refresh_token=rec-refresh&type=recovery",
-            )
-        }
-        assertEquals(EmailAuthLinkKind.RECOVERY, kind)
+        val expired = expectError { repo.verifyRecoveryCode(EMAIL, "654321") }
+        assertEquals("invalid_code", expired.code)
+        assertEquals(SupabaseAuthRepository.MSG_INVALID_CODE, expired.userMessage)
+        val rejected = server.takeRequest()
+        assertEquals("POST", rejected.method)
+        assertEquals("/auth/v1/verify", rejected.path)
+        val rejectedBody = JSONObject(rejected.body.readUtf8())
+        assertEquals("recovery", rejectedBody.getString("type"))
+        assertEquals(EMAIL, rejectedBody.getString("email"))
+        assertEquals("654321", rejectedBody.getString("token"))
+        assertNull(repo.currentSession())
+
+        server.enqueue(jsonResponse(200, sessionJson(access = "rec-access", refresh = "rec-refresh")))
+        runBlocking { repo.verifyRecoveryCode(EMAIL, "654321") }
+        val req = server.takeRequest()
+        assertEquals("recovery", JSONObject(req.body.readUtf8()).getString("type"))
         assertEquals("rec-access", prefs.getString("access_token", null))
-
-        val expired = expectError {
-            repo.completeEmailAuthLink(
-                "netcine://auth-callback#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired",
-            )
-        }
-        assertEquals("link_expired", expired.code)
-        assertEquals(SupabaseAuthRepository.MSG_LINK_EXPIRED, expired.userMessage)
-
-        val missing = expectError {
-            repo.completeEmailAuthLink("netcine://auth-callback#type=recovery")
-        }
-        assertEquals("link_expired", missing.code)
-
-        server.enqueue(jsonResponse(401, JSONObject().put("error", "invalid_jwt").toString()))
-        val rejected = expectError {
-            repo.completeEmailAuthLink(
-                "netcine://auth-callback#access_token=bad&refresh_token=bad&type=signup",
-            )
-        }
-        assertEquals("link_expired", rejected.code)
-        // Link inválido não derruba a sessão que já existia.
-        assertEquals("rec-access", prefs.getString("access_token", null))
+        assertEquals("rec-refresh", prefs.getString("refresh_token", null))
+        assertTrue(repo.currentSession()!!.emailVerified)
     }
 
     @Test

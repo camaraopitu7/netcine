@@ -694,6 +694,8 @@ test('validações: schema do servidor rejeita PIN, extras, tombstone inválido,
   expectRpcError(await push(u.token, profile, [itemChange('SAVED', savedKey, 0, savedPayload(savedKey, { name: '' }))]), 'invalid_data', 'saved nome vazio');
   expectRpcError(await push(u.token, profile, [itemChange('SAVED', savedKey, 0, savedPayload(savedKey, { id: 'x'.repeat(201) }))]), 'invalid_data', 'saved id >200');
   expectRpcError(await push(u.token, profile, [itemChange('SAVED', savedKey, 0, savedPayload(savedKey, { name: 'x'.repeat(201) }))]), 'invalid_data', 'saved nome >200');
+  expectRpcError(await push(u.token, profile, [itemChange('SAVED', savedKey, 0, savedPayload(savedKey, { poster: 'javascript:alert(1)' }))]), 'invalid_data', 'saved poster esquema inválido');
+  expectRpcError(await push(u.token, profile, [itemChange('SAVED', savedKey, 0, savedPayload(savedKey, { background: 'data:image/svg+xml;base64,PHN2Zz4=' }))]), 'invalid_data', 'saved background esquema inválido');
   expectRpcError(await push(u.token, profile, [itemChange('SAVED', savedKey, 0, savedPayload(savedKey, { genres: Array.from({ length: 21 }, () => 'Drama') }))]), 'invalid_data', 'saved >20 gêneros');
   expectRpcError(await push(u.token, profile, [itemChange('SAVED', savedKey, 0, savedPayload(savedKey, { genres: [''] }))]), 'invalid_data', 'saved gênero vazio');
   expectRpcError(await push(u.token, profile, [{ ...itemChange('SAVED', savedKey, 0, savedPayload(savedKey)), doc_id: sha256('outro') }]), 'invalid_data', 'saved doc_id divergente');
@@ -914,6 +916,42 @@ test('dispositivos: upsert, revogação, remoção, validação e isolamento', a
   ok(await removeDevice(y.token, 'shared-device'), 'Y remove shared');
   res = ok(await ownDevices(x.token, 'device_id=eq.shared-device'), 'X shared após remoção de Y');
   assert.strictEqual(res.json.length, 1);
+
+  // Revogar o dispositivo encerra também a sessão Auth daquele aparelho (refresh token
+  // inválido); a sessão de outro aparelho/da conta continua funcionando.
+  const authDevice = `inst-${uuid()}`;
+  const deviceSignIn = ok(
+    await signInNetcine(x.email, PASSWORD, authDevice, 'Phone', '1.2.3'),
+    'login Auth do dispositivo a revogar',
+  );
+  const deviceRefresh = deviceSignIn.json.refresh_token;
+  const otherSignIn = ok(
+    await signInNetcine(x.email, PASSWORD, `inst-${uuid()}`, 'Phone', '1.2.3'),
+    'login Auth de outro dispositivo',
+  );
+  const otherRefresh = otherSignIn.json.refresh_token;
+  assert.ok(deviceRefresh && otherRefresh);
+  ok(await upsertDevice(x.token, authDevice, 'Celular', 'phone'), 'upsert auth device');
+  ok(await revokeDevice(x.token, authDevice), 'revoke auth device');
+
+  const revokedRefresh = await request('POST', '/auth/v1/token?grant_type=refresh_token', {
+    token: ANON,
+    key: ANON,
+    body: { refresh_token: deviceRefresh },
+  });
+  assert.ok(
+    revokedRefresh.status >= 400,
+    `refresh token do aparelho revogado deveria falhar: ${revokedRefresh.status} ${revokedRefresh.text}`,
+  );
+  const otherRefreshed = ok(
+    await request('POST', '/auth/v1/token?grant_type=refresh_token', {
+      token: ANON,
+      key: ANON,
+      body: { refresh_token: otherRefresh },
+    }),
+    'refresh token de outro aparelho continua valendo',
+  );
+  assert.ok(otherRefreshed.json.access_token);
 });
 
 test('exclusão: delete_account_data e delete_account apagam dados, Auth e cascata', async () => {
@@ -1028,7 +1066,16 @@ test('auth OTP: /otp + /verify com código de 6 dígitos, sem senha, sem reutili
 test('aviso de novo login: 1º dispositivo registra sem alerta; repetido não avisa; desconhecido enfileira', async () => {
   const created = await createVerifiedUser('login-alert');
 
-  // Sessão do cadastro (sem User-Agent Netcine) é ignorada pelo gatilho.
+  // O cadastro de teste não envia o User-Agent do app: entra como dispositivo "other"
+  // (sem aviso, pois é a primeira sessão). Limpamos para testar o 1º login do app.
+  await ok(
+    await asOwner('DELETE', `/rest/v1/cloud_login_devices?user_id=eq.${created.uid}`),
+    'limpa dispositivo do cadastro de teste',
+  );
+  await ok(
+    await asOwner('DELETE', `/rest/v1/cloud_login_alerts?user_id=eq.${created.uid}`),
+    'limpa avisos do cadastro de teste',
+  );
   assert.strictEqual(await ownerCount(created.uid, 'cloud_login_devices'), 0);
   assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 0);
 
@@ -1134,12 +1181,25 @@ test('aviso de novo login: 1º dispositivo registra sem alerta; repetido não av
   assert.strictEqual(fallbackAlert.device_name, null);
   assert.strictEqual(fallbackAlert.device_model, 'Modelo X');
 
-  // User-Agent fora do formato Netcine (web, malformado) é ignorado.
-  ok(await signInReq(created.email, PASSWORD, 'Mozilla/5.0 (Linux; Android 15)'), 'login web ignorado');
-  ok(await signInReq(created.email, PASSWORD, 'Netcine/1.2.2 (Android Phone; invalido) extra'), 'UA malformado');
-  ok(await signInReq(created.email, PASSWORD, `Netcine/1.2.2 (Android Phone; ${deviceF}; name=%%%; model=***)`), 'UA com caracteres inválidos ignorado');
-  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 5);
-  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_devices'), 6);
+  // User-Agent fora do formato Netcine (web, malformado) NÃO escapa do aviso:
+  // vira dispositivo "other" (hash do UA, versão "unknown") e gera alerta na 1ª vez.
+  ok(await signInReq(created.email, PASSWORD, 'Mozilla/5.0 (Linux; Android 15)'), 'login web alerta');
+  alerts = await ownerRows(created.uid, 'cloud_login_alerts');
+  const webAlert = alerts.find((a) => a.platform === 'other');
+  assert.ok(webAlert, 'login com UA fora do padrão deveria gerar aviso');
+  assert.ok(webAlert.device_key.startsWith('other:'), 'device_key de UA desconhecido usa hash');
+  assert.strictEqual(webAlert.app_version, 'unknown');
+  assert.strictEqual(webAlert.device_name, null);
+  assert.strictEqual(webAlert.device_model, null);
+
+  // Repetir o mesmo UA fora do padrão não duplica o aviso.
+  ok(await signInReq(created.email, PASSWORD, 'Mozilla/5.0 (Linux; Android 15)'), 'login web repetido');
+  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 6);
+
+  ok(await signInReq(created.email, PASSWORD, 'Netcine/1.2.2 (Android Phone; invalido) extra'), 'UA malformado alerta');
+  ok(await signInReq(created.email, PASSWORD, `Netcine/1.2.2 (Android Phone; ${deviceF}; name=%%%; model=***)`), 'UA inválido alerta');
+  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_alerts'), 8);
+  assert.strictEqual(await ownerCount(created.uid, 'cloud_login_devices'), 9);
 
   // Usuário autenticado não lê nem altera a fila/gatilho diretamente.
   const token = ok(await signInNetcine(created.email, PASSWORD, deviceA), 'token do usuário').json.access_token;

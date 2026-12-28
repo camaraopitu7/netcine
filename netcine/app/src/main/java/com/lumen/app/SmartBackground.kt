@@ -172,6 +172,7 @@ class DownloadService : Service() {
         val launch = Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtra("open_downloads", true)
+        InternalLaunch.putExtra(launch, this)
         val pi = android.app.PendingIntent.getActivity(
             this, 0, launch, android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
         )

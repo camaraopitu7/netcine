@@ -201,7 +201,10 @@ class MainActivity : ComponentActivity() {
         val installVersion = intent.getStringExtra("install_update")
         if (!installVersion.isNullOrBlank()) {
             intent.removeExtra("install_update")
-            UpdateRuntime.installRequested = installVersion
+            // Só aceita a origem interna (notificação do app); extras de terceiros são ignorados.
+            if (InternalLaunch.isInternal(intent, this)) {
+                UpdateRuntime.installRequested = installVersion
+            }
         }
         // Toque no aviso de download concluído: abre direto a página de Downloads.
         // Com o player aberto, não interrompe a reprodução nem deixa Downloads pendente
@@ -209,8 +212,11 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("open_downloads", false)) {
             intent.removeExtra("open_downloads")
             // Sem perfil autenticado fica pendente até a escolha (e PIN); nunca abre atrás do seletor.
-            vm.requestOpenDownloads()
+            if (InternalLaunch.isInternal(intent, this)) {
+                vm.requestOpenDownloads()
+            }
         }
+        intent.removeExtra(InternalLaunch.EXTRA_TOKEN)
         val data = intent.data ?: return
         if (data.scheme.equals("netcine", ignoreCase = true) &&
             data.host.equals("auth-callback", ignoreCase = true)
@@ -244,15 +250,27 @@ fun NetcineRoot(vm: AppViewModel) {
             var picker by rememberSaveable { mutableStateOf(true) }
             LaunchedEffect(vm.user == null) { if (vm.user == null) picker = true }
 
-            // Onboarding da conta na nuvem: só no celular, só com Supabase configurado e
-            // só quando ainda não há sessão nesta abertura. "Continuar sem conta" encerra só
-            // nesta abertura (a dispensa não é persistida).
+            // Onboarding da conta na nuvem: só no celular, só com Supabase configurado.
+            // Aparece sempre sem sessão e também quando há sessão persistida porém ainda sem
+            // perfis locais (instalação limpa ou restauração interrompida). "Continuar sem
+            // conta" encerra só nesta abertura (a dispensa não é persistida).
             val cloud = vm.cloudManager
             val onboardingSupported = !BuildConfig.TV && cloud?.available == true
-            var onboardingDone by remember {
-                mutableStateOf(!onboardingSupported || cloud?.session != null)
+            val sessionUid = cloud?.session?.uid
+            val localGateKey = "local"
+            var gateOpen by rememberSaveable { mutableStateOf(sessionUid == null) }
+            var gateDismissedUid by rememberSaveable { mutableStateOf<String?>(null) }
+            LaunchedEffect(sessionUid, vm.profilesLoaded, vm.profiles.size) {
+                // Sem sessão o gate já abre na abertura; depois de "Sair" na tela de conta
+                // não reabre sozinho. Com sessão persistida e sem perfis locais (instalação
+                // limpa/restauração interrompida), reabre para oferecer a restauração.
+                if (sessionUid != null && vm.profilesLoaded && vm.profiles.isEmpty() &&
+                    gateDismissedUid != sessionUid
+                ) {
+                    gateOpen = true
+                }
             }
-            val onboardingVisible = picker && onboardingSupported && !onboardingDone
+            val onboardingVisible = picker && onboardingSupported && gateOpen
 
             // O conteúdo do perfil já fica montado atrás no celular; a escolha de perfil
             // entra por cima. Sem perfil ativo, fica só um fundo preto (não há por que
@@ -291,7 +309,11 @@ fun NetcineRoot(vm: AppViewModel) {
             }
 
             if (onboardingVisible && cloud != null) {
-                CloudOnboardingGate(vm, cloud, onFinished = { onboardingDone = true })
+                CloudOnboardingGate(vm, cloud, onFinished = {
+                    gateOpen = false
+                    gateDismissedUid = sessionUid ?: localGateKey
+                    cloud.clearOnboardingMessages()
+                })
             }
 
             // Link de recuperação de senha: exige definir a nova senha antes de continuar.

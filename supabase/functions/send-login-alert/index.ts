@@ -183,8 +183,16 @@ async function processAlert(cfg: Cfg, id: string) {
     : 0;
   const attempts = baseAttempts + 1;
   let recipient = "";
+  let geo: Awaited<ReturnType<typeof lookupApproximateLocation>> = null;
 
   try {
+    // Apaga o IP da fila antes de qualquer outra chamada de rede: ele fica em memória
+    // só o tempo da consulta de localização e não sobrevive a retentativas.
+    const ip = alert.ip;
+    if (ip) {
+      await patchAlert(cfg, id, { ip: null });
+      geo = await lookupApproximateLocation(ip);
+    }
     const to = await recipientEmail(cfg, alert.user_id);
     recipient = to || "";
     if (!to) {
@@ -197,7 +205,6 @@ async function processAlert(cfg: Cfg, id: string) {
       return { id, result: "skipped" };
     }
 
-    const geo = alert.ip ? await lookupApproximateLocation(alert.ip) : null;
     const mail = renderLoginAlertEmail({
       platform: alert.platform,
       appVersion: alert.app_version,

@@ -61,9 +61,11 @@ export function formatLoginTime(input, timeZone = DEFAULT_TIME_ZONE) {
   return `${get("day")} de ${get("month")} de ${get("year")} às ${hour}:${minute}`;
 }
 
-/** Nome amigável da plataforma enviada pelo app. */
+/** Nome amigável da plataforma enviada pelo app (ou cliente não identificado). */
 export function deviceLabel(platform) {
-  return platform === "tv" ? "TV Android" : "Celular Android";
+  if (platform === "tv") return "TV Android";
+  if (platform === "phone") return "Celular Android";
+  return "Dispositivo não identificado";
 }
 
 function safeHttpUrl(raw) {
@@ -73,7 +75,7 @@ function safeHttpUrl(raw) {
 }
 
 function detailRows(input, whenLine) {
-  const platform = input.platform === "tv" ? "tv" : "phone";
+  const platform = input.platform === "tv" ? "tv" : input.platform === "phone" ? "phone" : "other";
   const name = cleanText(input.deviceName, MAX_DEVICE_CHARS);
   const model = cleanText(input.deviceModel, MAX_DEVICE_CHARS);
   const location = cleanText(input.location, MAX_LOCATION_CHARS) || "Localização indisponível";

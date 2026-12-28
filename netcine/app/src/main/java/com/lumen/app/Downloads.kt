@@ -1177,6 +1177,7 @@ class Downloads(private val context: Context) {
         val launch = Intent(ctx, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtra("open_downloads", true)
+        InternalLaunch.putExtra(launch, ctx)
         val pi = PendingIntent.getActivity(
             ctx, d.key.hashCode(), launch,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,

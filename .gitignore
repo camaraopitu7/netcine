@@ -4,3 +4,9 @@
 local.properties
 .gradle/
 build/
+.env
+.env.*
+*.log
+supabase-local.env
+log-testes.zip
+netcine/logs/

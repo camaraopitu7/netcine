@@ -94,7 +94,7 @@ private enum class AuthScreen { Welcome, Email, Login, Create, ConfirmEmail, Loc
  * Porta de entrada da conta na nuvem (somente celular e somente com Supabase configurado).
  *
  * - Sem sessão: boas-vindas → e-mail/Google → (conta existente) senha ou (conta nova)
- *   criar senha → confirmação por link no e-mail quando o servidor exige confirmação.
+ *   criar senha → confirmação por código de 6 dígitos quando o servidor exige confirmação.
  * - "Continuar sem conta" (abaixo do Google) abre uma confirmação explícita antes de
  *   seguir só com os dados locais.
  * - Com sessão vinda deste fluxo: se houver perfis locais, mostra a oferta/resultado de
@@ -112,7 +112,11 @@ internal fun CloudOnboardingGate(
 ) {
     val session = cloud.session
     if (session != null) {
-        CloudPostLoginGate(vm, cloud, session, onFinished)
+        if (session.emailVerified) {
+            CloudPostLoginGate(vm, cloud, session, onFinished)
+        } else {
+            UnverifiedEmailGate(cloud, session)
+        }
     } else {
         CloudAuthFlow(vm, cloud, onSkip = {
             cloud.clearAccountCheck()
@@ -335,11 +339,11 @@ private fun CloudAuthFlow(
                             cloud.resendVerification()
                         }
                     },
-                    onConfirmed = {
-                        localError = null
-                        cloud.clearPendingVerification()
-                        password = ""
-                        screen = AuthScreen.Login
+                    onConfirm = { code ->
+                        if (!busy) {
+                            cloud.clearMessages()
+                            cloud.confirmSignupCode(code)
+                        }
                     },
                     onChangeEmail = { goToEmail(clearPending = true) },
                 )
@@ -353,32 +357,39 @@ private fun CloudAuthFlow(
     }
 }
 
-/** Overlay obrigatório depois de abrir o link de recuperação: define a nova senha. */
+/**
+ * Overlay de recuperação de senha: digita o código OTP de 6 dígitos enviado por e-mail e
+ * define a nova senha. Nunca aceita tokens vindos de deep link (esquema interceptável).
+ */
 @Composable
 internal fun PasswordResetGate(cloud: CloudManager) {
     val busy = cloud.busy
+    var code by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
     val passwordFocus = remember { FocusRequester() }
     val confirmFocus = remember { FocusRequester() }
+    val resetEmail = cloud.passwordResetEmail?.takeIf { it.isNotBlank() }
 
-    LaunchedEffect(Unit) {
-        delay(200)
-        runCatching { passwordFocus.requestFocus() }
+    fun cancel() {
+        localError = null
+        cloud.clearMessages()
+        cloud.cancelPasswordReset()
     }
-    BackHandler(enabled = true) { }
+    BackHandler(enabled = true) { if (!busy) cancel() }
 
     fun submit() {
         if (busy) return
         localError = when {
+            code.length != 6 -> "Digite o código de 6 dígitos enviado por e-mail."
             password.length < 6 -> "A senha precisa ter pelo menos 6 caracteres."
             password != confirmPassword -> "As senhas não são iguais."
             else -> null
         }
         if (localError == null) {
             cloud.clearMessages()
-            cloud.completePasswordReset(password)
+            cloud.resetPasswordWithCode(code, password)
         }
     }
 
@@ -396,7 +407,7 @@ internal fun PasswordResetGate(cloud: CloudManager) {
             NetcineLogo(height = 27.dp)
             Spacer(Modifier.height(56.dp))
             Text(
-                text = "Crie uma nova senha",
+                text = "Redefina sua senha",
                 color = Color.White,
                 fontSize = 31.sp,
                 lineHeight = 35.sp,
@@ -405,17 +416,24 @@ internal fun PasswordResetGate(cloud: CloudManager) {
             )
             Spacer(Modifier.height(14.dp))
             Text(
-                text = "Você abriu o link de recuperação da sua conta Netcine. Defina a nova senha " +
-                    "para entrar.",
+                text = "Enviamos um código de 6 dígitos para redefinir a senha da sua conta Netcine. " +
+                    "Digite o código e crie a nova senha.",
                 color = Muted,
                 fontSize = 16.sp,
                 lineHeight = 23.sp,
             )
-            cloud.passwordResetEmail?.takeIf { it.isNotBlank() }?.let {
+            resetEmail?.let {
                 Spacer(Modifier.height(10.dp))
                 Text("Conta: $it", color = Subtle, fontSize = 14.sp, lineHeight = 20.sp)
             }
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(22.dp))
+            OtpCodeField(
+                code = code,
+                onCodeChange = { code = it; localError = null },
+                enabled = !busy,
+                autoFocus = !BuildConfig.TV,
+            )
+            Spacer(Modifier.height(16.dp))
             OnboardingTextField(
                 value = password,
                 onValueChange = { password = it; localError = null },
@@ -447,21 +465,32 @@ internal fun PasswordResetGate(cloud: CloudManager) {
                 Spacer(Modifier.height(8.dp))
                 OnboardingError(it)
             }
+            cloud.statusMessage?.takeIf { it.isNotBlank() }?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+            }
             Spacer(Modifier.height(16.dp))
             OnboardingPrimaryButton(
                 text = if (busy) "Salvando..." else "Salvar nova senha",
                 enabled = !busy,
                 onClick = { submit() },
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             OnboardingSecondaryButton(
-                text = "Cancelar e sair",
-                enabled = !busy,
+                text = "Reenviar código",
+                enabled = !busy && resetEmail != null,
                 onClick = {
                     localError = null
                     cloud.clearMessages()
-                    cloud.cancelPasswordReset()
+                    cloud.sendPasswordReset(resetEmail.orEmpty())
                 },
+            )
+            Spacer(Modifier.height(8.dp))
+            OnboardingLink(
+                text = "Cancelar",
+                enabled = !busy,
+                onClick = { cancel() },
+                modifier = Modifier.align(Alignment.CenterHorizontally),
             )
             Spacer(Modifier.height(52.dp))
         }
@@ -873,7 +902,7 @@ private fun CreateStep(
         Text(
             text = if (emailConfirmationRequired) {
                 "Ainda não há conta com este e-mail. Crie uma senha com pelo menos 6 caracteres. " +
-                    "Depois enviaremos um link de confirmação para ativar sua conta."
+                    "Depois enviaremos um código de 6 dígitos para ativar sua conta."
             } else {
                 "Ainda não há conta com este e-mail. Crie uma senha com pelo menos 6 caracteres " +
                     "para ativar sua conta agora."
@@ -934,9 +963,10 @@ private fun ConfirmEmailStep(
     status: String?,
     onBack: () -> Unit,
     onResend: () -> Unit,
-    onConfirmed: () -> Unit,
+    onConfirm: (String) -> Unit,
     onChangeEmail: () -> Unit,
 ) {
+    var code by remember(email) { mutableStateOf("") }
     Column(
         Modifier
             .fillMaxSize()
@@ -958,8 +988,8 @@ private fun ConfirmEmailStep(
         )
         Spacer(Modifier.height(14.dp))
         Text(
-            text = "Enviamos um link de confirmação para $email. Abra o link neste aparelho para " +
-                "ativar sua conta e entrar. Confira também a caixa de spam.",
+            text = "Enviamos um código de 6 dígitos para $email. Digite o código abaixo para " +
+                "ativar sua conta. Confira também a caixa de spam.",
             color = Muted,
             fontSize = 16.sp,
             lineHeight = 23.sp,
@@ -972,17 +1002,24 @@ private fun ConfirmEmailStep(
             Spacer(Modifier.height(10.dp))
             Text(it, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
         }
-        Spacer(Modifier.height(26.dp))
-        OnboardingPrimaryButton(
-            text = if (busy) "Enviando..." else "Reenviar e-mail",
+        Spacer(Modifier.height(22.dp))
+        OtpCodeField(
+            code = code,
+            onCodeChange = { code = it },
             enabled = !busy,
-            onClick = onResend,
+            autoFocus = !BuildConfig.TV,
+        )
+        Spacer(Modifier.height(22.dp))
+        OnboardingPrimaryButton(
+            text = if (busy) "Confirmando..." else "Confirmar código",
+            enabled = !busy && code.length == 6,
+            onClick = { onConfirm(code) },
         )
         Spacer(Modifier.height(10.dp))
         OnboardingSecondaryButton(
-            text = "Já confirmei, quero entrar",
+            text = "Reenviar código",
             enabled = !busy,
-            onClick = onConfirmed,
+            onClick = onResend,
         )
         Spacer(Modifier.height(8.dp))
         OnboardingLink(
@@ -992,6 +1029,95 @@ private fun ConfirmEmailStep(
             modifier = Modifier.align(Alignment.CenterHorizontally),
         )
         Spacer(Modifier.height(52.dp))
+    }
+}
+
+@Composable
+private fun UnverifiedEmailGate(cloud: CloudManager, session: CloudSession) {
+    val busy = cloud.busy
+    val email = session.email ?: "seu e-mail"
+    var code by remember(session.uid) { mutableStateOf("") }
+    BackHandler(enabled = !busy) { cloud.signOutAccount() }
+    OnboardingBackdrop {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp),
+        ) {
+            OnboardingTopBar(onBack = { if (!busy) cloud.signOutAccount() })
+            Spacer(Modifier.height(40.dp))
+            Text(
+                text = "Confirme seu e-mail",
+                color = Color.White,
+                fontSize = 31.sp,
+                lineHeight = 35.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-0.4).sp,
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Enviamos um código de 6 dígitos para $email. Digite o código abaixo para " +
+                    "ativar sua conta. Confira também a caixa de spam.",
+                color = Muted,
+                fontSize = 16.sp,
+                lineHeight = 23.sp,
+            )
+            cloud.errorMessage?.takeIf { it.isNotBlank() }?.let {
+                Spacer(Modifier.height(10.dp))
+                OnboardingError(it)
+            }
+            cloud.statusMessage?.takeIf { it.isNotBlank() }?.let {
+                Spacer(Modifier.height(10.dp))
+                Text(it, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+            }
+            Spacer(Modifier.height(22.dp))
+            OtpCodeField(
+                code = code,
+                onCodeChange = { code = it },
+                enabled = !busy,
+                autoFocus = !BuildConfig.TV,
+            )
+            Spacer(Modifier.height(22.dp))
+            OnboardingPrimaryButton(
+                text = if (busy) "Confirmando..." else "Confirmar código",
+                enabled = !busy && code.length == 6,
+                onClick = {
+                    cloud.clearMessages()
+                    cloud.confirmSignupCode(code)
+                },
+            )
+            Spacer(Modifier.height(10.dp))
+            OnboardingSecondaryButton(
+                text = "Reenviar código",
+                enabled = !busy,
+                onClick = {
+                    cloud.clearMessages()
+                    cloud.resendVerification()
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+            OnboardingLink(
+                text = "Já confirmei no e-mail",
+                enabled = !busy,
+                onClick = {
+                    cloud.clearMessages()
+                    cloud.refreshSession()
+                },
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+            Spacer(Modifier.height(4.dp))
+            OnboardingLink(
+                text = "Sair da conta",
+                enabled = !busy,
+                onClick = { cloud.signOutAccount() },
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+            Spacer(Modifier.height(52.dp))
+        }
     }
 }
 
@@ -1042,10 +1168,7 @@ private fun CloudPostLoginGate(
         cloud.migrationOfferDismissed,
     ) {
         if (!profilesLoaded) return@LaunchedEffect
-        if (!session.emailVerified) {
-            onFinished()
-            return@LaunchedEffect
-        }
+        if (!session.emailVerified) return@LaunchedEffect
         if (restoreFlow || !hasLocalProfiles) {
             if (cloud.restoring || cloud.restoreLoading) return@LaunchedEffect
             if (!restoreLoaded) return@LaunchedEffect
@@ -1071,6 +1194,10 @@ private fun CloudPostLoginGate(
     }
 
     val busy = cloud.busy || cloud.migrating
+    BackHandler(enabled = !busy) {
+        cloud.dismissMigrationOffer()
+        onFinished()
+    }
     OnboardingBackdrop {
         Column(
             Modifier
@@ -1179,6 +1306,7 @@ private fun RestoreProfilesStep(
     val hasLocal = vm.profiles.isNotEmpty()
     val accountLabel = session.email ?: "sua conta"
 
+    BackHandler(enabled = !busy) { onDone() }
     OnboardingBackdrop {
         Column(
             Modifier

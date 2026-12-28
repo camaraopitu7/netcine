@@ -22,6 +22,7 @@ test("formata data/hora em português no horário pedido, com fallback Brasília
 test("rótulo do dispositivo e escape de HTML", () => {
   assert.equal(deviceLabel("phone"), "Celular Android");
   assert.equal(deviceLabel("tv"), "TV Android");
+  assert.equal(deviceLabel("other"), "Dispositivo não identificado");
   assert.equal(escapeHtml('<script>"x"&\'y\'</script>'), "&lt;script&gt;&quot;x&quot;&amp;&#39;y&#39;&lt;/script&gt;");
 });
 
@@ -141,7 +142,7 @@ test("valida e sanitiza entradas não confiáveis", () => {
     occurredAt: "2026-12-27T21:04:00Z",
     securityUrl: "javascript:alert(1)",
   });
-  assert.match(mail.html, /Celular Android/);
+  assert.match(mail.html, /Dispositivo não identificado/);
   assert.equal(mail.html.includes("<script>alert"), false);
   assert.equal(mail.html.includes("<img src=x"), false);
   assert.equal(mail.html.includes('href="javascript:'), false);
@@ -170,6 +171,8 @@ test("templates de Auth do Supabase em PT-BR, escuros, com ícone no topo e sem 
   assert.match(magic, /15 minutos/);
   for (const file of ["confirm-signup.html", "recovery.html"]) {
     const html = readFileSync(join(templatesDir, file), "utf8");
-    assert.match(html, /\{\{\s*\.ConfirmationURL\s*\}\}/, `${file} deve usar ConfirmationURL`);
+    assert.match(html, /\{\{\s*\.Token\s*\}\}/, `${file} deve mostrar o código OTP`);
+    assert.equal(/\{\{\s*\.ConfirmationURL\s*\}\}/.test(html), false, `${file} não deve usar link`);
+    assert.match(html, /6 dígitos/);
   }
 });

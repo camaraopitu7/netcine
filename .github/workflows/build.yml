@@ -44,12 +44,12 @@ jobs:
       run:
         working-directory: netcine
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
       - name: Cache do Cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry
@@ -60,7 +60,7 @@ jobs:
             ${{ runner.os }}-cargo-1.100.1-
       - name: Cache do cargo-ndk
         id: cache-cargo-ndk
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cargo/bin/cargo-ndk
           key: ${{ runner.os }}-cargo-ndk-4.1.2
@@ -75,7 +75,7 @@ jobs:
           cargo test --locked
           cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs build --release --locked
       - name: Guardar bibliotecas
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: jnilibs
           path: netcine/app/src/main/jniLibs
@@ -89,7 +89,7 @@ jobs:
       run:
         working-directory: netcine
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Preparar assinatura
         working-directory: .
         env:
@@ -108,12 +108,12 @@ jobs:
           printf '%s' "$KEYSTORE_B64" | base64 -d > netcine/keystore/netcine.p12
           test -s netcine/keystore/netcine.p12
           echo "Chave de assinatura preparada."
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
       - name: Baixar núcleo Rust
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: jnilibs
           path: netcine/app/src/main/jniLibs
@@ -143,7 +143,7 @@ jobs:
           ls -d "$ANDROID_HOME"/platforms/android-37* "$ANDROID_HOME/build-tools/37.0.0"
       # Sem gradle-version: o setup-gradle usa e cacheia o Gradle Wrapper
       # (gradle-wrapper.properties fixa 9.6.0 com SHA-256).
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - name: Compilar APK
         env:
           NETCINE_STORE_PASSWORD: ${{ secrets.NETCINE_STORE_PASSWORD }}
@@ -174,14 +174,14 @@ jobs:
           test -n "$APKSIGNER"
           "$APKSIGNER" verify --print-certs netcine.apk
           "$APKSIGNER" verify --print-certs netcine-tv.apk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: netcine-apk
           path: |
             netcine/netcine.apk
             netcine/netcine.apk.sha256
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: netcine-apk-tv
           path: |
@@ -190,7 +190,7 @@ jobs:
           if-no-files-found: error
       - name: Enviar o log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: log-build
           path: netcine/logs/
@@ -201,14 +201,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
       - name: Testar aviso de novo login, localização e templates de e-mail
         run: node --test supabase/functions/send-login-alert/email.test.mjs supabase/functions/send-login-alert/location.test.mjs
-      - name: Instalar Supabase CLI
-        run: npm install -g supabase@3.8.0
+      - name: Instalar Supabase CLI (ação oficial fixada por SHA)
+        uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3
+        with:
+          version: 3.8.0
       - name: Subir stack Supabase local e aplicar migrações
         run: |
           set -euo pipefail
@@ -236,7 +238,7 @@ jobs:
         run: supabase stop --no-backup || true
       - name: Enviar log dos testes Supabase
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: log-supabase
           path: supabase-tests.log
@@ -250,12 +252,12 @@ jobs:
       run:
         working-directory: netcine
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - name: Testes unitários JVM (celular e TV)
         run: |
           mkdir -p logs
@@ -263,7 +265,7 @@ jobs:
           ./gradlew :app:testPhoneDebugUnitTest :app:testTvDebugUnitTest --continue --no-daemon --stacktrace 2>&1 | tee logs/testes-jvm.log
       - name: Enviar log dos testes JVM
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: log-jvm
           path: |
@@ -279,17 +281,19 @@ jobs:
       run:
         working-directory: netcine
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         id: java17
         with:
           distribution: temurin
           java-version: "17"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
-      - name: Instalar Supabase CLI
-        run: npm install -g supabase@3.8.0
+      - name: Instalar Supabase CLI (ação oficial fixada por SHA)
+        uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3
+        with:
+          version: 3.8.0
       - name: Subir stack Supabase local para os testes instrumentados
         working-directory: .
         run: |
@@ -334,7 +338,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - name: Conferir vídeo HLS de teste
         run: |
           # Fixture versionado (3 s, 320x180, H.264 baseline + AAC) gerado uma vez
@@ -345,7 +349,7 @@ jobs:
           test -s app/src/androidTest/assets/hls/seg002.ts
           ls -la app/src/androidTest/assets/hls
       - name: Testes instrumentados no emulador Android (com Supabase local)
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 34
           target: google_apis
@@ -357,7 +361,7 @@ jobs:
             cd "$GITHUB_WORKSPACE/netcine" && ./gradlew -Pnetcine.testAbi=x86_64 :app:connectedPhoneDebugAndroidTest --no-daemon --stacktrace
       - name: Enviar relatórios dos testes
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: log-testes
           path: |
@@ -379,7 +383,7 @@ jobs:
       run:
         working-directory: netcine
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Preparar assinatura
         working-directory: .
         env:
@@ -397,12 +401,12 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE_B64" | base64 -d > netcine/keystore/netcine.p12
           test -s netcine/keystore/netcine.p12
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
       - name: Baixar núcleo Rust
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: jnilibs
           path: netcine/app/src/main/jniLibs
@@ -421,7 +425,7 @@ jobs:
           fi
           test -d "$ANDROID_HOME/platforms/android-37.0" -o -d "$ANDROID_HOME/platforms/android-37"
           test -d "$ANDROID_HOME/build-tools/37.0.0"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - name: Compilar APK release com R8 (propriedade opcional, desligada por padrão)
         env:
           NETCINE_STORE_PASSWORD: ${{ secrets.NETCINE_STORE_PASSWORD }}
@@ -450,7 +454,7 @@ jobs:
           sha256sum app/build/outputs/apk/tv/release/app-tv-release.apk > app/build/outputs/apk/tv/release/app-tv-release.apk.sha256
           cat app/build/outputs/apk/phone/release/app-phone-release.apk.sha256 app/build/outputs/apk/tv/release/app-tv-release.apk.sha256
       - name: Guardar APKs R8 para teste manual
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: netcine-apk-r8
           path: |
@@ -461,7 +465,7 @@ jobs:
           if-no-files-found: error
       - name: Enviar log do R8
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: log-r8
           path: netcine/logs/r8.log
@@ -478,7 +482,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Ler versões
         id: version
         run: |
@@ -512,13 +516,13 @@ jobs:
           fi
       - name: Baixar APK do celular
         if: steps.existing.outputs.skip != 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: netcine-apk
           path: dist/phone
       - name: Baixar APK da TV
         if: steps.existing.outputs.skip != 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: netcine-apk-tv
           path: dist/tv
