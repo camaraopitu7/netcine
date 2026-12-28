@@ -1,0 +1,25 @@
+name: Quick JVM Test
+
+on:
+  push:
+    branches: [infra/ci-ambiente]
+
+permissions:
+  contents: read
+
+jobs:
+  jvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: netcine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test repository
+        run: ./gradlew :app:testPhoneDebugUnitTest --tests com.lumen.app.cloud.SupabaseAuthRepositoryTest --no-daemon --stacktrace

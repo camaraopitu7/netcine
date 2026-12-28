@@ -544,6 +544,84 @@ class SupabaseAuthRepositoryTest {
     }
 
     @Test
+    fun authSettingsReportsGoogleAndEmailConfirmationMode() {
+        val repo = newRepo()
+        server.enqueue(
+            jsonResponse(
+                200,
+                JSONObject()
+                    .put("external", JSONObject().put("google", true))
+                    .put("mailer_autoconfirm", true)
+                    .toString(),
+            ),
+        )
+        val open = runBlocking { repo.authSettings() }
+        assertTrue(open.googleEnabled)
+        assertFalse(open.emailConfirmationRequired)
+        assertEquals("/auth/v1/settings", server.takeRequest().path)
+
+        server.enqueue(
+            jsonResponse(
+                200,
+                JSONObject()
+                    .put("external", JSONObject().put("google", true))
+                    .put("mailer_autoconfirm", false)
+                    .toString(),
+            ),
+        )
+        val confirm = runBlocking { repo.authSettings() }
+        assertTrue(confirm.googleEnabled)
+        assertTrue(confirm.emailConfirmationRequired)
+        server.takeRequest()
+
+        server.enqueue(jsonResponse(500, "{}"))
+        val fallback = runBlocking { repo.authSettings() }
+        assertFalse(fallback.googleEnabled)
+        assertFalse(fallback.emailConfirmationRequired)
+    }
+
+    @Test
+    fun googleIdTokenSignInExchangesTokenForSessionWithoutNonce() {
+        server.enqueue(jsonResponse(200, sessionJson(uid = "google-uid", email = "ana@gmail.com")))
+        val repo = newRepo()
+        prefs.edit().putString("pending_email", "antigo@example.com").commit()
+
+        runBlocking { repo.signInWithGoogleIdToken("google-id-token") }
+
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/auth/v1/token", req.requestUrl!!.encodedPath)
+        assertEquals("id_token", req.requestUrl!!.queryParameter("grant_type"))
+        assertEquals(UA, req.getHeader("User-Agent"))
+        val body = JSONObject(req.body.readUtf8())
+        assertEquals("google", body.getString("provider"))
+        assertEquals("google-id-token", body.getString("id_token"))
+        assertFalse(body.has("nonce"))
+        val session = repo.currentSession()
+        assertNotNull(session)
+        assertEquals("google-uid", session!!.uid)
+        assertEquals("ana@gmail.com", session.email)
+        assertTrue(session.emailVerified)
+        assertNull(repo.pendingVerificationEmail)
+    }
+
+    @Test
+    fun googleIdTokenRejectsInvalidTokenAsGoogleError() {
+        val repo = newRepo()
+        server.enqueue(
+            jsonResponse(
+                400,
+                JSONObject().put("error", "invalid_request").put("msg", "Bad ID token").toString(),
+            ),
+        )
+        val error = expectError { repo.signInWithGoogleIdToken("bad-token") }
+        assertEquals("google_error", error.code)
+        assertEquals(SupabaseAuthRepository.MSG_GOOGLE_ERROR, error.userMessage)
+        assertNull(repo.currentSession())
+        assertEquals("id_token", server.takeRequest().requestUrl!!.queryParameter("grant_type"))
+    }
+
+    @Test
     fun googleFlowUsesPkceAndExchangesCodeForSession() {
         server.enqueue(jsonResponse(200, sessionJson(uid = "google-uid", email = "ana@gmail.com")))
         val repo = newRepo()

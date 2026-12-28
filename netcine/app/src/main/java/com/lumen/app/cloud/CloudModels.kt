@@ -11,6 +11,12 @@ data class CloudSession(
     val emailVerified: Boolean,
 )
 
+/** Configuração pública do Auth lida de /auth/v1/settings (sem segredos). */
+data class CloudAuthSettings(
+    val googleEnabled: Boolean = false,
+    val emailConfirmationRequired: Boolean = false,
+)
+
 /** Implementação ativa da conta/nuvem (Supabase Auth + REST). */
 data class CloudBackend(
     val auth: CloudAuthRepository,
@@ -86,6 +92,14 @@ interface CloudAuthRepository {
 
     /** Informa se o provedor Google está habilitado no projeto Supabase. */
     suspend fun isGoogleEnabled(): Boolean = false
+
+    /** Configuração pública do Auth: Google habilitado e se o cadastro exige confirmação de e-mail. */
+    suspend fun authSettings(): CloudAuthSettings = CloudAuthSettings(googleEnabled = isGoogleEnabled())
+
+    /** Entra com Google usando um ID token obtido no seletor nativo do Android. */
+    suspend fun signInWithGoogleIdToken(idToken: String) {
+        throw CloudException("google_error", "Não foi possível continuar com o Google. Tente novamente.")
+    }
 
     /** Gera a URL de autorização Google (PKCE) e guarda o verificador com validade curta. */
     suspend fun startGoogleSignIn(): String

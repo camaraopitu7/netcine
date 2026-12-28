@@ -193,6 +193,12 @@ internal class SupabaseAuthRepository(
         }
     }
 
+    override suspend fun authSettings(): CloudAuthSettings = CloudAuthSettings()
+
+    override suspend fun signInWithGoogleIdToken(idToken: String) {
+        throw CloudException("google_error", MSG_GOOGLE_ERROR)
+    }
+
     override suspend fun startGoogleSignIn(): String {
         requireAvailable()
         val base = config.url.trim().trimEnd('/').toHttpUrlOrNull()
