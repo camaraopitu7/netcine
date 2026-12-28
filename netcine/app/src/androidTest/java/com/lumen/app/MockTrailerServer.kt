@@ -202,6 +202,8 @@ class FakeDailymotion(
     val mediaRanges = CopyOnWriteArrayList<String>()
     @Volatile var failSearches = false
     @Volatile var searchDelayMs: Long = 0L
+    // Atraso da página de busca do YouTube (simula rede fria/lenta além do timeout curto).
+    @Volatile var youTubeSearchDelayMs: Long = 0L
     @Volatile var onMetadata: ((String) -> MockResponse?)? = null
     @Volatile var onOwnerSearch: ((owner: String, query: String) -> List<FakeVideo>)? = null
     @Volatile var onYouTubeSearch: ((query: String) -> String?)? = null
@@ -251,9 +253,12 @@ class FakeDailymotion(
                     lastYouTubeSearchUrl = url?.toString().orEmpty()
                     val reply = onYouTubeSearch?.invoke(query)
                         ?: return MockResponse().setResponseCode(404)
-                    return MockResponse().setResponseCode(200)
+                    val response = MockResponse().setResponseCode(200)
                         .setHeader("Content-Type", "text/html; charset=utf-8")
                         .setBody(reply)
+                    val delay = youTubeSearchDelayMs
+                    if (delay > 0L) response.setBodyDelay(delay, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    return response
                 }
                 if (path.startsWith("/youtubei/v1/search")) {
                     // O app não usa mais o InnerTube de busca (bloqueado neste IP).

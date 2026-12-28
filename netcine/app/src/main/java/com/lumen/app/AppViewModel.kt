@@ -1176,6 +1176,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     null
                 }
             }
+        // O YouTube costuma ser a fonte oficial mais confiável, mas a página HTML
+        // mobile leva ~1,5 s aquecida e pode passar de 2,5 s em rede fria/instável:
+        // o prazo precisa comportar a resposta real para o trailer não sumir.
+        val ytTimeout = if (fast) 4_500L else 5_500L
+        val ownerTimeout = if (fast) 2_500L else 3_000L
+        suspend fun searchYt(q: String, limit: Int = 6): List<TrailerClip>? =
+            try {
+                TrailerSources.searchYouTube(q, limit, timeoutMs = ytTimeout)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
         // Aliases curados + títulos já localizados no aparelho entram na hora, sem rede.
         val names = LinkedHashSet<String>()
         names += m.name.trim()
@@ -1190,10 +1203,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // ver o primeiro dublado descartava um dublado melhor/mais limpo que
         // ainda estava chegando de outra consulta. Se houver dublado, devolve a
         // melhor escolha; se não, o chamador decide o fallback.
-        suspend fun runRound(queries: List<String>, targetNames: List<String>): List<TrailerClip>? =
+        suspend fun runRound(
+            queries: List<String>,
+            targetNames: List<String>,
+            ytQueries: List<String> = emptyList(),
+        ): List<TrailerClip>? =
             coroutineScope {
-                if (queries.isEmpty()) return@coroutineScope null
-                val raws = queries.map { q -> async { search(q, 8) } }.awaitAll()
+                if (queries.isEmpty() && ytQueries.isEmpty()) return@coroutineScope null
+                val dmJobs = queries.map { q -> async { search(q, 8) } }
+                val ytJobs = ytQueries.map { q -> async { searchYt(q, 6) } }
+                val raws = dmJobs.awaitAll() + ytJobs.awaitAll()
                 raws.forEach { raw ->
                     if (raw != null) {
                         anyOk = true
@@ -1230,16 +1249,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val localized = known.drop(1).firstOrNull {
             SearchRank.norm(it) != SearchRank.norm(primary)
         } ?: primary
-        if (fast) {
-            aliasJob?.cancel()
+        val ytQueries = listOf("$localized trailer dublado", "$localized trailer oficial dublado").distinct()
+        // Primeira leva: Dailymotion global, canais oficiais e YouTube correm
+        // juntos. O primeiro dublado relevante já libera o trailer sem esperar a
+        // consulta mais lenta; sem dublado, espera todas (cada uma com prazo
+        // próprio) e o restante da busca decide o fallback.
+        suspend fun raceFirstPhase(targetNames: List<String>, graceMs: Long): List<TrailerClip>? {
             val results = kotlinx.coroutines.channels.Channel<Pair<String, List<TrailerClip>?>>(
                 kotlinx.coroutines.channels.Channel.UNLIMITED,
             )
             val jobs = ArrayList<Job>()
-            // As 4 buscas globais do Dailymotion continuam iguais, mas na mesma
-            // corrida do YouTube e dos canais oficiais: o primeiro dublado
-            // relevante já libera o feed, sem esperar a rodada inteira do
-            // Dailymotion (que costuma ser o mais lento).
             fastQueries.forEach { q ->
                 jobs += launch(start = CoroutineStart.UNDISPATCHED) {
                     results.send("dm" to search(q, 8))
@@ -1247,7 +1266,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             jobs += launch(start = CoroutineStart.UNDISPATCHED) {
                 val owners = try {
-                    TrailerSources.searchDailymotionOfficial("$localized trailer dublado", limit = 5, timeoutMs = 2_500L)
+                    TrailerSources.searchDailymotionOfficial("$localized trailer dublado", limit = 5, timeoutMs = ownerTimeout)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -1255,21 +1274,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 results.send("owners" to owners)
             }
-            // Duas consultas ao YouTube em paralelo (dublado e oficial dublado).
-            listOf("$localized trailer dublado", "$localized trailer oficial dublado")
-                .distinct()
-                .forEach { q ->
-                    jobs += launch(start = CoroutineStart.UNDISPATCHED) {
-                        val yt = try {
-                            TrailerSources.searchYouTube(q, limit = 6, timeoutMs = 2_500L)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Throwable) {
-                            null
-                        }
-                        results.send("yt" to yt)
-                    }
+            ytQueries.forEach { q ->
+                jobs += launch(start = CoroutineStart.UNDISPATCHED) {
+                    results.send("yt" to searchYt(q, 6))
                 }
+            }
             var completed = 0
             var dubbed = false
             var graceUntil = 0L
@@ -1290,89 +1299,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (!dubbed && list != null && list.isNotEmpty()) {
                     val hits = withContext(Dispatchers.Default) {
-                        labelClips(bestLanguageClips(rankedRelevant(collected, firstKnown, year, isSeries, ::ok)).take(3))
+                        labelClips(bestLanguageClips(rankedRelevant(collected, targetNames, year, isSeries, ::ok)).take(3))
                     }
                     if (hits.any { isDubbed(it) }) {
                         dubbed = true
                         // Janela curta para um dublado oficial/melhor que já estava
                         // chegando entrar na escolha, sem esperar rede lenta.
-                        graceUntil = System.currentTimeMillis() + 150L
+                        graceUntil = System.currentTimeMillis() + graceMs
                     }
                 }
             }
-            val final = withContext(Dispatchers.Default) {
-                val hits = labelClips(bestLanguageClips(rankedRelevant(collected, firstKnown, year, isSeries, ::ok)).take(3))
-                when {
-                    dubbed && hits.any { isDubbed(it) } -> hits
-                    !anyOk -> null
-                    else -> fallback(firstKnown)
-                }
+            val hits = withContext(Dispatchers.Default) {
+                labelClips(bestLanguageClips(rankedRelevant(collected, targetNames, year, isSeries, ::ok)).take(3))
             }
             jobs.forEach { it.cancel() }
             results.close()
-            return@coroutineScope final
+            return if (dubbed && hits.any { isDubbed(it) }) hits else null
         }
-        // Fontes oficiais correm em paralelo com a rodada global do Dailymotion.
-        // O timeout curto interno garante que um canal lento nunca prenda o feed:
-        // se não responder a tempo, cai no fallback original sem travar a tela.
-        val officialJob = async {
-            val ownerQuery = "$localized trailer dublado"
-            val owners = async {
-                try {
-                    TrailerSources.searchDailymotionOfficial(ownerQuery, limit = 5, timeoutMs = 2_500L)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    null
-                }
-            }
-            val yt = async {
-                val parts = listOf(
-                    "$localized trailer dublado",
-                    "$localized trailer oficial dublado",
-                ).distinct().map { q ->
-                    async {
-                        try {
-                            TrailerSources.searchYouTube(q, limit = 6, timeoutMs = 2_500L)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Throwable) {
-                            null
-                        }
-                    }
-                }.awaitAll()
-                if (parts.all { it == null }) null else parts.filterNotNull().flatten().distinctBy { it.id }
-            }
-            owners.await() to yt.await()
-        }
-        val fastHits = runRound(fastQueries, firstKnown)
-        if (fastHits != null) {
-            officialJob.cancel()
+        if (fast) {
             aliasJob?.cancel()
-            return@coroutineScope fastHits
+            val hits = raceFirstPhase(firstKnown, graceMs = 150L)
+            if (hits != null) return@coroutineScope hits
+            if (!anyOk) return@coroutineScope null
+            return@coroutineScope fallback(firstKnown)
         }
-        val officialPair = officialJob.await()
-        if (officialPair.first != null || officialPair.second != null) anyOk = true
-        val officialClips = officialPair.first.orEmpty() + officialPair.second.orEmpty()
-        if (officialClips.isNotEmpty()) {
-            collected += officialClips
-            val hits = withContext(Dispatchers.Default) {
-                labelClips(bestLanguageClips(rankedRelevant(collected, firstKnown, year, isSeries, ::ok)).take(3))
-            }
-            if (hits.any { isDubbed(it) }) {
-                aliasJob?.cancel()
-                return@coroutineScope hits
-            }
+        val firstHits = raceFirstPhase(firstKnown, graceMs = 250L)
+        if (firstHits != null) {
+            aliasJob?.cancel()
+            return@coroutineScope firstHits
         }
         // Nenhuma busca respondeu (rede fora/instável): falha curta em vez de
         // repetir o mesmo problema em mais rodadas.
         if (!anyOk) {
             aliasJob?.cancel()
             return@coroutineScope null
-        }
-        if (fast) {
-            aliasJob?.cancel()
-            return@coroutineScope fallback(firstKnown)
         }
         withTimeoutOrNull(2_500L) { awaitPlaybackIdle() }
         // Completa as variações dubladas do próprio nome antes de aceitar fallback.
@@ -1382,7 +1342,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             add("$primary dublado")
             secondary?.let { add("$it trailer oficial dublado") }
         }.distinct().filterNot { it in fastQueries }
-        runRound(extraDub, firstKnown)?.let { hits ->
+        // Repete o YouTube junto das variações dubladas: se a primeira consulta
+        // estourou o prazo (sem cache), aqui ela ainda pode responder e trazer o
+        // canal oficial; se já respondeu, o cache devolve na hora sem rede.
+        runRound(extraDub, firstKnown, ytQueries = ytQueries)?.let { hits ->
             aliasJob?.cancel()
             return@coroutineScope hits
         }
@@ -1403,7 +1366,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             secondary?.let { add("$it trailer oficial") }
             add("$primary trailer legendado")
         }.distinct().filterNot { it in fastQueries || it in extraDub || it in aliasQueries }
-        runRound(originalQueries.take(4), aliases)?.let { return@coroutineScope it }
+        runRound(
+            originalQueries.take(4),
+            aliases,
+            ytQueries = listOf("$localized trailer oficial"),
+        )?.let { return@coroutineScope it }
         val moreQueries = (dubQueries(m.name, extra = true) + aliasNames.drop(2).flatMap { dubQueries(it) })
             .distinct()
             .filterNot { it in fastQueries || it in extraDub || it in aliasQueries || it in originalQueries }
@@ -1549,7 +1516,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     ).distinct().map { q ->
                         async {
                             try {
-                                TrailerSources.searchYouTube(q, 6, 3_000L).orEmpty()
+                                TrailerSources.searchYouTube(q, 6, 5_500L).orEmpty()
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Throwable) {
@@ -4414,6 +4381,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun rememberSource(key: String, s: StreamItem) {
         if (s.source == "local") return
+        // Torrent com poucos sementes pode ter tocado uma vez, mas reabrir nele
+        // depois costuma baixar tudo de novo e travar; a próxima escolha
+        // automática prefere link direto/torrent saudável.
+        if (isSlowTorrent(s)) return
         val id = user?.profileId?.takeIf { ProfileIdentity.isValidId(it) } ?: return
         val storeKey = ProfileIdentity.namespacedKey("lastsrc", id, key)
         val mark = "$id|$key|${s.url}"
@@ -5255,13 +5226,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * audiodescrição ligada, fontes com AD vêm antes (e a versão normal fica
      * de reserva). CAM/TS e torrent sem sementes não são escolhidos sozinhos.
      */
+    // Torrent com menos de 3 sementes conhecidas demora a obter metadados e
+    // baixar a primeira peça (1 semente chegou a levar mais de 12 s até o
+    // primeiro quadro); continua jogável, mas vira reserva atrás de links diretos
+    // e de torrents saudáveis. Quantidade desconhecida (-1) não é penalizada.
+    private fun isSlowTorrent(s: StreamItem): Boolean =
+        s.torrent && s.seeders in 1 until TORRENT_HEALTHY_SEEDERS
+
     private fun pickStreams(m: Meta, streams: List<StreamItem>): List<StreamItem> {
         val playable = streams.filter(::autoPlayableSource)
         // Fase 6: dublado pt-BR primeiro; 4K > 1080p > 720p > 480p (fallback);
         // torrents ≥720p entram antes de qualquer 480p. Servidores que acabaram
         // de falhar vão para o fim, sem mudar a ordem de qualidade dos demais.
         val ranked = QualityPolicy.order(playable, wantsAd = isAdTitle(m))
-        return orderByHealth(ranked)
+        // Torrents lentos (poucos sementes) vão para o fim: um link direto 480p
+        // abre em segundos, enquanto um torrent 720p com 1 semente pode levar
+        // mais de 10 s só para o primeiro quadro (ou nem completar).
+        val (healthy, slow) = ranked.partition { !isSlowTorrent(it) }
+        return orderByHealth(healthy) + orderByHealth(slow)
+    }
+
+    private companion object {
+        const val TORRENT_HEALTHY_SEEDERS = 3
     }
 
     /** Resumo da saúde de um add-on para a tela de Add-ons. */
@@ -5662,17 +5648,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     cand = listOf(StreamItem("local", "Baixado", "", local, "", false, emptyMap(), hls = local.substringBefore('?').endsWith(".m3u8", true)))
                 } else {
                     val wantsAd = isAdTitle(m)
-                    val rememberedRaw = if (live) null else lastSource(key)?.takeIf {
-                        // Se a pessoa prefere português, não reabre direto numa fonte
-                        // lembrada sem dublagem quando outra fonte dublada pode existir.
+                    val wantsPt = prefersPtAudio()
+                    fun compatibleSource(s: StreamItem): Boolean {
+                        // Se a pessoa prefere português, não usa uma fonte sem
+                        // dublagem quando outra fonte dublada pode existir.
                         // Com AD ligada, só reaproveita fonte AD (e pt-BR quando é a
                         // preferência); com AD desligada, só fonte sem AD.
                         val adOk = if (wantsAd) {
-                            it.audioDescription && (!prefersPtAudio() || it.adPortuguese)
+                            s.audioDescription && (!wantsPt || s.adPortuguese)
                         } else {
-                            !it.audioDescription
+                            !s.audioDescription
                         }
-                        (!prefersPtAudio() || it.dubbed) && adOk
+                        return (!wantsPt || s.dubbed) && adOk
+                    }
+                    val rememberedRaw = if (live) null else lastSource(key)?.takeIf { r ->
+                        if (!compatibleSource(r)) return@takeIf false
+                        // Torrent lento lembrado (inclusive de versões antigas) não
+                        // reabre na frente: escolhe de novo entre as fontes atuais,
+                        // onde ele fica como reserva.
+                        !isSlowTorrent(r)
                     }
                     // A fonte lembrada não pode passar na frente de um 4K já disponível:
                     // se o cache do título tem 4K e a lembrada é inferior, refaz a escolha.

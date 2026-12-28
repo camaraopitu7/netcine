@@ -2,9 +2,11 @@ package com.lumen.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -177,8 +179,35 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing) TrailerSound.reset()
+        if (isFinishing) {
+            TrailerSound.reset()
+            PlaybackMedia.setInPip(false)
+        }
         super.onDestroy()
+    }
+
+    /**
+     * Celular: ao sair do app com o player tocando, entra na janela flutuante (PiP).
+     * A TV nunca entra em PiP (e o manifesto TV desliga o recurso).
+     */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (BuildConfig.TV) return
+        if (!isInPictureInPictureMode && !PlaybackMedia.inPip && PlaybackMedia.canEnterPip) {
+            val entered = runCatching {
+                enterPictureInPictureMode(
+                    PictureInPictureParams.Builder()
+                        .setAspectRatio(PlaybackMedia.pipAspectRatio)
+                        .build(),
+                )
+            }.getOrDefault(false)
+            if (!entered) PlaybackMedia.setInPip(false)
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        PlaybackMedia.setInPip(!BuildConfig.TV && isInPictureInPictureMode)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -191,6 +220,9 @@ class MainActivity : ComponentActivity() {
      * o app avisa a tela para ligar o som junto com o ajuste do sistema.
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Teclas de mídia (fone/Bluetooth/controle) seguem para a sessão de mídia ativa,
+        // inclusive com o player em segundo plano ou no PiP.
+        if (PlaybackMedia.handleKeyEvent(event)) return true
         if (event.action == KeyEvent.ACTION_DOWN &&
             (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
                 event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||

@@ -1000,7 +1000,7 @@ object TrailerSources {
     suspend fun searchYouTube(
         query: String,
         limit: Int = 8,
-        timeoutMs: Long = 3_000L,
+        timeoutMs: Long = 4_500L,
     ): List<TrailerClip>? {
         val count = limit.coerceIn(1, 20)
         val key = query.trim().lowercase() + "|" + count

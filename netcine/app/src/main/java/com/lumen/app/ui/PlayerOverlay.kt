@@ -5,9 +5,14 @@ package com.lumen.app.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -110,6 +115,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -163,14 +169,23 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 import androidx.media3.ui.PlayerView
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import coil.size.Dimension
+import coil.size.Size as ArtSize
+import com.lumen.app.Artwork
 import com.lumen.app.Http
 import com.lumen.app.ImeBackHandler
+import com.lumen.app.MediaSnapshot
 import com.lumen.app.PerfMetrics
 import com.lumen.app.PlayRequest
+import com.lumen.app.PlaybackMedia
 import com.lumen.app.ProfilePrefs
 import com.lumen.app.TorrentDataSource
 import com.lumen.app.cast.Cast
 import com.lumen.app.primaryLangCode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
@@ -666,6 +681,9 @@ fun PlayerOverlay(
     // Em algumas telas o contexto vem embrulhado; sem desembrulhar, o brilho
     // e a rotação não tinham onde ser aplicados.
     val activity = remember(context) { context.findActivity() }
+    val inPip = PlaybackMedia.inPip
+    val mediaOwner = remember { Any() }
+    val mediaTarget = remember { MediaControlTarget() }
     val audioLang = ProfilePrefs.audioLang(profile)
     val subLang = ProfilePrefs.subLang(profile)
     val autoNext = ProfilePrefs.autoNext(profile)
@@ -702,9 +720,6 @@ fun PlayerOverlay(
     var started by remember(req) { mutableStateOf(false) }
     var lastSeekTarget by remember(req) { mutableLongStateOf(-1L) }
     var lastSeekAt by remember(req) { mutableLongStateOf(0L) }
-    // Voltou do segundo plano de onde estava tocando? Retoma sozinho, sem
-    // recriar o player nem perder o que já estava carregado.
-    var resumeOnReturn by remember(req) { mutableStateOf(false) }
     // Editor de recorte e tela de compartilhar momento (por cima do player).
     var clipOpen by remember(req) { mutableStateOf(false) }
     var shareMoment by remember(req) { mutableStateOf<ShareMoment?>(null) }
@@ -844,6 +859,41 @@ fun PlayerOverlay(
     var trackProblem by remember(req) { mutableStateOf(false) }
     var hasVideoTrack by remember(req) { mutableStateOf(false) }
     val shownDur = if (dur > 0) dur else req.durMs
+    // Capa e textos que aparecem na notificação, nos controles do sistema e na tela de bloqueio.
+    var mediaArt by remember(req) { mutableStateOf<Bitmap?>(null) }
+    val artworkUrl = remember(req.poster, req.art, req.metaId) {
+        Artwork.chain(req.poster ?: req.art, id = req.metaId, kind = "poster").firstOrNull()
+    }
+    LaunchedEffect(req, artworkUrl) {
+        mediaArt = null
+        val url = artworkUrl ?: return@LaunchedEffect
+        val bitmap = try {
+            val result = context.imageLoader.execute(
+                ImageRequest.Builder(context.applicationContext)
+                    .data(url)
+                    .size(ArtSize(Dimension.Pixels(256), Dimension.Pixels(256)))
+                    .allowHardware(false)
+                    .build(),
+            )
+            drawableToBitmap((result as? SuccessResult)?.drawable)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        mediaArt = bitmap
+    }
+    val isEpisodeReq = req.season > 0 && req.episode > 0
+    val mediaTitle = when {
+        req.live -> req.title
+        isEpisodeReq -> req.seriesName.ifBlank { req.title }
+        else -> req.title.ifBlank { req.seriesName }
+    }
+    val mediaSubtitle = when {
+        req.live -> "Ao vivo"
+        isEpisodeReq -> req.title.ifBlank { "T${req.season}:E${req.episode}" }
+        else -> "Filme"
+    }
     // A posição muda duas vezes por segundo. Os valores calculados a partir dela
     // ficam em estado derivado para o player inteiro só recompor quando o que
     // está na tela realmente muda (barra visível, prévia ou créditos).
@@ -871,7 +921,7 @@ fun PlayerOverlay(
     // Já pediu o próximo episódio: evita pedir duas vezes (botão + fim do vídeo).
     var advancing by remember(req) { mutableStateOf(false) }
     val creditsVisible = inCredits && !creditsDismissed && !visible && panel == null && !locked && error == null &&
-        !clipOpen && shareMoment == null
+        !clipOpen && shareMoment == null && !inPip
     val nextFocus = remember { FocusRequester() }
     var remote by remember(req) { mutableStateOf(false) }
     var rootFocused by remember { mutableStateOf(false) }
@@ -967,8 +1017,20 @@ fun PlayerOverlay(
                     val endDur = exo.duration.takeIf { it > 0L } ?: dur.takeIf { it > 0L } ?: req.durMs
                     if (endDur > 0L) onProgress(req.key, endDur, endDur, true)
                     if (advancing) visible = true
-                    else if (onNext != null && autoNext) { advancing = true; onNext() }
-                    else onClose()
+                    else if (onNext != null && autoNext) {
+                        // Em segundo plano o Compose pode estar parado: se o próximo
+                        // episódio ainda não vai montar, não deixa a notificação presa.
+                        if (!PlaybackMedia.inPip &&
+                            activity?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != true
+                        ) {
+                            PlaybackMedia.finish(mediaOwner)
+                        }
+                        advancing = true
+                        onNext()
+                    } else {
+                        PlaybackMedia.finish(mediaOwner)
+                        onClose()
+                    }
                 }
             }
 
@@ -1062,21 +1124,87 @@ fun PlayerOverlay(
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        // A reprodução continua no PiP/segundo plano (serviço de mídia em primeiro
+        // plano + MediaSession); aqui só garantimos o ponto salvo. Ao voltar, o
+        // mesmo ExoPlayer e o mesmo buffer continuam prontos, sem reabrir a fonte.
         reportProgress(force = true)
-        if (exo.playWhenReady) {
-            resumeOnReturn = true
-            exo.pause()
+    }
+
+    // Na janela flutuante (PiP) só o vídeo aparece: qualquer painel/controle/gesto
+    // da tela cheia é fechado e bloqueado até voltar ao app.
+    var pipWasActive by remember { mutableStateOf(false) }
+    LaunchedEffect(inPip) {
+        if (inPip) {
+            pipWasActive = true
+            visible = false
+            panel = null
+            creditsDismissed = true
+            burstOn = false
+            boosting = false
+            lockExpanded = false
+            lockUiVisible = false
+            if (seeking) {
+                seeking = false
+                remote = false
+                if (resumeAfterScrub) {
+                    resumeAfterScrub = false
+                    if (error == null) runCatching { exo.play() }
+                }
+            }
+        } else if (pipWasActive) {
+            pipWasActive = false
+            touch++
+            if (!locked && error == null && panel == null) visible = true
         }
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        // Ao voltar, o player continua com o mesmo buffer: só retoma a reprodução,
-        // sem recriar o ExoPlayer nem buscar a fonte de novo.
-        if (resumeOnReturn) {
-            resumeOnReturn = false
-            if (error == null && !Cast.connected && exo.playbackState != Player.STATE_ENDED) {
-                exo.play()
-                touch++
+
+    // Ponte com a notificação/controles do sistema. O alvo é atualizado a cada
+    // composição para os comandos remotos sempre usarem o player e o episódio atuais.
+    DisposableEffect(mediaOwner) {
+        PlaybackMedia.attach(mediaOwner, mediaTarget)
+        onDispose {
+            PlaybackMedia.canEnterPip = false
+            PlaybackMedia.detach(mediaOwner, context)
+        }
+    }
+    val mediaCanPip = !BuildConfig.TV && playingNow && error == null && !Cast.connected &&
+        !clipOpen && shareMoment == null && !closing
+    LaunchedEffect(mediaCanPip, videoAspect) {
+        PlaybackMedia.canEnterPip = mediaCanPip
+        PlaybackMedia.pipAspectRatio = pipRational(videoAspect)
+    }
+    LaunchedEffect(
+        exo, req, mediaArt, mediaTitle, mediaSubtitle, playingNow, buffering,
+        error, closing, Cast.connected, canNext, advancing, speed,
+    ) {
+        if (!closing) PlaybackMedia.activate(mediaOwner)
+        while (true) {
+            val active = error == null && !closing && !Cast.connected
+            if (!active) {
+                PlaybackMedia.hide(mediaOwner)
+            } else {
+                val d = exo.duration.takeIf { it > 0L } ?: dur.takeIf { it > 0L } ?: req.durMs
+                val p = (if (seeking) seekPos.toLong() else exo.currentPosition.takeIf { it >= 0L } ?: pos)
+                    .coerceAtLeast(0L)
+                PlaybackMedia.update(
+                    context,
+                    mediaOwner,
+                    MediaSnapshot(
+                        title = mediaTitle,
+                        subtitle = mediaSubtitle,
+                        artwork = mediaArt,
+                        durationMs = if (req.live) 0L else d,
+                        positionMs = if (req.live) 0L else p,
+                        playing = playingNow,
+                        buffering = buffering,
+                        canNext = canNext && !advancing,
+                        seekable = !req.live,
+                        speed = if (req.live) 1f else speed,
+                        live = req.live,
+                    ),
+                )
             }
+            delay(500)
         }
     }
 
@@ -1333,7 +1461,13 @@ fun PlayerOverlay(
 
     /** Alterna pausa e reprodução pelo estado desejado, não pelo "isPlaying" do buffer. */
     fun togglePlay() {
-        if (exo.playWhenReady) exo.pause() else exo.play()
+        if (exo.playWhenReady) {
+            exo.pause()
+            PlaybackMedia.setPlaying(mediaOwner, false)
+        } else {
+            exo.play()
+            PlaybackMedia.setPlaying(mediaOwner, true)
+        }
         visible = true
         touch++
     }
@@ -1382,6 +1516,62 @@ fun PlayerOverlay(
             pos = t
         }
         reportProgress(t, force = true)
+    }
+
+    // Liga os controles da notificação, do sistema, do fone/Bluetooth e do PiP ao
+    // player atual (o alvo é fixo; as ações são renovadas a cada composição).
+    SideEffect {
+        mediaTarget.onPlay = {
+            if (error == null && !closing) {
+                runCatching { exo.play() }
+                PlaybackMedia.setPlaying(mediaOwner, true)
+                visible = true
+                touch++
+            }
+        }
+        mediaTarget.onPause = {
+            runCatching { exo.pause() }
+            PlaybackMedia.setPlaying(mediaOwner, false)
+            visible = true
+            touch++
+        }
+        mediaTarget.onToggle = {
+            if (error == null && !closing) {
+                if (exo.playWhenReady) {
+                    runCatching { exo.pause() }
+                    PlaybackMedia.setPlaying(mediaOwner, false)
+                } else {
+                    runCatching { exo.play() }
+                    PlaybackMedia.setPlaying(mediaOwner, true)
+                }
+                visible = true
+                touch++
+            }
+        }
+        mediaTarget.onNext = {
+            if (canNext && !advancing) {
+                advancing = true
+                PlaybackMedia.finish(mediaOwner)
+                onNext?.invoke()
+            }
+        }
+        mediaTarget.onStop = {
+            runCatching { exo.pause() }
+            reportProgress(force = true)
+            onClose()
+        }
+        mediaTarget.onSeekTo = { target ->
+            if (!req.live) {
+                val max = exo.duration.takeIf { it > 0L } ?: dur.takeIf { it > 0L } ?: req.durMs
+                val t = if (max > 0L) target.coerceIn(0L, max) else target.coerceAtLeast(0L)
+                runCatching { exo.seekTo(t) }
+                pos = t
+                lastSeekTarget = -1L
+                seeking = false
+                PlaybackMedia.setPosition(mediaOwner, t)
+                reportProgress(t, force = true)
+            }
+        }
     }
 
     // Controle remoto: cada toque nas setas anda 10 s; segurando, o passo cresce (até 60 s).
@@ -1576,7 +1766,8 @@ fun PlayerOverlay(
             .focusable()
             // Toque de fundo na raiz: os botões e a barra consomem o próprio toque,
             // então pausar/continuar não é mais engolido pelo "mostrar controles".
-            .pointerInput(req) {
+            .pointerInput(req, inPip) {
+                if (inPip) return@pointerInput
                 detectDirectTaps(
                     onTap = { if (!clipOpen && shareMoment == null) tapOn.value() },
                     onDoubleTap = { off -> if (!clipOpen && shareMoment == null) tapDouble.value(off, size.width) },
@@ -1588,7 +1779,7 @@ fun PlayerOverlay(
                 )
             }
             .onKeyEvent { ev ->
-                if (clipOpen || shareMoment != null) return@onKeyEvent false
+                if (inPip || clipOpen || shareMoment != null) return@onKeyEvent false
                 if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
                 val rep = ev.nativeKeyEvent.repeatCount
                 when (ev.key) {
@@ -1686,12 +1877,12 @@ fun PlayerOverlay(
             )
         }
 
-        if (buffering && error == null && !clipActive && shareMoment == null) {
+        if (buffering && error == null && !clipActive && shareMoment == null && !inPip) {
             androidx.compose.material3.CircularProgressIndicator(color = Gold, modifier = Modifier.align(Alignment.Center).size(44.dp))
         }
 
         // Indicador de segurar-para-acelerar: topo central, como na referência ("1,5x ⏩").
-        if (boosting && !clipOpen && shareMoment == null) {
+        if (boosting && !clipOpen && shareMoment == null && !inPip) {
             Row(
                 Modifier.align(Alignment.TopCenter)
                     .windowInsetsPadding(WindowInsets.displayCutout)
@@ -1710,7 +1901,7 @@ fun PlayerOverlay(
 
         if (!req.ageRating.isNullOrBlank()) {
             AnimatedVisibility(
-                visible = ratingOn && !locked && panel == null && !creditsVisible && !clipOpen && shareMoment == null,
+                visible = ratingOn && !locked && panel == null && !creditsVisible && !clipOpen && shareMoment == null && !inPip,
                 modifier = Modifier.align(Alignment.TopStart),
             ) {
                 RatingCard(req.ageRating!!, Modifier.windowInsetsPadding(WindowInsets.displayCutout).padding(start = 28.dp, top = 24.dp))
@@ -1729,7 +1920,7 @@ fun PlayerOverlay(
         val chrome by animateFloatAsState(if (seeking) 0f else 1f, tween(160), label = "chrome")
         val scrubDim by animateFloatAsState(if (seeking) 0.92f else 0f, tween(180), label = "scrubDim")
 
-        AnimatedVisibility(visible = visible && !locked && panel == null && error == null && !clipOpen && shareMoment == null, modifier = Modifier.fillMaxSize()) {
+        AnimatedVisibility(visible = visible && !locked && panel == null && error == null && !clipOpen && shareMoment == null && !inPip, modifier = Modifier.fillMaxSize()) {
             Box(
                 Modifier.fillMaxSize()
                     .background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.65f), 0.3f to Color.Transparent, 0.65f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.85f)))
@@ -1891,7 +2082,7 @@ fun PlayerOverlay(
         }
 
         // Duplo toque com os controles escondidos: só o indicador de ±10 s.
-        if (burstOn && !visible && !locked && panel == null && error == null && !clipOpen && shareMoment == null) {
+        if (burstOn && !visible && !locked && panel == null && error == null && !clipOpen && shareMoment == null && !inPip) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 SeekBurst(
                     icon = if (burstRight) "forward" else "replay",
@@ -1904,7 +2095,7 @@ fun PlayerOverlay(
         }
 
         // painéis
-        if (!clipOpen && shareMoment == null) panel?.let { p ->
+        if (!clipOpen && shareMoment == null && !inPip) panel?.let { p ->
             when (p) {
                 "lang" -> LangPanel(
                     tracks = tracks,
@@ -1954,7 +2145,7 @@ fun PlayerOverlay(
             }
         }
 
-        if (!clipOpen && shareMoment == null) error?.let { msg ->
+        if (!clipOpen && shareMoment == null && !inPip) error?.let { msg ->
             Column(
                 Modifier.align(Alignment.Center).padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1970,7 +2161,7 @@ fun PlayerOverlay(
 
         // Tela de bloqueio em dois estágios: o primeiro toque expande o círculo branco
         // em uma pílula e o segundo desbloqueia os controles.
-        if (locked && !clipOpen && shareMoment == null) {
+        if (locked && !clipOpen && shareMoment == null && !inPip) {
             LockScreen(
                 rating = req.ageRating,
                 shown = lockUiVisible,
@@ -2004,7 +2195,7 @@ fun PlayerOverlay(
         }
 
         // Transmissão para a TV: cobre o player local e controla o vídeo na TV.
-        if (Cast.connected) {
+        if (Cast.connected && !inPip) {
             CastingPanel(
                 fallbackTitle = req.title,
                 onWatchHere = {
@@ -2022,7 +2213,7 @@ fun PlayerOverlay(
         // Editor de recorte por cima do player reduzido (e da tela de bloqueio, se houver).
         // Entra/sai deslizando de baixo com fade, acompanhando a abertura a partir do player.
         AnimatedVisibility(
-            visible = clipOpen && shareMoment == null,
+            visible = clipOpen && shareMoment == null && !inPip,
             enter = slideInVertically(tween(Motion.EnterMs, easing = Motion.Push)) { it / 5 } +
                 fadeIn(tween(Motion.FadeInMs, easing = Motion.Decel)),
             exit = slideOutVertically(tween(Motion.ExitMs, easing = Motion.Pop)) { it / 6 } +
@@ -2041,7 +2232,7 @@ fun PlayerOverlay(
 
         // Tela de compartilhar momento, por cima de tudo.
         AnimatedVisibility(
-            visible = shareMoment != null,
+            visible = shareMoment != null && !inPip,
             enter = slideInVertically(tween(Motion.EnterMs, easing = Motion.Push)) { it / 7 } +
                 fadeIn(tween(Motion.FadeInMs, easing = Motion.Decel)),
             exit = slideOutVertically(tween(Motion.ExitMs, easing = Motion.Pop)) { it / 9 } +
@@ -3070,6 +3261,46 @@ private fun LangRow(label: String, selected: Boolean, modifier: Modifier = Modif
         Box(Modifier.width(40.dp)) { if (selected) LIcon("check", Color.White, 26.dp, stroke = 2.4f) }
         Text(label, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = if (selected) Color.White else Color(0xFFB0B0B6))
     }
+}
+
+/** Alvo fixo que repassa os comandos da sessão de mídia ao player atual. */
+private class MediaControlTarget : PlaybackMedia.Controls {
+    var onPlay: () -> Unit = {}
+    var onPause: () -> Unit = {}
+    var onToggle: () -> Unit = {}
+    var onNext: () -> Unit = {}
+    var onStop: () -> Unit = {}
+    var onSeekTo: (Long) -> Unit = {}
+    override fun play() = onPlay()
+    override fun pause() = onPause()
+    override fun toggle() = onToggle()
+    override fun next() = onNext()
+    override fun stop() = onStop()
+    override fun seekTo(positionMs: Long) = onSeekTo(positionMs)
+}
+
+/** Converte a arte carregada pelo Coil em Bitmap pequeno para a notificação/sessão. */
+private fun drawableToBitmap(drawable: Drawable?): Bitmap? {
+    if (drawable == null) return null
+    if (drawable is BitmapDrawable) return drawable.bitmap
+    val w = drawable.intrinsicWidth.takeIf { it > 0 }?.coerceAtMost(512) ?: 256
+    val h = drawable.intrinsicHeight.takeIf { it > 0 }?.coerceAtMost(512) ?: 256
+    return try {
+        val bmp = Bitmap.createBitmap(w.coerceAtLeast(1), h.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.draw(canvas)
+        bmp
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+/** Proporção segura para a janela flutuante (PiP aceita entre ~1:2,39 e ~2,39:1). */
+private fun pipRational(aspect: Float): Rational {
+    if (!aspect.isFinite() || aspect <= 0f) return Rational(16, 9)
+    val clamped = aspect.coerceIn(0.5f, 2.35f)
+    return Rational((clamped * 1000f).roundToInt().coerceAtLeast(1), 1000)
 }
 
 /** Sobe pelos contextos embrulhados até encontrar a Activity. */

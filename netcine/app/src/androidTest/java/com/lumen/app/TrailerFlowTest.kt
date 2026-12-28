@@ -488,6 +488,41 @@ class TrailerFlowTest {
     }
 
     @Test
+    fun fastRoundFindsOfficialYouTubeDubbedAfterSlowPage() = runBlocking {
+        val name = "Rede Lenta Teste"
+        // 3 s: acima do timeout antigo de 2,5 s e dentro do prazo real da página mobile.
+        fake.youTubeSearchDelayMs = 3_000L
+        fake.onSearch = {
+            listOf(
+                FakeVideo(
+                    id = "orig-slow", title = "$name Trailer Oficial",
+                    language = "en", owner = "Filmow", verified = true, views = 60L,
+                ),
+            )
+        }
+        fake.onYouTubeSearch = { q ->
+            if (!q.contains("dublado", ignoreCase = true)) null else youTubeSearchHtml(
+                listOf(
+                    FakeYouTubeVideo(
+                        id = "slow-yt-dub",
+                        title = "$name | Trailer Oficial Dublado",
+                        owner = "Netflix Brasil",
+                        channelId = "UCc1l5mTmAv2GC_PXrBpqyKQ",
+                        length = "2:05",
+                    ),
+                ),
+            )
+        }
+        val m = metaFor(name, 34)
+        vm.loadTrailer(m, fast = true)
+        val c = clipOf(m)
+        assertNotNull(c)
+        assertEquals("yt:slow-yt-dub", c!!.id)
+        assertTrue(c.audioPtBr)
+        assertTrue(TrailerPolicy.isDubbed(c))
+    }
+
+    @Test
     fun fastRoundFindsOfficialDailymotionDubbedWithTypo() = runBlocking {
         val name = "Dragon Ball Super: Super Hero"
         fake.onSearch = {

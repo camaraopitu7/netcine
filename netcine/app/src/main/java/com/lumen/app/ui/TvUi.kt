@@ -948,27 +948,12 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                         fit = Artwork.isChannel(m) || m.background.isNullOrBlank(),
                         plainDark = Artwork.isChannel(m),
                     )
-                    if (activeClip == null) {
-                        if (quickPending) {
-                            CircularProgressIndicator(
-                                color = Color.White.copy(alpha = 0.85f),
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.align(Alignment.Center).size(30.dp),
-                            )
-                        } else {
-                            Text(
-                                "Tentar trailer",
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .background(Color(0xCC1B1B1B))
-                                    .bounceClick { vm.retryTrailer(m) }
-                                    .padding(horizontal = 22.dp, vertical = 12.dp),
-                            )
-                        }
+                    if (activeClip == null && quickPending) {
+                        CircularProgressIndicator(
+                            color = Color.White.copy(alpha = 0.85f),
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.align(Alignment.Center).size(30.dp),
+                        )
                     }
                     if (trailerOn && activeClip != null) {
                         Box(Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f / 9f)) {
