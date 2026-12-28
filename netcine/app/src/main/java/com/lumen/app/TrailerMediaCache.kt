@@ -106,27 +106,33 @@ object TrailerMediaCache {
     }
 
     private suspend fun prefetchInternal(c: SimpleCache, stream: TrailerStream): Boolean {
-        if (!stream.hls) {
-            warmProgressive(c, stream)
+        val started = System.currentTimeMillis()
+        try {
+            if (!stream.hls) {
+                warmProgressive(c, stream)
+                return true
+            }
+            val first = readText(c, stream, stream.url, MAX_PLAYLIST_BYTES) ?: return false
+            val plan = TrailerPrefetchPlan.parse(first, stream.url)
+            if (plan.isMaster) {
+                // Playlist de vídeo e de áudio são independentes: abre as duas em
+                // paralelo (um RTT a menos antes de baixar os primeiros segmentos).
+                val lists = listOfNotNull(plan.variantUrl, plan.audioPlaylistUrl).distinct()
+                coroutineScope {
+                    lists.map { listUrl ->
+                        async {
+                            val text = readText(c, stream, listUrl, MAX_PLAYLIST_BYTES) ?: return@async
+                            warmMedia(c, stream, TrailerPrefetchPlan.parse(text, listUrl))
+                        }
+                    }.awaitAll()
+                }
+            } else {
+                warmMedia(c, stream, plan)
+            }
             return true
+        } finally {
+            PerfMetrics.record("trailer.prefetch_ms", System.currentTimeMillis() - started)
         }
-        val first = readText(c, stream, stream.url, MAX_PLAYLIST_BYTES) ?: return false
-        val plan = TrailerPrefetchPlan.parse(first, stream.url)
-        if (plan.isMaster) {
-            plan.variantUrl?.let { variant ->
-                readText(c, stream, variant, MAX_PLAYLIST_BYTES)?.let { text ->
-                    warmMedia(c, stream, TrailerPrefetchPlan.parse(text, variant))
-                }
-            }
-            plan.audioPlaylistUrl?.let { audioUrl ->
-                readText(c, stream, audioUrl, MAX_PLAYLIST_BYTES)?.let { text ->
-                    warmMedia(c, stream, TrailerPrefetchPlan.parse(text, audioUrl))
-                }
-            }
-        } else {
-            warmMedia(c, stream, plan)
-        }
-        return true
     }
 
     private suspend fun warmMedia(c: SimpleCache, stream: TrailerStream, plan: TrailerPrefetchPlan.Plan) {
@@ -202,7 +208,7 @@ object TrailerMediaCache {
                     try {
                         src.open(spec(url))
                         val out = ByteArrayOutputStream()
-                        val buf = ByteArray(16 * 1024)
+                        val buf = ByteArray(64 * 1024)
                         while (out.size() < maxBytes) {
                             val n = src.read(buf, 0, minOf(buf.size, maxBytes - out.size()))
                             if (n <= 0) break
@@ -230,7 +236,7 @@ object TrailerMediaCache {
                     val src = sourceFactory(c, stream, headers).createDataSource()
                     try {
                         src.open(spec(url))
-                        val buf = ByteArray(16 * 1024)
+                        val buf = ByteArray(64 * 1024)
                         var total = 0
                         while (total < limit) {
                             val n = src.read(buf, 0, minOf(buf.size, limit - total))

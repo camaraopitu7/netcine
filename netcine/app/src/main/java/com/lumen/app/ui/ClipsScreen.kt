@@ -233,7 +233,7 @@ fun ClipsScreen(vm: AppViewModel) {
             val clip = vm.trailerClip(m)
             val ctl = remember(m.id) { TrailerController() }
             var shown by remember(m.id, clip?.id) { mutableStateOf(false) }
-            val cover by animateFloatAsState(if (shown) 0f else 1f, tween(260), label = "cover")
+            val cover by animateFloatAsState(if (shown) 0f else 1f, tween(Motion.FadeInMs, easing = Motion.Decel), label = "cover")
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 // Vídeo em tela cheia (cortando as sobras) e capa com zoom lento
                 // enquanto o endereço do trailer ainda é resolvido.

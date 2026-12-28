@@ -21,7 +21,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.lumen.app.AppPrefs
 import com.lumen.app.ProfilePrefs
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -539,13 +538,13 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     }
     // A capa já aparece enquanto a abertura ainda está saindo: nada de tela preta.
     LaunchedEffect(banners.isNotEmpty()) {
-        if (banners.isNotEmpty()) bannerIn.animateTo(1f, tween(700, easing = EaseOut))
+        if (banners.isNotEmpty()) bannerIn.animateTo(1f, tween(560, easing = EaseOut))
     }
     val textIn = remember { Animatable(0f) }
     LaunchedEffect(banners.isNotEmpty(), start) {
         if (banners.isNotEmpty()) {
             if (!start) delay(250)
-            textIn.animateTo(1f, tween(650, easing = EaseOut))
+            textIn.animateTo(1f, tween(520, easing = EaseOut))
         }
     }
     // Cada capa troca um pouco mais rápido que antes, mantendo a passagem suave.
@@ -564,6 +563,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         Modifier
             .fillMaxSize()
             .then(if (BuildConfig.TV) Modifier.focusProperties { canFocus = false } else Modifier)
+            .then(if (BuildConfig.TV) Modifier.tvFocusGate(switching != null) else Modifier)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { /* bloqueia o que está por baixo */ },
     ) {
         val density = LocalDensity.current
@@ -589,11 +589,11 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                         Box(Modifier.fillMaxSize().graphicsLayer { alpha = bannerIn.value }) {
                             Crossfade(
                                 targetState = banners[idx.coerceIn(0, banners.size - 1)],
-                                animationSpec = tween(1100, easing = FastOutSlowInEasing),
+                                animationSpec = tween(650, easing = Motion.Decel),
                                 label = "capa",
                             ) { m ->
                                 val zoom = remember(m.id) { Animatable(1f) }
-                                LaunchedEffect(m.id) { zoom.animateTo(1.085f, tween(5600, easing = LinearEasing)) }
+                                LaunchedEffect(m.id) { zoom.animateTo(1.085f, tween(5200, easing = LinearEasing)) }
                                 Box(Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.value; scaleY = zoom.value }) {
                                     RemoteBanner(m, vm.title(m), Modifier.fillMaxSize())
                                 }
@@ -674,7 +674,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
             if (banners.isNotEmpty()) {
                 Crossfade(
                     targetState = banners[idx.coerceIn(0, banners.size - 1)],
-                    animationSpec = tween(700, easing = FastOutSlowInEasing),
+                    animationSpec = tween(420, easing = Motion.Decel),
                     modifier = Modifier.graphicsLayer { alpha = textIn.value },
                     label = "titulo",
                 ) { m ->
@@ -706,7 +706,7 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
             }
             Crossfade(
                 targetState = editing,
-                animationSpec = tween(320, easing = FastOutSlowInEasing),
+                animationSpec = tween(240, easing = Motion.Decel),
                 modifier = Modifier.graphicsLayer {
                     alpha = ((intro.value - 0.2f) / 0.5f).coerceIn(0f, 1f)
                 },
@@ -800,8 +800,8 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         // ---- tela "Editar perfil", por cima de tudo
         AnimatedVisibility(
             visible = editTarget != null,
-            enter = slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(260)),
-            exit = slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } + fadeOut(tween(220)),
+            enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it / 5 } + fadeIn(tween(Motion.FadeInMs, easing = Motion.Decel)),
+            exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it / 5 } + fadeOut(tween(Motion.FadeOutMs)),
         ) {
             shownEdit?.let { n ->
                 key(n, editPin) {
@@ -817,8 +817,8 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         // ---- criar perfil novo (tela cheia, igual editar perfil)
         AnimatedVisibility(
             visible = createNew,
-            enter = slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(260)),
-            exit = slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 5 } + fadeOut(tween(220)),
+            enter = slideInHorizontally(tween(Motion.EnterMs, easing = Motion.Push)) { it / 5 } + fadeIn(tween(Motion.FadeInMs, easing = Motion.Decel)),
+            exit = slideOutHorizontally(tween(Motion.ExitMs, easing = Motion.Pop)) { it / 5 } + fadeOut(tween(Motion.FadeOutMs)),
         ) {
             if (createNew) {
                 EditProfileScreen(

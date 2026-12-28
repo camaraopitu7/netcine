@@ -3167,12 +3167,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             clipFeed.forEach { rememberMeta(it) }
 
             var lastPublishAt = 0L
+            var flushJob: kotlinx.coroutines.Job? = null
             fun publish(force: Boolean = false) {
                 if (seq != clipSeq) return
                 val now = System.currentTimeMillis()
                 // Primeiros itens entram rápido; depois agrupa para não engasgar a rolagem.
                 val interval = if (clipFeed.size < 8) 150L else 400L
-                if (!force && clipFeed.isNotEmpty() && now - lastPublishAt < interval) return
+                if (!force && clipFeed.isNotEmpty() && now - lastPublishAt < interval) {
+                    // Confirmação chegou logo depois de uma publicação: agenda o
+                    // fechamento do lote em vez de esperar a fila inteira de sondagens.
+                    if (flushJob?.isActive != true) {
+                        val wait = (interval - (now - lastPublishAt)).coerceAtLeast(16L)
+                        flushJob = launch {
+                            delay(wait)
+                            publish(force = true)
+                        }
+                    }
+                    return
+                }
                 lastPublishAt = now
                 val out = clipFeed.toMutableList()
                 var added = false
@@ -3205,7 +3217,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             coroutineScope {
-                val sem = Semaphore(6)
+                // Sondagem inicial mais enxuta: três títulos por vez deixam o
+                // primeiro clipe (e os seguintes) prontos sem saturar a rede com
+                // dezenas de buscas simultâneas; o feed continua crescendo depois.
+                val sem = Semaphore(3)
                 toProbe.map { idx ->
                     val m = candidates[idx]
                     val mKey = candidateKeys[idx]

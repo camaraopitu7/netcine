@@ -1,0 +1,17 @@
+# Perfil de inicialização (layout de DEX): caminho da abertura até a primeira tela
+# (Splash/abertura -> escolha de perfil e capas). Mantido enxuto de propósito.
+HSPLcom/lumen/app/MainActivity;->**(**)
+HSPLcom/lumen/app/NetcineApp;->**(**)
+HSPLcom/lumen/app/AppViewModel;->**(**)
+HSPLcom/lumen/app/ui/ProfilePickerKt;->**(**)
+HSPLcom/lumen/app/ui/ProfileIntroKt;->**(**)
+HSPLcom/lumen/app/ui/ProfileIntroTimeline;->**(**)
+HSPLcom/lumen/app/ui/SplashScreenKt;->**(**)
+HSPLcom/lumen/app/ui/Motion;->**(**)
+HSPLcom/lumen/app/ProfilePrefs;->**(**)
+HSPLcom/lumen/app/ProfileDirectory;->**(**)
+HSPLcom/lumen/app/Artwork;->**(**)
+HSPLandroidx/activity/ComponentActivity;->**(**)
+HSPLandroidx/compose/runtime/**->**(**)
+HSPLandroidx/compose/ui/platform/**->**(**)
+HSPLcoil/**->**(**)

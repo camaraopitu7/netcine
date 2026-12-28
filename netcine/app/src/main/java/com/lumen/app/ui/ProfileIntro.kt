@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -296,6 +297,9 @@ fun ProfileIntroHost(controller: ProfileIntroController, modifier: Modifier = Mo
     BoxWithConstraints(
         modifier
             .fillMaxSize()
+            // Na TV, nenhuma tecla do controle remoto chega à tela de baixo enquanto o
+            // avatar viaja (setas, OK e voltar ficam retidos na camada da animação).
+            .then(if (BuildConfig.TV) Modifier.onPreviewKeyEvent { true } else Modifier)
             // Bloqueia toques na tela de baixo durante a animação.
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },

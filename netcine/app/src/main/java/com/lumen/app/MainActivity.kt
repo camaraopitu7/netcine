@@ -248,6 +248,15 @@ class MainActivity : ComponentActivity() {
 fun NetcineRoot(vm: AppViewModel) {
     // Uma única animação de entrada/troca de perfil para o app inteiro (celular e TV).
     val profileIntro = remember { ProfileIntroController() }
+    // Marca de tempo até o primeiro quadro da interface (fica no Logcat como NetcinePerf).
+    LaunchedEffect(Unit) {
+        runCatching {
+            PerfMetrics.record(
+                "startup.first_frame_ms",
+                android.os.SystemClock.uptimeMillis() - android.os.Process.getStartUptimeMillis(),
+            )
+        }
+    }
     CompositionLocalProvider(LocalProfileIntro provides profileIntro) {
     Surface(color = Color.Black, contentColor = Snow, modifier = Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize()) {
@@ -345,7 +354,7 @@ fun NetcineRoot(vm: AppViewModel) {
                 )
             }
 
-            AnimatedVisibility(visible = splash, exit = fadeOut(tween(360))) {
+            AnimatedVisibility(visible = splash, exit = fadeOut(tween(300))) {
                 SplashScreen(onHandoff = { handoff = true }) { splash = false }
             }
 
@@ -419,7 +428,11 @@ private fun MainContent(vm: AppViewModel) {
     ImeBackHandler(enabled = !playerVisible && !vm.preparing && detail == null && !vm.notifOpen && vm.dlSub == null && !vm.downloadsOpen && vm.tab != 0 && vm.page == null && !searchHasText && !vm.showProfileSheet) { vm.goBackTab() }
 
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    val intro = LocalProfileIntro.current
+    Box(
+        Modifier.fillMaxSize().background(Color.Black)
+            .then(if (BuildConfig.TV) Modifier.tvFocusGate(intro.active) else Modifier),
+    ) {
         // Ao abrir um título ou os Downloads, a tela de trás recua um pouco para a
         // esquerda (profundidade) e volta suave ao fechar.
         val depth by animateFloatAsState(
@@ -500,8 +513,8 @@ private fun MainContent(vm: AppViewModel) {
         // Na televisão vira a faixa lateral fixa, feita para o controle remoto.
         AnimatedVisibility(
             visible = !(vm.tab == 3 && vm.page != null),
-            enter = fadeIn(tween(160)),
-            exit = fadeOut(tween(120)),
+            enter = fadeIn(tween(Motion.FadeInMs)),
+            exit = fadeOut(tween(Motion.FadeOutMs)),
             modifier = Modifier.align(if (BuildConfig.TV) Alignment.TopCenter else Alignment.BottomCenter),
         ) {
             if (BuildConfig.TV) TvTopBar(vm, Modifier.tvFocusGate(behind)) else NetcineNavBar(vm, Modifier)
@@ -639,9 +652,9 @@ private fun ProfileSheetHost(vm: AppViewModel, onDismiss: () -> Unit) {
         visible = vm.showProfileSheet,
         modifier = if (BuildConfig.TV) Modifier.tvFocusGate(!vm.showProfileSheet) else Modifier,
         enter = if (vm.profileSheetInstant) EnterTransition.None
-        else fadeIn(tween(180)) + slideInVertically(tween(Motion.EnterMs, easing = Motion.Push)) { it },
+        else fadeIn(tween(Motion.FadeInMs)) + slideInVertically(tween(Motion.EnterMs, easing = Motion.Push)) { it },
         exit = if (intro.active) ExitTransition.None
-        else fadeOut(tween(180)) + slideOutVertically(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
+        else fadeOut(tween(Motion.FadeInMs)) + slideOutVertically(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
     ) {
         ProfileSheet(vm, onDismiss)
     }
@@ -672,8 +685,8 @@ private fun ToastHost(vm: AppViewModel) {
     }
     AnimatedVisibility(
         visible = msg != null,
-        enter = fadeIn(tween(Motion.FadeInMs, easing = Motion.Decel)) + slideInVertically(tween(300, easing = Motion.Push)) { it / 2 },
-        exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { it / 2 },
+        enter = fadeIn(tween(Motion.FadeInMs, easing = Motion.Decel)) + slideInVertically(tween(Motion.EnterMs, easing = Motion.Push)) { it / 2 },
+        exit = fadeOut(tween(Motion.FadeOutMs)) + slideOutVertically(tween(Motion.ExitMs, easing = Motion.Pop)) { it / 2 },
     ) {
         Box(Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = 104.dp), contentAlignment = Alignment.BottomCenter) {
             Text(
@@ -720,7 +733,7 @@ private fun RowScope.NavItem(vm: AppViewModel, index: Int, label: String, icon: 
     val selected = vm.tab == index
     val sel = animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = tween(260, easing = Motion.Decel),
+        animationSpec = tween(Motion.ExitMs + 20, easing = Motion.Decel),
         label = "nav",
     )
     // A pílula da aba ativa e o alpha dos ícones/textos são lidos só no desenho

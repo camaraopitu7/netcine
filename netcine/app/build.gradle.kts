@@ -212,6 +212,9 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
 
     implementation("androidx.activity:activity-compose:1.9.3")
+    // Instala o perfil base (assets/dexopt/baseline.prof) já no primeiro uso em
+    // aparelhos antigos; do Android 9 em diante o sistema também compila no install.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
 
