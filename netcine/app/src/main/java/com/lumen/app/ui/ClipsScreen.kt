@@ -95,6 +95,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun ClipsScreen(vm: AppViewModel) {
     val u = vm.user ?: return
+    // O feed curado só é montado quando esta aba abre (a Home não espera por trailers).
+    LaunchedEffect(Unit) { vm.ensureClipFeed() }
     // Sem teto fixo: o feed cresce conforme os trailers são confirmados e a
     // paginação acompanha a lista inteira (o próximo clipe já vem pré-aquecido).
     val picks = remember(vm.clipFeed) {

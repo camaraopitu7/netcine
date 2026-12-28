@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
@@ -76,6 +77,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,6 +97,7 @@ import com.lumen.app.BuildConfig
 import com.lumen.app.HomeRow
 import com.lumen.app.Meta
 import com.lumen.app.ParentalPolicy
+import com.lumen.app.R
 import com.lumen.app.PinResult
 import com.lumen.app.SearchRank
 import com.lumen.app.genrePt
@@ -188,6 +191,53 @@ private fun bannerQuality(m: Meta): Int {
     return s
 }
 
+/**
+ * Capas conhecidas para o topo da escolha de perfis quando os catálogos ainda não
+ * chegaram (instalação limpa, onboarding ou abertura offline): arte larga do
+ * MetaHub, logotipo do MetaHub e pôster do TMDB dos mesmos títulos da capa.
+ */
+private data class FallbackBanner(
+    val id: String,
+    val type: String,
+    val name: String,
+    val year: String,
+    val genres: List<String>,
+    val poster: String,
+)
+
+private val FALLBACK_BANNERS = listOf(
+    FallbackBanner("tt21357150", "movie", "Vingadores: Doutor Destino", "2026", listOf("Action", "Adventure", "Science Fiction"), "aSzeVbyyU65420A1646YfHcf6Zt.jpg"),
+    FallbackBanner("tt22084616", "movie", "Homem-Aranha: Um Novo Dia", "2026", listOf("Action", "Adventure", "Science Fiction"), "x0nvYzQpyJc5pdT9lMnkMuYAg0O.jpg"),
+    FallbackBanner("tt1160419", "movie", "Duna", "2021", listOf("Science Fiction", "Adventure"), "uzERcfV2rSHNhW5eViQiO9hNiA7.jpg"),
+    FallbackBanner("tt0241527", "movie", "Harry Potter e a Pedra Filosofal", "2001", listOf("Adventure", "Fantasy"), "4rtsbE9aQ1qw4gv7yYwaNYfWFoS.jpg"),
+    FallbackBanner("tt6263850", "movie", "Deadpool & Wolverine", "2024", listOf("Action", "Comedy", "Science Fiction"), "cJFqqiDYprqExaXatu4AaoMzDG2.jpg"),
+    FallbackBanner("tt0371746", "movie", "Homem de Ferro", "2008", listOf("Action", "Science Fiction", "Adventure"), "mqN7RxojEiPoh3FTSTwOtwg7KAu.jpg"),
+    FallbackBanner("tt0388629", "series", "One Piece", "1999", listOf("Action", "Adventure", "Animation"), "9ltisibeD4gzqjM1AzmQwCdyirQ.jpg"),
+    FallbackBanner("tt1213218", "series", "Batman: Os Bravos e Destemidos", "2024", listOf("Animation", "Action", "Adventure"), "gTit8fYeQ0kp9FKFnsh9HQapbhT.jpg"),
+    FallbackBanner("tt9140560", "series", "WandaVision", "2021", listOf("Science Fiction", "Drama", "Mystery"), "8mAyDNSCZDiejPTm4lwgbztut7y.jpg"),
+    FallbackBanner("tt7631058", "series", "O Senhor dos Anéis: Os Anéis de Poder", "2022", listOf("Fantasy", "Drama", "Action"), "8FPCnfOftiLTHg5wnJxVdtlF8EN.jpg"),
+    FallbackBanner("tt1399103", "movie", "Transformers: O Lado Oculto da Lua", "2011", listOf("Action", "Science Fiction", "Adventure"), "1B1o592zAr0pny4qPGceT56Ug2m.jpg"),
+    FallbackBanner("tt27419420", "movie", "Street Fighter", "2026", listOf("Action", "Adventure"), "yxLlhLztByJ7vQA8PzaCLtSh77G.jpg"),
+)
+
+internal fun fallbackBanners(day: Long): List<Meta> {
+    val base = FALLBACK_BANNERS.map { b ->
+        Meta(
+            id = b.id,
+            type = b.type,
+            name = b.name,
+            poster = "https://image.tmdb.org/t/p/w500/${b.poster}",
+            background = "https://live.metahub.space/background/medium/${b.id}/img",
+            logo = "https://images.metahub.space/logo/medium/${b.id}/img",
+            releaseInfo = b.year,
+            genres = b.genres,
+        )
+    }
+    // Varia a ordem ao longo do dia para não abrir sempre com o mesmo título.
+    val shift = ((day % base.size) + base.size).toInt() % base.size
+    return base.drop(shift) + base.take(shift)
+}
+
 internal fun pickBanners(rows: List<HomeRow>, day: Long): List<Meta> {
     fun key(m: Meta) = SearchRank.norm(m.name).ifEmpty { m.id }
     fun daily(m: Meta): Long = ((m.id.hashCode().toLong() * 31 + day) * 2654435761L) and 0xffffL
@@ -223,7 +273,11 @@ internal fun pickBanners(rows: List<HomeRow>, day: Long): List<Meta> {
             listOf("tv aberta", "band ", "globo", "record", "sbt", "canal ", "sex madness", "star odyssey").any { l.contains(it) }
         })
     }
-    return choose(loose)
+    val pickedLoose = choose(loose)
+    if (pickedLoose.isNotEmpty()) return pickedLoose
+    // Último recurso: capas conhecidas (arte oficial dos mesmos títulos da capa)
+    // para o topo nunca abrir vazio em instalação limpa ou offline.
+    return fallbackBanners(day)
 }
 
 /**
@@ -293,6 +347,39 @@ internal fun updateBannerStore(ctx: Context, rows: List<HomeRow>) {
         val picked = pickBanners(rows, System.currentTimeMillis() / 86_400_000L)
         if (picked.isNotEmpty()) BannerStore.save(ctx, picked)
     }
+}
+
+/**
+ * Capa remota que só aparece quando a imagem carrega de fato (fade suave).
+ * Enquanto ela não chega — ou se todas as fontes falharem — a arte local de
+ * reserva continua visível por baixo, sem buraco preto no topo.
+ */
+@Composable
+private fun RemoteBanner(m: Meta, name: String, modifier: Modifier = Modifier) {
+    val chain = remember(m.id, m.background, m.poster) {
+        Artwork.chain(m.background, m.poster, m.id, "background")
+    }
+    var idx by remember(m.id) { mutableIntStateOf(0) }
+    val alpha = remember(m.id) { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    val target = chain.getOrNull(idx) ?: return
+    val request = remember(target) {
+        ImageRequest.Builder(ctx).data(target).crossfade(false).build()
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = name,
+        contentScale = ContentScale.Crop,
+        alignment = Alignment.Center,
+        onSuccess = {
+            scope.launch { alpha.animateTo(1f, tween(460, easing = EaseOut)) }
+        },
+        onError = {
+            if (idx + 1 < chain.size) idx += 1
+        },
+        modifier = modifier.graphicsLayer { this.alpha = alpha.value },
+    )
 }
 
 /**
@@ -373,40 +460,58 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     // atualiza o que fica guardado para a próxima.
     val ctx = LocalContext.current
     val seed = remember { Random(System.nanoTime()) }
+    val day = remember { System.currentTimeMillis() / 86_400_000L }
     var idx by remember { mutableStateOf(0) }
     // Na televisão a tela de perfis é fundo preto liso: nada de capas atrás dos perfis.
-    var banners by remember { mutableStateOf(emptyList<Meta>()) }
+    // No celular começa já com as capas conhecidas (arte local + títulos), sem esperar
+    // catálogo nem internet: instalação limpa ou logo após o onboarding nunca fica preta.
+    val initial = remember(day) { fallbackBanners(day).shuffled(seed) }
+    var banners by remember { mutableStateOf(if (BuildConfig.TV) emptyList() else initial) }
+    var usingFallback by remember { mutableStateOf(!BuildConfig.TV) }
+    var storedChecked by remember { mutableStateOf(BuildConfig.TV) }
     // Ler e decodificar o JSON guardado fica fora da thread principal: a abertura não espera por ele.
     LaunchedEffect(Unit) {
         if (BuildConfig.TV) return@LaunchedEffect
+        // A arte local de reserva já está na tela; a abertura não precisa segurar a rede.
+        StartupGate.bannerReady = true
         val stored = withContext(Dispatchers.IO) { BannerStore.load(ctx) }
-        if (stored.isNotEmpty() && banners.isEmpty() && chosen == null) {
+        if (stored.isNotEmpty() && usingFallback && chosen == null) {
             banners = stored.shuffled(seed)
+            usingFallback = false
             idx = 0
         }
+        storedChecked = true
     }
-    // A escolha das capas varre todos os catálogos e normaliza URLs: fica fora da
-    // thread principal para não disputar CPU com a abertura e a primeira capa.
+    // A escolha das capas usa a lista pronta em memória e, quando o catálogo novo chega,
+    // atualiza as capas guardadas para a próxima abertura (fora da thread principal).
     val live by produceState<List<Meta>?>(initialValue = null, key1 = vm.homeRows) {
         value = if (BuildConfig.TV) emptyList() else withContext(Dispatchers.Default) {
             pickBanners(vm.homeRows, System.currentTimeMillis() / 86_400_000L)
         }
     }
-    // Sem nenhuma capa possível (TV ou catálogos sem arte larga), libera a abertura
-    // assim que a escolha termina; com capas, espera a primeira imagem carregar.
-    LaunchedEffect(banners.isEmpty(), live) {
-        val l = live
-        if (banners.isEmpty() && l != null && l.isEmpty()) StartupGate.bannerReady = true
-    }
-    LaunchedEffect(live) {
+    LaunchedEffect(live, storedChecked) {
+        if (!storedChecked) return@LaunchedEffect
         val l = live
         if (!BuildConfig.TV && l != null && l.isNotEmpty()) {
-            if (banners.isEmpty() && chosen == null) {
+            if ((banners.isEmpty() || usingFallback) && chosen == null) {
                 banners = l.shuffled(seed)
+                usingFallback = false
                 idx = 0
             }
-            // Gravar o JSON das capas é pequeno, mas não precisa rodar na thread da interface.
-            withContext(Dispatchers.IO) { BannerStore.save(ctx, l) }
+            if (!usingFallback) {
+                // Gravar o JSON das capas é pequeno, mas não precisa rodar na thread da interface.
+                withContext(Dispatchers.IO) { BannerStore.save(ctx, l) }
+            }
+        }
+    }
+    // Deixa as capas seguintes em cache para a troca ser instantânea, sem concorrer
+    // com a primeira imagem (que é pedida pela própria tela).
+    LaunchedEffect(banners.map { it.id }) {
+        if (BuildConfig.TV || banners.isEmpty()) return@LaunchedEffect
+        val loader = ctx.imageLoader
+        banners.forEach { m ->
+            val url = Artwork.chain(m.background, m.poster, m.id, "background").firstOrNull() ?: return@forEach
+            loader.enqueue(ImageRequest.Builder(ctx).data(url).crossfade(false).build())
         }
     }
 
@@ -455,22 +560,32 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
         val panelFrac = if (maxHeight > 0.dp) ((maxHeight - panelH) / maxHeight).coerceIn(0.25f, 0.85f) else 0.68f
 
         // ---- capa do topo
-        if (banners.isNotEmpty()) {
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = bannerIn.value * uiAlpha.value }) {
-                Crossfade(
-                    targetState = banners[idx.coerceIn(0, banners.size - 1)],
-                    animationSpec = tween(900, easing = FastOutSlowInEasing),
-                    label = "capa",
-                ) { m ->
-                    val zoom = remember { Animatable(1f) }
-                    LaunchedEffect(Unit) { zoom.animateTo(1.085f, tween(5600, easing = LinearEasing)) }
-                    Box(Modifier.fillMaxWidth().fillMaxHeight(0.8f).clipToBounds()) {
-                        Box(Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.value; scaleY = zoom.value }) {
-                            Cover(
-                                m.background ?: m.poster, vm.title(m), Modifier.fillMaxSize(),
-                                fallbackUrl = m.poster, id = m.id, kind = "background",
-                                onLoaded = { StartupGate.bannerReady = true },
-                            )
+        // No celular a arte local de reserva fica sempre visível no topo (nunca preto);
+        // as capas remotas entram por cima com fade assim que carregam, girando a cada
+        // poucos segundos. Na TV o fundo continua preto liso.
+        if (!BuildConfig.TV) {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = uiAlpha.value }) {
+                Box(Modifier.fillMaxWidth().fillMaxHeight(0.8f).clipToBounds()) {
+                    Image(
+                        painter = painterResource(R.drawable.picker_fallback),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (banners.isNotEmpty()) {
+                        Box(Modifier.fillMaxSize().graphicsLayer { alpha = bannerIn.value }) {
+                            Crossfade(
+                                targetState = banners[idx.coerceIn(0, banners.size - 1)],
+                                animationSpec = tween(1100, easing = FastOutSlowInEasing),
+                                label = "capa",
+                            ) { m ->
+                                val zoom = remember(m.id) { Animatable(1f) }
+                                LaunchedEffect(m.id) { zoom.animateTo(1.085f, tween(5600, easing = LinearEasing)) }
+                                Box(Modifier.fillMaxSize().graphicsLayer { scaleX = zoom.value; scaleY = zoom.value }) {
+                                    RemoteBanner(m, vm.title(m), Modifier.fillMaxSize())
+                                }
+                            }
                         }
                     }
                 }

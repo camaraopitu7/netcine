@@ -200,6 +200,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var clipsLoading by mutableStateOf(false); private set
     private var clipsJob: Job? = null
     private var clipsDeferred = false
+    // A curadoria dos Clipes (dezenas de buscas de trailers) só começa quando a aba abre.
+    private var clipsWanted = false
     private var clipSeq = 0L
     // Primeiros clipes cujo trailer/endereço/primeiros segundos já foram aquecidos ao montar o feed.
     private val clipPrewarmed = HashSet<String>()
@@ -251,10 +253,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         tabStack.add(tab)
         if (tabStack.size > 30) tabStack.removeAt(0)
         tab = index
-        // Aba de clipes: já deixa os três primeiros trailers, endereços e
-        // primeiros segundos em cache antes da tela abrir. Os seguintes entram
-        // pela janela de pré-carga da própria tela conforme a rolagem.
-        if (index == 1) warmClips(3)
+        // Aba de clipes: monta o feed só agora (não durante a abertura do perfil)
+        // e já deixa os três primeiros trailers, endereços e primeiros segundos
+        // em cache. Os seguintes entram pela janela de pré-carga da própria tela.
+        if (index == 1) {
+            ensureClipFeed()
+            warmClips(3)
+        }
         downloadsOpen = false
         page = null
         pageStack.clear()
@@ -1038,11 +1043,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Aquece os títulos (e algumas sinopses) de uma lista que acabou de chegar do catálogo. */
     private fun warmCatalogTranslations(items: List<Meta>) {
-        if (items.isNotEmpty()) ensureTitles(items.take(80))
+        // Só o topo de cada lista: o resto é traduzido sob demanda quando aparece na tela.
+        // Antes eram até 80 títulos e 48 sinopses por catálogo, o que enfileirava centenas
+        // de chamadas ao IMDb/Google e disputava rede e CPU com a abertura da Home.
+        if (items.isNotEmpty()) ensureTitles(items.take(24))
         val texts = ArrayList<String>()
-        items.take(36).forEach { m ->
+        items.take(12).forEach { m ->
             val d = Synopsis.short(m.description) ?: return@forEach
-            if (d.length <= 420 && texts.size < 48) texts += d
+            if (d.length <= 420 && texts.size < 16) texts += d
         }
         val todo = texts.distinct().filter { it !in trAsked && it !in trFailed && trMap[it] == null && Translator.cached(it) == null && Translator.looksEnglish(it) }
         queueOrWarmTranslations(todo)
@@ -2350,6 +2358,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         homeFeedJob = null
         clipsJob?.cancel()
         clipsDeferred = false
+        clipsWanted = false
         clipsLoading = false
         recs = emptyList()
         clipFeed = emptyList()
@@ -2989,8 +2998,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             recsBuiltFor = cur.name
             warmCatalogTranslations(recs)
             refreshHomePersonalization()
-            // Monta em segundo plano o feed de clipes curado (dublados primeiro).
-            refreshClipFeed(ranked, cur)
+            // O feed de clipes (dezenas de buscas de trailers) só é montado quando a aba
+            // Clipes abre; fazê-lo a cada entrada no perfil atrasava a rede da Home.
+            if (clipsWanted) refreshClipFeed(ranked, cur)
         }
     }
 
@@ -3024,7 +3034,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * clipe começar a tocar sem esperar a fila inteira. Sem teto de 30: o feed
      * cresce conforme os candidatos são confirmados.
      */
+    /** A aba Clipes abriu: monta o feed curado agora (não durante a abertura do perfil). */
+    fun ensureClipFeed() {
+        clipsWanted = true
+        val u = user ?: return
+        if (clipFeed.isNotEmpty() || clipsLoading) return
+        if (recs.isNotEmpty()) {
+            refreshClipFeed(recs, u)
+        } else if (homeRows.isNotEmpty()) {
+            refreshRecs(0, force = true)
+        } else {
+            reload()
+        }
+    }
+
     fun refreshClipFeed(ranked: List<Meta>, u: UserData) {
+        clipsWanted = true
         clipsJob?.cancel()
         clipsDeferred = false
         val seq = ++clipSeq
@@ -3149,6 +3174,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun retryClips() {
         val u = user
         if (u == null || homeRows.isEmpty()) { reload(); return }
+        clipsWanted = true
         refreshRecs(0, force = true)
     }
 

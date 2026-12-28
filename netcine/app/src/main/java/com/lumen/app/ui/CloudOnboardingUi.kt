@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,7 +52,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -69,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumen.app.AppViewModel
 import com.lumen.app.BuildConfig
+import com.lumen.app.R
 import com.lumen.app.cloud.CloudAccountLookup
 import com.lumen.app.cloud.CloudManager
 import com.lumen.app.cloud.CloudSession
@@ -77,8 +81,6 @@ import kotlinx.coroutines.delay
 /** Crédito discreto do desenvolvedor nas telas iniciais (nome do GitHub, sem @). */
 internal const val NC_DEV_CREDIT = "camaraopitu7"
 
-internal const val NC_WELCOME_TITLE = "Filmes, séries e muito mais, sem limites."
-internal const val NC_WELCOME_BODY = "Assista onde e quando quiser, direto no seu celular."
 internal const val NC_LOCAL_ONLY_TITLE = "Continuar sem conta?"
 internal const val NC_LOCAL_ONLY_BODY =
     "Sem uma conta, seus perfis, listas, histórico e preferências ficam salvos apenas neste " +
@@ -98,10 +100,10 @@ private enum class AuthScreen { Welcome, Email, Login, Create, ConfirmEmail, Loc
  *   criar senha → confirmação por link no e-mail quando o servidor exige confirmação.
  * - "Continuar sem conta" (abaixo do Google) abre uma confirmação explícita antes de
  *   seguir só com os dados locais.
- * - Com sessão vinda deste fluxo: se houver perfis locais, mostra a oferta/resultado de
- *   migração antes do seletor; sem perfis locais (instalação limpa/dados apagados),
- *   consulta os perfis da conta na nuvem e oferece restaurá-los antes do seletor.
- *   Sem perfis para restaurar (ou ao pular), segue para o seletor.
+ * - Com sessão vinda deste fluxo: segue direto para o seletor de perfis. Sem perfis
+ *   locais (instalação limpa/dados apagados), restaura automaticamente da nuvem os
+ *   perfis da conta antes de abrir o seletor, sem perguntar. A oferta de migração de
+ *   perfis locais continua disponível dentro da seção de conta no app.
  * - "Continuar sem conta" e a seta de voltar da tela de e-mail encerram o fluxo sem persistir
  *   dispensa: a cada abertura sem sessão o onboarding aparece de novo.
  */
@@ -143,7 +145,6 @@ private fun CloudAuthFlow(
     var confirmPassword by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
     val busy = cloud.busy
-    val hasLocalProfiles = vm.profiles.isNotEmpty()
     val context = LocalContext.current
     val emailFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
@@ -240,7 +241,6 @@ private fun CloudAuthFlow(
         Crossfade(targetState = screen, animationSpec = tween(220), label = "onboarding") { current ->
             when (current) {
                 AuthScreen.Welcome -> WelcomeStep(
-                    hasLocalProfiles = hasLocalProfiles,
                     onContinue = {
                         resetFields()
                         cloud.clearMessages()
@@ -487,81 +487,43 @@ internal fun PasswordResetGate(cloud: CloudManager) {
 
 @Composable
 private fun WelcomeStep(
-    hasLocalProfiles: Boolean,
     onContinue: () -> Unit,
 ) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp),
-    ) {
-        Spacer(Modifier.height(20.dp))
-        NetcineLogo(height = 30.dp)
-        Spacer(Modifier.height(64.dp))
-        Text(
-            text = "BEM-VINDO AO NETCINE",
-            color = Gold,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 2.4.sp,
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Image(
+            painter = painterResource(R.drawable.onboarding_cover),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.TopCenter,
+            modifier = Modifier.fillMaxSize(),
         )
-        Spacer(Modifier.height(12.dp))
-        Text(
-            text = NC_WELCOME_TITLE,
-            color = Color.White,
-            fontSize = 38.sp,
-            lineHeight = 42.sp,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = (-0.8).sp,
+        // Escurece o topo (logo) e o rodapé (botão) sem esconder a arte no centro.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.42f),
+                        0.22f to Color.Transparent,
+                        0.58f to Color.Transparent,
+                        0.80f to Color.Black.copy(alpha = 0.72f),
+                        1f to Color.Black,
+                    ),
+                ),
         )
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = NC_WELCOME_BODY,
-            color = Muted,
-            fontSize = 17.sp,
-            lineHeight = 24.sp,
-        )
-        Spacer(Modifier.height(30.dp))
-        WelcomeHighlight("Grátis e sem anúncios")
-        WelcomeHighlight("Perfis separados para cada pessoa")
-        WelcomeHighlight("Assista no celular e continue na TV")
-        Spacer(Modifier.height(36.dp))
-        OnboardingPrimaryButton(text = "Vamos lá", onClick = onContinue)
-        Spacer(Modifier.height(12.dp))
-        Text(
-            text = if (hasLocalProfiles) {
-                "Seus perfis e histórico deste aparelho continuam salvos. Entre para sincronizar."
-            } else {
-                "Na próxima tela você entra, cria sua conta ou continua sem conta."
-            },
-            color = Subtle,
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(64.dp))
-    }
-}
-
-@Composable
-private fun WelcomeHighlight(text: String) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 5.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Text(
-            text = "✓",
-            color = Gold,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(end = 10.dp),
-        )
-        Text(text, color = Muted, fontSize = 15.sp, lineHeight = 21.sp)
+        Column(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp),
+        ) {
+            Spacer(Modifier.height(20.dp))
+            NetcineLogo(height = 30.dp)
+            Spacer(Modifier.weight(1f))
+            OnboardingPrimaryButton(text = "Vamos lá", onClick = onContinue)
+            Spacer(Modifier.height(64.dp))
+        }
     }
 }
 
@@ -655,6 +617,23 @@ private fun EmailStep(
             onClick = onContinueWithoutAccount,
         )
         Spacer(Modifier.height(52.dp))
+    }
+}
+
+@Composable
+private fun WelcomeHighlight(text: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = "✓",
+            color = Gold,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(end = 10.dp),
+        )
+        Text(text, color = Muted, fontSize = 15.sp, lineHeight = 21.sp)
     }
 }
 
@@ -1090,183 +1069,54 @@ private fun CloudPostLoginGate(
 ) {
     val profilesLoaded = vm.profilesLoaded
     val hasLocalProfiles = vm.profiles.isNotEmpty()
-    val ready = cloud.migrationOfferReadyUid == session.uid && !cloud.migrationLoading
-    var seenResult by remember(session.uid) { mutableStateOf(false) }
-    var restoreFlow by remember(session.uid) { mutableStateOf(false) }
-    LaunchedEffect(cloud.migrationState) {
-        if (cloud.migrationState != null) seenResult = true
-    }
-    val state = cloud.migrationState
-    val candidates = cloud.migrationCandidates
-    val migrationError = cloud.migrationError
-    val restoreLoaded = cloud.restoreLoadedUid == session.uid
+    val uid = session.uid
+    val restoreLoaded = cloud.restoreLoadedUid == uid
+    var autoStarted by remember(uid) { mutableStateOf(false) }
 
-    // Sem perfis locais (instalação limpa ou dados apagados): consulta a conta na nuvem
-    // para oferecer a restauração antes de seguir para o seletor de perfis.
-    LaunchedEffect(profilesLoaded, hasLocalProfiles, session.emailVerified, session.uid) {
+    // Com sessão verificada, o login segue direto para o seletor de perfis. Só quando
+    // não existe nenhum perfil local (instalação limpa ou dados apagados) consulta a
+    // conta na nuvem e restaura os perfis automaticamente, sem tela de escolha.
+    LaunchedEffect(profilesLoaded, hasLocalProfiles, session.emailVerified, uid) {
         if (!profilesLoaded || !session.emailVerified) return@LaunchedEffect
-        if (!hasLocalProfiles) {
-            restoreFlow = true
-            cloud.loadRestoreProfiles()
-        }
+        if (hasLocalProfiles) onFinished() else cloud.loadRestoreProfiles()
     }
 
     LaunchedEffect(
         profilesLoaded,
-        restoreFlow,
         hasLocalProfiles,
         session.emailVerified,
+        uid,
         restoreLoaded,
         cloud.restoreLoading,
         cloud.restoring,
-        cloud.restoreError,
         cloud.restoreCandidates,
-        ready,
-        state,
-        candidates,
-        migrationError,
-        cloud.migrationOfferDismissed,
+        cloud.restoreError,
+        cloud.busy,
     ) {
-        if (!profilesLoaded) return@LaunchedEffect
-        if (!session.emailVerified) return@LaunchedEffect
-        if (restoreFlow || !hasLocalProfiles) {
-            if (cloud.restoring || cloud.restoreLoading) return@LaunchedEffect
-            if (!restoreLoaded) return@LaunchedEffect
-            if (cloud.restoreError != null) return@LaunchedEffect
-            // Todos restaurados ou a conta não tem perfis: segue para o seletor.
-            if (cloud.restoreCandidates.isEmpty()) onFinished()
+        if (!profilesLoaded || !session.emailVerified) return@LaunchedEffect
+        if (hasLocalProfiles) {
+            onFinished()
             return@LaunchedEffect
         }
-        if (!ready) return@LaunchedEffect
-        if (state != null) return@LaunchedEffect
-        if (cloud.migrationOfferDismissed || seenResult ||
-            (candidates.isEmpty() && migrationError == null)
-        ) {
-            onFinished()
+        if (cloud.restoreError != null) return@LaunchedEffect
+        if (cloud.restoring || cloud.restoreLoading || !restoreLoaded) return@LaunchedEffect
+        val candidates = cloud.restoreCandidates
+        if (candidates.isNotEmpty()) {
+            if (!autoStarted && !cloud.busy) {
+                autoStarted = true
+                cloud.restoreCloudProfiles(candidates.map { it.profileId })
+            }
+            return@LaunchedEffect
         }
-    }
-
-    if (profilesLoaded && !session.emailVerified) return
-
-    if (restoreFlow || (profilesLoaded && !hasLocalProfiles)) {
-        RestoreProfilesStep(vm, cloud, session, onFinished)
-        return
-    }
-
-    val busy = cloud.busy || cloud.migrating
-    BackHandler(enabled = !busy) {
-        cloud.dismissMigrationOffer()
         onFinished()
     }
-    OnboardingBackdrop {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) { NetcineLogo(height = 22.dp) }
-            Spacer(Modifier.height(32.dp))
-            Text(
-                text = "Sincronizar seus perfis?",
-                color = Color.White,
-                fontSize = 29.sp,
-                lineHeight = 33.sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = (-0.4).sp,
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "Sua conta foi conectada. Escolha os perfis deste aparelho que deseja enviar " +
-                    "para a nuvem ou pule para escolher um perfil.",
-                color = Muted,
-                fontSize = 15.sp,
-                lineHeight = 21.sp,
-            )
-            Spacer(Modifier.height(22.dp))
 
-            val loading = !profilesLoaded || (!ready && state == null && cloud.migrationLoading)
-            when {
-                loading -> {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 28.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            color = Gold,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Spacer(Modifier.size(12.dp))
-                        Text("Verificando perfis na nuvem...", color = Muted, fontSize = 14.sp)
-                    }
-                }
+    if (profilesLoaded && hasLocalProfiles) return
 
-                state != null -> {
-                    MigrationResultCard(vm, cloud)
-                    Spacer(Modifier.height(12.dp))
-                    OnboardingSecondaryButton(
-                        text = "Pular e escolher perfil",
-                        enabled = !busy,
-                        onClick = {
-                            cloud.dismissMigrationOffer()
-                            onFinished()
-                        },
-                    )
-                }
-
-                candidates.isNotEmpty() || migrationError != null -> {
-                    MigrationOfferCard(vm, cloud, session)
-                    Spacer(Modifier.height(12.dp))
-                    OnboardingSecondaryButton(
-                        text = "Pular e escolher perfil",
-                        enabled = !busy,
-                        onClick = {
-                            cloud.dismissMigrationOffer()
-                            onFinished()
-                        },
-                    )
-                }
-
-                else -> {
-                    Text(
-                        "Tudo certo. Abrindo os perfis...",
-                        color = Muted,
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(vertical = 24.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.height(28.dp))
-        }
-    }
-}
-
-@Composable
-private fun RestoreProfilesStep(
-    vm: AppViewModel,
-    cloud: CloudManager,
-    session: CloudSession,
-    onDone: () -> Unit,
-) {
     val restoring = cloud.restoring
-    val loaded = cloud.restoreLoadedUid == session.uid
-    val loading = restoring || cloud.restoreLoading || (!loaded && cloud.restoreError == null)
-    val busy = restoring || cloud.busy || cloud.restoreLoading
-    val candidates = cloud.restoreCandidates
     val error = cloud.restoreError
-    val notice = cloud.restoreNotice
-    val hasLocal = vm.profiles.isNotEmpty()
-    val accountLabel = session.email ?: "sua conta"
-
-    BackHandler(enabled = !busy) { onDone() }
+    val busy = restoring || cloud.restoreLoading
+    BackHandler(enabled = !busy) { onFinished() }
     OnboardingBackdrop {
         Column(
             Modifier
@@ -1274,40 +1124,14 @@ private fun RestoreProfilesStep(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp),
+                .padding(horizontal = 24.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) { NetcineLogo(height = 22.dp) }
-            Spacer(Modifier.height(32.dp))
-            Text(
-                text = "Perfis na sua conta",
-                color = Color.White,
-                fontSize = 29.sp,
-                lineHeight = 33.sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = (-0.4).sp,
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = when {
-                    restoring -> "Restaurando seus dados da nuvem..."
-                    loading -> "Verificando os perfis de $accountLabel..."
-                    candidates.isNotEmpty() ->
-                        "Encontramos perfis salvos em $accountLabel. Restaure para continuar de onde parou neste aparelho."
-                    else -> "Verificando os perfis de $accountLabel..."
-                },
-                color = Muted,
-                fontSize = 15.sp,
-                lineHeight = 21.sp,
-            )
-            Spacer(Modifier.height(22.dp))
-
-            if (loading) {
+            Spacer(Modifier.height(20.dp))
+            NetcineLogo(height = 22.dp)
+            Spacer(Modifier.weight(1f))
+            if (error == null) {
                 Row(
-                    Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                    Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1318,119 +1142,48 @@ private fun RestoreProfilesStep(
                     )
                     Spacer(Modifier.size(12.dp))
                     Text(
-                        if (restoring) "Baixando histórico, lista e preferências..." else "Consultando a nuvem...",
+                        if (restoring) "Restaurando seus perfis..." else "Preparando seus perfis...",
                         color = Muted,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                     )
                 }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Seus perfis e dados da conta são restaurados automaticamente neste aparelho.",
+                    color = Subtle,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             } else {
-                notice?.takeIf { it.isNotBlank() }?.let {
-                    Text(
-                        it,
-                        color = Gold,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        lineHeight = 20.sp,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
-                error?.takeIf { it.isNotBlank() }?.let {
-                    OnboardingError(it)
-                    Spacer(Modifier.height(12.dp))
-                }
-                if (candidates.isNotEmpty()) {
-                    candidates.forEach { candidate ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(OnboardingFieldBg)
-                                .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = candidate.name,
-                                color = Color.White,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Box(
-                                Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(if (busy) Color(0xFF44161A) else Gold)
-                                    .clickable(enabled = !busy, role = Role.Button) {
-                                        cloud.restoreCloudProfiles(listOf(candidate.profileId))
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                            ) {
-                                Text(
-                                    "Restaurar",
-                                    color = if (busy) Muted else Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    OnboardingPrimaryButton(
-                        text = if (candidates.size == 1) {
-                            "Restaurar perfil"
-                        } else {
-                            "Restaurar todos (${candidates.size})"
-                        },
-                        enabled = !busy,
-                        onClick = { cloud.restoreCloudProfiles() },
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OnboardingSecondaryButton(
-                        text = if (hasLocal) "Continuar" else "Criar novo perfil",
-                        enabled = !busy,
-                        onClick = onDone,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        "Histórico, minha lista, avaliações, trailers e preferências vêm da nuvem. " +
-                            "O PIN fica só no aparelho antigo e não é copiado para este.",
-                        color = Subtle,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                    )
-                } else if (error != null) {
-                    OnboardingPrimaryButton(
-                        text = if (cloud.restoreLoading) "Verificando..." else "Tentar novamente",
-                        enabled = !busy,
-                        onClick = { cloud.loadRestoreProfiles(force = true) },
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OnboardingSecondaryButton(
-                        text = "Criar novo perfil",
-                        enabled = !busy,
-                        onClick = onDone,
-                    )
-                } else {
-                    Text(
-                        "Tudo certo. Abrindo os perfis...",
-                        color = Muted,
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(vertical = 24.dp),
-                    )
-                    if (hasLocal) {
-                        Spacer(Modifier.height(8.dp))
-                        OnboardingPrimaryButton(
-                            text = "Continuar",
-                            enabled = !busy,
-                            onClick = onDone,
-                        )
-                    }
-                }
+                Text(
+                    "Não foi possível restaurar seus perfis agora.",
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    lineHeight = 26.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Spacer(Modifier.height(10.dp))
+                OnboardingError(error)
+                Spacer(Modifier.height(22.dp))
+                OnboardingPrimaryButton(
+                    text = if (busy) "Restaurando..." else "Tentar novamente",
+                    enabled = !busy,
+                    onClick = {
+                        autoStarted = false
+                        cloud.loadRestoreProfiles(force = true)
+                    },
+                )
+                Spacer(Modifier.height(10.dp))
+                OnboardingSecondaryButton(
+                    text = "Continuar",
+                    enabled = !busy,
+                    onClick = onFinished,
+                )
             }
-            Spacer(Modifier.height(60.dp))
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(56.dp))
         }
     }
 }
