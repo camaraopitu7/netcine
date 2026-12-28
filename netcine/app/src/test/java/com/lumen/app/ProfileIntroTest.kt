@@ -1,9 +1,12 @@
 package com.lumen.app
 
+import com.lumen.app.ui.ProfileIntroController
 import com.lumen.app.ui.ProfileIntroTimeline
 import com.lumen.app.ui.ProfileOrigin
 import com.lumen.app.ui.profileOriginFor
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -104,5 +107,36 @@ class ProfileIntroTest {
             assertTrue(f.alpha in 0f..1f)
             i++
         }
+    }
+
+    @Test
+    fun withoutHostEntryRunsSynchronouslyAndReportsResult() {
+        val intro = ProfileIntroController()
+        var done = 0
+        var cancelled = 0
+        intro.play("Ana", 0, enter = { true }, onDone = { done++ }, onCancelled = { cancelled++ })
+        assertEquals(1, done)
+        assertEquals(0, cancelled)
+
+        intro.play("Ana", 0, enter = { false }, onDone = { done++ }, onCancelled = { cancelled++ })
+        assertEquals(1, done)
+        assertEquals(1, cancelled)
+        assertNull(intro.request)
+    }
+
+    @Test
+    fun secondPlayWhileOneIsPendingCancelsOnlyTheNewcomer() {
+        val intro = ProfileIntroController()
+        intro.attached = true
+        var firstCancelled = 0
+        var secondCancelled = 0
+        intro.play("Ana", 0, enter = { true }, onCancelled = { firstCancelled++ })
+        assertTrue(intro.active)
+        intro.play("Bia", 1, enter = { true }, onCancelled = { secondCancelled++ })
+        // A primeira animação continua no comando; a segunda é recusada na hora.
+        assertEquals("Ana", intro.request?.name)
+        assertEquals(0, firstCancelled)
+        assertEquals(1, secondCancelled)
+        assertFalse(intro.entered)
     }
 }

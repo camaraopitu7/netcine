@@ -211,7 +211,11 @@ class ProfileIntroController {
         onDone: () -> Unit = {},
         onCancelled: () -> Unit = {},
     ) {
-        if (request != null) return
+        if (request != null) {
+            // Outra animação já está em curso: libera quem pediu para a tela não ficar presa.
+            onCancelled()
+            return
+        }
         if (!attached) {
             val ok = runCatching(enter).getOrDefault(false)
             if (ok) onDone() else onCancelled()
