@@ -48,7 +48,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,17 +117,18 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
 
     // Entrada/troca animada compartilhada: um único voo de avatar para todas as telas.
     val intro = LocalProfileIntro.current
-    var switching by remember { mutableStateOf(false) }
+    var switching by remember { mutableStateOf<String?>(null) }
+    // Posição real de cada avatar na folha: o voo parte exatamente de onde ele está.
+    val avatarBounds = remember { mutableMapOf<String, Rect>() }
     fun enterWithAnimation(name: String, enter: () -> Boolean) {
-        if (switching) return
-        switching = true
-        val index = vm.profiles.indexOfFirst { it.equals(name, true) }
+        if (switching != null) return
+        switching = name
         intro.play(
             name = name,
-            index = index,
+            start = avatarBounds[name]?.toProfileStart(),
             enter = enter,
-            onDone = { switching = false },
-            onCancelled = { switching = false },
+            onDone = { switching = null },
+            onCancelled = { switching = null },
         )
     }
 
@@ -205,7 +210,7 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .fillMaxHeight(0.952f)
-                .then(if (BuildConfig.TV) Modifier.tvFocusGate(editName != null || createNew || guardianForCreate || switching) else Modifier)
+                .then(if (BuildConfig.TV) Modifier.tvFocusGate(editName != null || createNew || guardianForCreate || switching != null) else Modifier)
                 .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
                 .background(SheetBg)
                 .navigationBarsPadding()
@@ -238,6 +243,8 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
             ProfileContent(
                 vm = vm,
                 manage = manage,
+                switchingName = switching,
+                onAvatarBounds = { name, rect -> avatarBounds[name] = rect },
                 onCloseMenus = onDismiss,
                 onManage = { manage = true },
                 onAdd = { beginCreate() },
@@ -351,17 +358,17 @@ fun ProfileTab(vm: AppViewModel) {
 
     // Entrada/troca animada compartilhada (mesmo voo de avatar do seletor e da folha).
     val intro = LocalProfileIntro.current
-    var switching by remember { mutableStateOf(false) }
+    var switching by remember { mutableStateOf<String?>(null) }
+    val avatarBounds = remember { mutableMapOf<String, Rect>() }
     fun enterWithAnimation(name: String, enter: () -> Boolean) {
-        if (switching) return
-        switching = true
-        val index = vm.profiles.indexOfFirst { it.equals(name, true) }
+        if (switching != null) return
+        switching = name
         intro.play(
             name = name,
-            index = index,
+            start = avatarBounds[name]?.toProfileStart(),
             enter = enter,
-            onDone = { switching = false },
-            onCancelled = { switching = false },
+            onDone = { switching = null },
+            onCancelled = { switching = null },
         )
     }
 
@@ -400,7 +407,7 @@ fun ProfileTab(vm: AppViewModel) {
 
     Column(
         Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()
-            .then(if (BuildConfig.TV) Modifier.tvFocusGate(switching) else Modifier)
+            .then(if (BuildConfig.TV) Modifier.tvFocusGate(switching != null) else Modifier)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp),
     ) {
@@ -424,6 +431,8 @@ fun ProfileTab(vm: AppViewModel) {
         ProfileContent(
             vm = vm,
             manage = manage,
+            switchingName = switching,
+            onAvatarBounds = { name, rect -> avatarBounds[name] = rect },
             onCloseMenus = {},
             onManage = { manage = true },
             onAdd = { beginCreate() },
@@ -489,6 +498,8 @@ fun ProfileTab(vm: AppViewModel) {
 private fun ProfileContent(
     vm: AppViewModel,
     manage: Boolean,
+    switchingName: String? = null,
+    onAvatarBounds: (String, Rect) -> Unit = { _, _ -> },
     onCloseMenus: () -> Unit,
     onManage: () -> Unit,
     onAdd: () -> Unit,
@@ -524,7 +535,13 @@ private fun ProfileContent(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        ProfileAvatar(name, avatarSize, corner = 0.24f)
+                        ProfileAvatar(
+                            name, avatarSize, corner = 0.24f,
+                            modifier = Modifier
+                                .onGloballyPositioned { onAvatarBounds(name, it.boundsInRoot()) }
+                                // O avatar do overlay assume este ponto durante o voo.
+                                .graphicsLayer { alpha = if (switchingName.equals(name, true)) 0f else 1f },
+                        )
                         if (manage) {
                             val shape = RoundedCornerShape(avatarSize * 0.24f)
                             Box(
@@ -866,17 +883,17 @@ fun ProfileGate(vm: AppViewModel) {
 
     // Mesmo voo de avatar compartilhado do seletor/folha (celular e TV).
     val intro = LocalProfileIntro.current
-    var switching by remember { mutableStateOf(false) }
+    var switching by remember { mutableStateOf<String?>(null) }
+    val avatarBounds = remember { mutableMapOf<String, Rect>() }
     fun enterWithAnimation(name: String, enter: () -> Boolean) {
-        if (switching) return
-        switching = true
-        val index = vm.profiles.indexOfFirst { it.equals(name, true) }
+        if (switching != null) return
+        switching = name
         intro.play(
             name = name,
-            index = index,
+            start = avatarBounds[name]?.toProfileStart(),
             enter = enter,
-            onDone = { switching = false },
-            onCancelled = { switching = false },
+            onDone = { switching = null },
+            onCancelled = { switching = null },
         )
     }
 
@@ -897,7 +914,7 @@ fun ProfileGate(vm: AppViewModel) {
 
     Box(
         Modifier.fillMaxSize().background(Color.Black).navigationBarsPadding()
-            .then(if (BuildConfig.TV) Modifier.tvFocusGate(switching) else Modifier),
+            .then(if (BuildConfig.TV) Modifier.tvFocusGate(switching != null) else Modifier),
     ) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 40.dp),
@@ -923,7 +940,12 @@ fun ProfileGate(vm: AppViewModel) {
                             },
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            ProfileAvatar(name, 88.dp)
+                            ProfileAvatar(
+                                name, 88.dp,
+                                modifier = Modifier
+                                    .onGloballyPositioned { avatarBounds[name] = it.boundsInRoot() }
+                                    .graphicsLayer { alpha = if (switching.equals(name, true)) 0f else 1f },
+                            )
                             Text(
                                 name,
                                 color = Color.White,

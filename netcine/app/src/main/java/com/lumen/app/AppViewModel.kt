@@ -1158,7 +1158,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun quickTrailerList(m: Meta, fast: Boolean = false): List<TrailerClip>? = coroutineScope {
         if (Artwork.isChannel(m) || m.name.isBlank()) return@coroutineScope emptyList()
         // Buscas de trailer em segundo plano não competem com o vídeo principal abrindo.
-        awaitPlaybackIdle()
+        withTimeoutOrNull(2_500L) { awaitPlaybackIdle() }
         val key = trailerKey(m)
         val failed = trailerFailedIds[key]
         fun ok(c: TrailerClip) = c.id.isNotBlank() && failed?.contains(c.id) != true
@@ -1374,7 +1374,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             aliasJob?.cancel()
             return@coroutineScope fallback(firstKnown)
         }
-        awaitPlaybackIdle()
+        withTimeoutOrNull(2_500L) { awaitPlaybackIdle() }
         // Completa as variações dubladas do próprio nome antes de aceitar fallback.
         val extraDub = buildList {
             add("$primary trailer oficial dublado")
@@ -1395,7 +1395,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         runRound(aliasQueries, aliases)?.let { return@coroutineScope it }
         val soFar = fallback(aliases)
         if (soFar.isNotEmpty() && isDubbed(soFar.first())) return@coroutineScope soFar
-        awaitPlaybackIdle()
+        withTimeoutOrNull(2_500L) { awaitPlaybackIdle() }
         // Buscas de trailer original/legendado caso não exista dublado relevante.
         val originalQueries = buildList {
             add("$primary trailer oficial")
@@ -1753,6 +1753,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Busca o trailer principal para o feed de clipes e para os detalhes. */
     suspend fun loadTrailer(m: Meta, fast: Boolean = false) {
+        try {
+            loadTrailerInternal(m, fast)
+        } finally {
+            val key = trailerKey(m)
+            val slot = trailerSlot(key)
+            // Qualquer saída sem estado (cancelamento, erro inesperado ou caminho
+            // sem resultado) não pode deixar o título "carregando" para sempre:
+            // sem um job ativo, vira "sem resultado" e mostra o botão de tentar.
+            if (slot.id == null && slot.list == null && !hasActiveTrailerJob(key)) {
+                markFastMiss(key)
+            }
+        }
+    }
+
+    private suspend fun loadTrailerInternal(m: Meta, fast: Boolean = false) {
         if (Artwork.isChannel(m) || m.name.isBlank()) return
         val key = trailerKey(m)
         val cachedId = trailerSlot(key).id

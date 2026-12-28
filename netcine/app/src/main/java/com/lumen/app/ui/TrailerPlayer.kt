@@ -49,6 +49,7 @@ import com.lumen.app.TrailerClip
 import com.lumen.app.TrailerMediaCache
 import com.lumen.app.TrailerSources
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Liga a barra de progresso e os controles do trailer ao player que está tocando.
@@ -185,7 +186,9 @@ fun TrailerPlayer(
             // force = true: um timeout curto de aquecimento em segundo plano não
             // pode esconder do player em primeiro plano um trailer que funciona.
             val r = try {
-                TrailerSources.resolve(clip, force = true)
+                // O resolve já tem timeout interno; o limite externo garante que
+                // nenhuma etapa presa deixe o indicador de carregamento para sempre.
+                withTimeoutOrNull(12_000L) { TrailerSources.resolve(clip, force = true) }
             } finally {
                 retry.refreshing = false
             }
@@ -321,34 +324,34 @@ fun TrailerPlayer(
         }
         if (exo.playWhenReady != active) exo.playWhenReady = active
     }
-    // Se o clipe travar no buffer ou ficar parado no mesmo quadro (rede instável
-    // ou decoder preso), avisa para pular ao próximo em vez de deixar a tela
-    // congelada na mesma cena. Só vigia enquanto o player está ativo.
+    // Se o clipe travar no buffer/preparação ou ficar parado no mesmo quadro
+    // (rede instável, 403 ou decoder preso), avisa para pular ao próximo em vez
+    // de deixar a tela carregando para sempre. Só vigia enquanto o player está
+    // ativo; qualquer estado que não esteja tocando conta como espera.
     LaunchedEffect(exo, active, clip.id) {
         if (!active) return@LaunchedEffect
         var stalled = 0L
         var lastPos = exo.currentPosition
         while (true) {
             delay(1_000)
-            if (exo.playWhenReady) {
-                val pos = exo.currentPosition
-                val buffering = exo.playbackState == Player.STATE_BUFFERING
-                val frozen = exo.playbackState == Player.STATE_READY && exo.isPlaying && pos == lastPos
-                if (buffering || frozen) {
-                    stalled += 1_000L
-                    val limit = if (frozen) 5_000L else 7_000L
-                    if (stalled >= limit) {
-                        retryOrFail()
-                        break
-                    }
-                } else {
-                    stalled = 0L
+            val pos = exo.currentPosition
+            val state = exo.playbackState
+            val waiting = state == Player.STATE_IDLE ||
+                state == Player.STATE_BUFFERING ||
+                state == Player.STATE_ENDED ||
+                (state == Player.STATE_READY && !exo.playWhenReady)
+            val frozen = state == Player.STATE_READY && exo.isPlaying && pos == lastPos
+            if (waiting || frozen) {
+                stalled += 1_000L
+                val limit = if (frozen) 5_000L else 7_000L
+                if (stalled >= limit) {
+                    retryOrFail()
+                    break
                 }
-                lastPos = pos
             } else {
                 stalled = 0L
-                lastPos = exo.currentPosition
             }
+            lastPos = pos
         }
     }
     LaunchedEffect(exo, sound) {

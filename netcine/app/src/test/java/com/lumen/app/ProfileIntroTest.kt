@@ -1,10 +1,11 @@
 package com.lumen.app
 
+import androidx.compose.ui.geometry.Rect
 import com.lumen.app.ui.ProfileIntroController
 import com.lumen.app.ui.ProfileIntroTimeline
-import com.lumen.app.ui.ProfileOrigin
+import com.lumen.app.ui.ProfileStart
 import com.lumen.app.ui.profileDestinationFor
-import com.lumen.app.ui.profileOriginFor
+import com.lumen.app.ui.toProfileStart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -12,9 +13,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Geometria e linha do tempo da animação de entrada/troca de perfil: origem por
- * posição do perfil (1º..5º), avatar chegando ao centro no fim da entrada, fundo
- * preto puro na pausa central e saída sincronizada até o avatar da barra.
+ * Geometria e linha do tempo da animação de entrada/troca de perfil: o avatar parte
+ * exatamente de onde está o avatar real tocado (tamanho e centro), cresce até o centro,
+ * o fundo fica preto puro na pausa central e a saída termina no avatar da barra.
  */
 class ProfileIntroTest {
     private val w = 1080f
@@ -27,40 +28,25 @@ class ProfileIntroTest {
     private val destScale = 27f / 78f
 
     @Test
-    fun originFollowsProfilePosition() {
-        assertEquals(ProfileOrigin.Left, profileOriginFor(0))
-        assertEquals(ProfileOrigin.UpLeft, profileOriginFor(1))
-        assertEquals(ProfileOrigin.Top, profileOriginFor(2))
-        assertEquals(ProfileOrigin.UpRight, profileOriginFor(3))
-        assertEquals(ProfileOrigin.Right, profileOriginFor(4))
-        assertEquals(ProfileOrigin.Right, profileOriginFor(9))
-        assertEquals(ProfileOrigin.Left, profileOriginFor(-1))
-    }
-
-    @Test
-    fun avatarStartsOffScreenOnItsSideAndArrivesAtCenterScaled() {
+    fun avatarStartsExactlyAtTheTappedProfileBoundsAndGrowsToCenter() {
+        val starts = listOf(
+            ProfileStart(189f, 1800f, base), // tile do seletor (78dp)
+            ProfileStart(300f, 1950f, base * 66f / 78f), // folha/aba (66dp)
+            ProfileStart(540f, 1300f, base * 88f / 78f), // tela de perfis (88dp)
+            ProfileStart(960f, 1500f, base * 58f / 78f), // folha com 5 perfis (58dp)
+        )
         val centerAt = ProfileIntroTimeline.EnterEnd
-        for (i in 0..4) {
-            val origin = profileOriginFor(i)
-            val start = ProfileIntroTimeline.flight(
-                0f, cx, cy, w, h, base, origin, destX, destY, destScale,
-            )
-            // Começa fora da tela, do lado da origem (metade do avatar já grande).
-            val half = base * ProfileIntroTimeline.MidScale * 0.5f
-            val left = start.cx - half
-            val right = start.cx + half
-            val top = start.cy - half
-            val bottom = start.cy + half
-            when (origin) {
-                ProfileOrigin.Left -> assertTrue(right <= 0.5f)
-                ProfileOrigin.Right -> assertTrue(left >= w - 0.5f)
-                ProfileOrigin.Top -> assertTrue(bottom <= 0.5f)
-                ProfileOrigin.UpLeft -> assertTrue(right <= 0.5f || bottom <= 0.5f)
-                ProfileOrigin.UpRight -> assertTrue(left >= w - 0.5f || bottom <= 0.5f)
-            }
+        for (s in starts) {
+            val begin = ProfileIntroTimeline.flight(0f, cx, cy, s, base, destX, destY, destScale)
+            // Começa exatamente no centro e no tamanho do avatar real: sem salto nem cópia.
+            assertEquals(s.cx, begin.cx, 0.01f)
+            assertEquals(s.cy, begin.cy, 0.01f)
+            assertEquals(s.sizePx / base, begin.scale, 0.001f)
+            assertEquals(1f, begin.alpha, 0.0001f)
+
             // No fim da entrada está exatamente no centro, grande e opaco.
             val centered = ProfileIntroTimeline.flight(
-                centerAt - 0.0001f, cx, cy, w, h, base, origin, destX, destY, destScale,
+                centerAt - 0.0001f, cx, cy, s, base, destX, destY, destScale,
             )
             assertEquals(cx, centered.cx, 2f)
             assertEquals(cy, centered.cy, 2f)
@@ -70,7 +56,16 @@ class ProfileIntroTest {
     }
 
     @Test
+    fun realAvatarRectBecomesTheFlightStart() {
+        val start = Rect(100f, 200f, 334f, 434f).toProfileStart()
+        assertEquals(217f, start.cx, 0.01f)
+        assertEquals(317f, start.cy, 0.01f)
+        assertEquals(234f, start.sizePx, 0.01f)
+    }
+
+    @Test
     fun scrimIsPureBlackAroundCenteredAvatarAndRevealsAppAtTheEnd() {
+        val start = ProfileStart(300f, 1900f, base * 66f / 78f)
         assertEquals(0f, ProfileIntroTimeline.scrim(0f), 0.001f)
         // Na pausa central o fundo é preto puro.
         val mid = (ProfileIntroTimeline.EnterEnd + ProfileIntroTimeline.ExitStart) / 2f
@@ -78,7 +73,7 @@ class ProfileIntroTest {
         assertEquals(1f, ProfileIntroTimeline.scrim(ProfileIntroTimeline.ExitStart), 0.001f)
         // No fim da saída o app está totalmente revelado e o avatar da barra assume.
         assertEquals(0f, ProfileIntroTimeline.scrim(1f), 0.001f)
-        val end = ProfileIntroTimeline.flight(1f, cx, cy, w, h, base, ProfileOrigin.Left, destX, destY, destScale)
+        val end = ProfileIntroTimeline.flight(1f, cx, cy, start, base, destX, destY, destScale)
         assertEquals(destX, end.cx, 0.5f)
         assertEquals(destY, end.cy, 0.5f)
         assertEquals(destScale, end.scale, 0.001f)
@@ -86,9 +81,13 @@ class ProfileIntroTest {
     }
 
     @Test
-    fun timelineIsMonotonicAndScrimNeverDipsDuringExit() {
+    fun timelineMovesFromTappedAvatarToCenterThenToBarWithoutGoingBack() {
+        val start = ProfileStart(300f, 1900f, base * 66f / 78f)
+        val startScale = start.sizePx / base
         var lastScrim = -1f
-        var lastCx = Float.NaN
+        var lastScale = startScale
+        var lastCx = start.cx
+        var lastCy = start.cy
         var i = 0
         while (i <= 400) {
             val t = i / 400f
@@ -97,17 +96,39 @@ class ProfileIntroTest {
             // Depois que o preto some, ele não volta; na saída só cai.
             if (t >= ProfileIntroTimeline.ExitStart) assertTrue(scrim <= lastScrim + 0.0001f)
             lastScrim = scrim
-            val f = ProfileIntroTimeline.flight(t, cx, cy, w, h, base, ProfileOrigin.Left, destX, destY, destScale)
-            if (t >= ProfileIntroTimeline.ExitStart) {
-                // Saindo para a direita: o avatar só avança até a barra.
-                if (!lastCx.isNaN()) assertTrue(f.cx >= lastCx - 0.01f)
-                assertTrue(f.cx <= destX + 0.01f)
-                lastCx = f.cx
+            val f = ProfileIntroTimeline.flight(t, cx, cy, start, base, destX, destY, destScale)
+            when {
+                t <= ProfileIntroTimeline.EnterEnd -> {
+                    // Entrada: sobe do avatar até o centro sem recuar e só cresce.
+                    assertTrue(f.cx >= lastCx - 0.02f)
+                    assertTrue(f.cy <= lastCy + 0.02f)
+                    assertTrue(f.scale >= lastScale - 0.001f)
+                    assertTrue(f.scale <= ProfileIntroTimeline.MidScale * 1.03f)
+                }
+                t < ProfileIntroTimeline.ExitStart -> {
+                    // Pausa central: parado no centro, só com a respiração leve.
+                    assertEquals(cx, f.cx, 0.01f)
+                    assertEquals(cy, f.cy, 0.01f)
+                    assertTrue(f.scale in ProfileIntroTimeline.MidScale..(ProfileIntroTimeline.MidScale * 1.03f))
+                }
+                else -> {
+                    // Saída: desce do centro até o avatar da barra, sem passar dele.
+                    assertTrue(f.cx >= lastCx - 0.02f)
+                    assertTrue(f.cy >= lastCy - 0.02f)
+                    assertTrue(f.cx <= destX + 0.05f)
+                    assertTrue(f.cy <= destY + 0.05f)
+                }
             }
-            assertTrue(f.scale > 0f)
             assertTrue(f.alpha in 0f..1f)
+            lastScale = f.scale
+            lastCx = f.cx
+            lastCy = f.cy
             i++
         }
+        val end = ProfileIntroTimeline.flight(1f, cx, cy, start, base, destX, destY, destScale)
+        assertEquals(destX, end.cx, 0.5f)
+        assertEquals(destY, end.cy, 0.5f)
+        assertEquals(destScale, end.scale, 0.001f)
     }
 
     @Test
@@ -133,11 +154,11 @@ class ProfileIntroTest {
         val intro = ProfileIntroController()
         var done = 0
         var cancelled = 0
-        intro.play("Ana", 0, enter = { true }, onDone = { done++ }, onCancelled = { cancelled++ })
+        intro.play("Ana", start = ProfileStart(100f, 200f, base), enter = { true }, onDone = { done++ }, onCancelled = { cancelled++ })
         assertEquals(1, done)
         assertEquals(0, cancelled)
 
-        intro.play("Ana", 0, enter = { false }, onDone = { done++ }, onCancelled = { cancelled++ })
+        intro.play("Ana", start = ProfileStart(100f, 200f, base), enter = { false }, onDone = { done++ }, onCancelled = { cancelled++ })
         assertEquals(1, done)
         assertEquals(1, cancelled)
         assertNull(intro.request)
@@ -149,11 +170,12 @@ class ProfileIntroTest {
         intro.attached = true
         var firstCancelled = 0
         var secondCancelled = 0
-        intro.play("Ana", 0, enter = { true }, onCancelled = { firstCancelled++ })
+        intro.play("Ana", start = ProfileStart(111f, 222f, 333f), enter = { true }, onCancelled = { firstCancelled++ })
         assertTrue(intro.active)
-        intro.play("Bia", 1, enter = { true }, onCancelled = { secondCancelled++ })
+        intro.play("Bia", start = ProfileStart(1f, 2f, 3f), enter = { true }, onCancelled = { secondCancelled++ })
         // A primeira animação continua no comando; a segunda é recusada na hora.
         assertEquals("Ana", intro.request?.name)
+        assertEquals(ProfileStart(111f, 222f, 333f), intro.request?.start)
         assertEquals(0, firstCancelled)
         assertEquals(1, secondCancelled)
         assertFalse(intro.entered)

@@ -444,7 +444,7 @@ class TrailerSourcesTest {
         assertTrue(stream.rangeRequired)
         assertTrue(stream.expiresAt > System.currentTimeMillis() + 60_000L)
         assertTrue(stream.headers["User-Agent"].orEmpty().isNotBlank())
-        assertTrue(fake.lastYouTubePlayerBody.contains("\"clientName\":\"IOS\""))
+        assertTrue(fake.lastYouTubePlayerBody.contains("\"clientName\":\"IOS_PRODUCER\""))
         assertTrue(fake.lastYouTubePlayerBody.contains("\"hl\":\"pt-BR\""))
     }
 
@@ -490,7 +490,55 @@ class TrailerSourcesTest {
             )
             assertNull(stream)
         }
-        assertEquals(2, fake.youTubePlayerCount.get())
+        // Cada título tenta IOS_PRODUCER e, como reserva, VISIONOS; depois de
+        // duas falhas completas o circuito abre e o terceiro título nem sai.
+        assertEquals(4, fake.youTubePlayerCount.get())
+    }
+
+    @Test
+    fun resolveYouTubeFallsBackToVisionosWithVisitorData() = runBlocking {
+        var visionosCalls = 0
+        fake.onYouTubePlayer = { id, body ->
+            if (body.contains("\"clientName\":\"IOS_PRODUCER\"")) {
+                youTubePlayerJson(id, emptyList(), playability = "LOGIN_REQUIRED")
+            } else {
+                visionosCalls++
+                if (visionosCalls == 1) {
+                    JSONObject()
+                        .put("playabilityStatus", JSONObject().put("status", "LOGIN_REQUIRED"))
+                        .put(
+                            "responseContext",
+                            JSONObject().put("visitorData", "visitor-de-teste"),
+                        )
+                        .toString()
+                } else {
+                    youTubePlayerJson(
+                        id,
+                        listOf(
+                            FakeYouTubeFormat(
+                                136, fake.server.url("/media/vision-v720").toString(),
+                                "video/mp4; codecs=\"avc1.4D401F\"", bitrate = 2_200_000, height = 720,
+                            ),
+                            FakeYouTubeFormat(
+                                140, fake.server.url("/media/vision-a140").toString(),
+                                "audio/mp4; codecs=\"mp4a.40.2\"", bitrate = 128_000,
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+        val stream = TrailerSources.resolve(
+            TrailerClip(
+                id = "yt:visionos", title = "Trailer", sourceTitle = "Trailer",
+                source = "YouTube", verified = true,
+            ),
+            force = true,
+        )
+        assertNotNull(stream)
+        assertEquals(fake.server.url("/media/vision-v720").toString(), stream!!.url)
+        assertEquals(fake.server.url("/media/vision-a140").toString(), stream.audioUrl)
+        assertEquals(3, fake.youTubePlayerCount.get())
     }
 
     @Test
@@ -532,6 +580,12 @@ class TrailerSourcesTest {
         assertTrue(mediaPaths.contains("/media/prefetch-video"))
         assertTrue(mediaPaths.contains("/media/prefetch-audio"))
         assertTrue(fake.mediaRanges.isNotEmpty())
-        assertTrue(fake.mediaRanges.all { it.startsWith("bytes=") })
+        // O CDN do YouTube recusa `bytes=0-` aberto com 403: o primeiro bloco
+        // precisa ser fechado (até 1 MiB) para vídeo e áudio tocarem.
+        assertTrue(
+            "Ranges enviados: ${fake.mediaRanges}",
+            fake.mediaRanges.all { it == TrailerSources.YT_INITIAL_RANGE },
+        )
+        assertTrue(TrailerSources.YT_INITIAL_RANGE.matches(Regex("bytes=0-\\d+")))
     }
 }

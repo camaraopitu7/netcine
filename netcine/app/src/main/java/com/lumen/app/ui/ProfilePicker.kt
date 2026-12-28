@@ -64,11 +64,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -378,6 +381,9 @@ private fun RemoteBanner(m: Meta, name: String, modifier: Modifier = Modifier) {
 @Composable
 fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     var switching by remember { mutableStateOf<String?>(null) }
+    // Última posição medida de cada avatar do seletor (coordenadas da raiz): a animação
+    // começa exatamente sobre o avatar tocado, seja qual for o número de perfis/linha.
+    val avatarBounds = remember { mutableMapOf<String, Rect>() }
     var editing by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<PickerDialog?>(null) }
     var input by remember { mutableStateOf("") }
@@ -419,10 +425,9 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
     fun enterWithAnimation(name: String, enter: () -> Boolean) {
         if (switching != null) return
         switching = name
-        val index = vm.profiles.indexOfFirst { it.equals(name, true) }
         profileIntro.play(
             name = name,
-            index = index,
+            start = avatarBounds[name]?.toProfileStart(),
             enter = enter,
             onDone = { switching = null; onFinished() },
             onCancelled = { switching = null },
@@ -752,10 +757,13 @@ fun ProfilePicker(vm: AppViewModel, start: Boolean, onFinished: () -> Unit) {
                             },
                             contentAlignment = Alignment.TopCenter,
                         ) {
+                            val person = t as? Tile.Person
                             TileView(
                                 tile = t,
                                 editing = editing,
                                 modifier = if (BuildConfig.TV && myOrder == 0) Modifier.focusRequester(firstTileFocus) else Modifier,
+                                avatarHidden = person != null && switching.equals(person.name, true),
+                                onAvatarBounds = { rect -> if (person != null) avatarBounds[person.name] = rect },
                             ) {
                                 // Durante a animação de entrada, novos toques ficam bloqueados.
                                 if (switching != null) return@TileView
@@ -1040,6 +1048,8 @@ private fun TileView(
     tile: Tile,
     editing: Boolean,
     modifier: Modifier = Modifier,
+    avatarHidden: Boolean = false,
+    onAvatarBounds: (Rect) -> Unit = {},
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -1057,7 +1067,14 @@ private fun TileView(
         ) {
             when (tile) {
                 is Tile.Person -> {
-                    ProfileAvatar(tile.name, AVATAR)
+                    ProfileAvatar(
+                        tile.name, AVATAR,
+                        modifier = Modifier
+                            .onGloballyPositioned { onAvatarBounds(it.boundsInRoot()) }
+                            // Durante o voo o avatar do overlay assume exatamente este
+                            // lugar; o original some para não aparecer duplicado.
+                            .graphicsLayer { alpha = if (avatarHidden) 0f else 1f },
+                    )
                     if (editing) {
                         val shape = RoundedCornerShape(AVATAR * 0.24f)
                         Box(

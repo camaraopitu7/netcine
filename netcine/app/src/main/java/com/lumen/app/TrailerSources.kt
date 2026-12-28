@@ -73,8 +73,25 @@ object TrailerSources {
     private const val DEFAULT_YT_BASE = "https://www.youtube.com"
     // Chave pública do app WEB do YouTube usada pelo InnerTube (não é segredo).
     private const val YT_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
-    private const val YT_IOS_VERSION = "20.10.4"
-    private const val YT_IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)"
+    // Cliente do player InnerTube para obter os formatos DASH (vídeo+áudio).
+    // O cliente IOS_PRODUCER devolve os formatos em uma única chamada e as URLs
+    // resultantes aceitam qualquer Range (inclusive o áudio inteiro além do
+    // primeiro MiB). O cliente IOS antigo limitava o áudio ao primeiro bloco de
+    // 1 MiB e recusava o resto com 403, deixando o trailer carregando/pulando.
+    private const val YT_PRODUCER_VERSION = "0.147.945"
+    private const val YT_PRODUCER_UA =
+        "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+    // Reserva: o VISIONOS devolve os formatos em duas chamadas (a primeira traz
+    // o visitorData e a segunda, com X-Goog-Visitor-Id, devolve os formatos).
+    private const val YT_VISIONOS_VERSION = "1.02"
+    private const val YT_VISIONOS_UA =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    /**
+     * Primeiro bloco pedido ao CDN do YouTube quando o player não manda Range.
+     * Um bloco fechado de até 1 MiB é aceito por qualquer CDN de mídia; o Range
+     * aberto `bytes=0-` e a requisição sem Range já foram recusados com 403.
+     */
+    internal const val YT_INITIAL_RANGE = "bytes=0-1048575"
     // Donos verificados de portais de cinema no Dailymotion (IDs estáveis; o
     // screenname "ingresso.com" com ponto não funciona no endpoint /user).
     private val DM_OFFICIAL_OWNERS = listOf("xo8br", "Filmow", "x1h2ya9")
@@ -140,15 +157,16 @@ object TrailerSources {
         .build()
 
     /**
-     * Cliente de mídia do YouTube/DASH: o CDN recusa requisição sem cabeçalho
-     * Range (403), então ele entra já na posição 0 quando o player não manda
-     * nenhum. Em seeks (> 0) o próprio OkHttpDataSource manda o Range certo.
+     * Cliente de mídia do YouTube/DASH: quando o player não manda Range, entra já
+     * na posição 0 um bloco fechado de 1 MiB (mais compatível entre os CDNs do
+     * googlevideo). Em seeks/leituras seguintes o próprio OkHttpDataSource manda
+     * o Range certo e o cliente IOS_PRODUCER aceita o arquivo inteiro.
      */
     val ytMediaClient: OkHttpClient = mediaClient.newBuilder()
         .addNetworkInterceptor { chain ->
             val req = chain.request()
             if (req.header("Range") == null) {
-                chain.proceed(req.newBuilder().header("Range", "bytes=0-").build())
+                chain.proceed(req.newBuilder().header("Range", YT_INITIAL_RANGE).build())
             } else {
                 chain.proceed(req)
             }
@@ -581,7 +599,13 @@ object TrailerSources {
 
     private fun streamKey(id: String) = "ts::$id"
 
+    // Versão do cache de endereços: a 2 invalida URLs DASH antigas (cliente IOS),
+    // cujo áudio era recusado com 403 depois do primeiro MiB. É só cache efêmero:
+    // o próximo pedido resolve um endereço novo sem tocar em dados do usuário.
+    private const val STREAM_CACHE_VERSION = 2
+
     private fun streamToJson(s: TrailerStream): String = JSONObject().apply {
+        put("v", STREAM_CACHE_VERSION)
         put("url", s.url)
         put("hls", s.hls)
         put("expiresAt", s.expiresAt)
@@ -600,6 +624,7 @@ object TrailerSources {
 
     private fun streamFromJson(raw: String): TrailerStream? = runCatching {
         val o = JSONObject(raw)
+        if (o.optInt("v", 0) != STREAM_CACHE_VERSION) return null
         val url = o.optString("url")
         if (url.isBlank()) return null
         fun headersOf(obj: JSONObject?): Map<String, String> {
@@ -1395,100 +1420,163 @@ object TrailerSources {
         }
     }
 
-    /**
-     * Resolve o clipe do YouTube pelo player InnerTube do app IOS, que devolve
-     * formatos adaptativos (DASH) com URL direta. Escolhe o melhor H.264 até
-     * 1080p e o melhor áudio AAC; o player toca vídeo e áudio juntos.
-     */
-    private suspend fun resolveYouTube(videoId: String): TrailerStream? {
-        if (videoId.isBlank()) return null
-        val now = System.currentTimeMillis()
-        if (ytBlockedUntil > now) return null
+    private data class YtClient(
+        val clientName: String,
+        val clientVersion: String,
+        val deviceMake: String,
+        val deviceModel: String,
+        val osName: String,
+        val osVersion: String,
+        val userAgent: String,
+        /** Cliente que precisa de visitorData (primeira chamada devolve, a segunda traz os formatos). */
+        val needsVisitor: Boolean = false,
+    )
+
+    private val YT_CLIENTS = listOf(
+        YtClient(
+            clientName = "IOS_PRODUCER",
+            clientVersion = YT_PRODUCER_VERSION,
+            deviceMake = "Apple",
+            deviceModel = "iPhone16,2",
+            osName = "iPhone",
+            osVersion = "18.3.2.22D82",
+            userAgent = YT_PRODUCER_UA,
+        ),
+        YtClient(
+            clientName = "VISIONOS",
+            clientVersion = YT_VISIONOS_VERSION,
+            deviceMake = "Apple",
+            deviceModel = "RealityDevice17,1",
+            osName = "visionOS",
+            osVersion = "26.5.23O471",
+            userAgent = YT_VISIONOS_UA,
+            needsVisitor = true,
+        ),
+    )
+
+    private class YtFormats(
+        val videoUrl: String,
+        val audioUrl: String,
+        val expiresInSeconds: Long,
+    )
+
+    /** Uma chamada ao player InnerTube do YouTube com o cliente informado. */
+    private suspend fun youTubePlayer(
+        client: YtClient,
+        videoId: String,
+        visitorId: String? = null,
+    ): JSONObject? {
         val context = JSONObject().put(
             "client",
             JSONObject()
-                .put("clientName", "IOS")
-                .put("clientVersion", YT_IOS_VERSION)
-                .put("deviceMake", "Apple")
-                .put("deviceModel", "iPhone16,2")
-                .put("osName", "iPhone")
-                .put("osVersion", "17.5.1")
+                .put("clientName", client.clientName)
+                .put("clientVersion", client.clientVersion)
+                .put("deviceMake", client.deviceMake)
+                .put("deviceModel", client.deviceModel)
+                .put("userAgent", client.userAgent)
+                .put("osName", client.osName)
+                .put("osVersion", client.osVersion)
                 .put("hl", "pt-BR")
                 .put("gl", "BR"),
         )
         val body = JSONObject().put("context", context).put("videoId", videoId).toString()
-        val req = Request.Builder()
+        val builder = Request.Builder()
             .url("$ytBase/youtubei/v1/player?key=$YT_KEY&prettyPrint=false")
             .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .header("User-Agent", YT_IOS_UA)
+            .header("User-Agent", client.userAgent)
             .header("Accept", "application/json")
             .header("Accept-Language", "pt-BR,pt;q=0.9")
-            .build()
-        val reply = get(req)
-        val json = reply?.let { runCatching { JSONObject(it.body) }.getOrNull() }
-        if (json == null) {
-            recordYouTubeFailure()
-            return null
-        }
-        val status = json.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
-        if (status != "OK") {
-            recordYouTubeFailure()
-            return null
-        }
-        val streaming = json.optJSONObject("streamingData")
-        val formats = streaming?.optJSONArray("adaptiveFormats")
+        if (!visitorId.isNullOrBlank()) builder.header("X-Goog-Visitor-Id", visitorId)
+        val reply = get(builder.build()) ?: return null
+        return runCatching { JSONObject(reply.body) }.getOrNull()
+    }
+
+    private fun chooseYouTubeFormats(json: JSONObject): YtFormats? {
+        val streaming = json.optJSONObject("streamingData") ?: return null
+        val formats = streaming.optJSONArray("adaptiveFormats") ?: return null
         var bestVideo: JSONObject? = null
         var bestVideoRank = -1
         var bestAudio: JSONObject? = null
         var bestAudioRank = -1
-        if (formats != null) {
-            for (i in 0 until formats.length()) {
-                val f = formats.optJSONObject(i) ?: continue
-                val url = f.optString("url").trim()
-                if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) continue
-                val mime = f.optString("mimeType").lowercase()
-                if (mime.startsWith("video/")) {
-                    val height = f.optInt("height", 0)
-                    // 720p é o alvo: 1280x720 não tem linhas de padding vertical
-                    // (1080p codifica 1088 linhas e precisa de crop, que em alguns
-                    // decodificadores/TextureView aparece como faixa colorida no
-                    // topo) e abre bem mais rápido. Acima de 720p só usa 1080p
-                    // quando não há 720p; o resto fica de reserva.
-                    val rank = when {
-                        height <= 0 || height > 1080 -> -1
-                        mime.startsWith("video/mp4") && mime.contains("avc") ->
-                            2000 + height + if (height == 720) 1000 else 0
-                        mime.startsWith("video/mp4") ->
-                            1000 + height + if (height == 720) 1000 else 0
-                        else -> height + if (height == 720) 1000 else 0
-                    }
-                    if (rank < 0) continue
-                    if (rank > bestVideoRank ||
-                        (rank == bestVideoRank && f.optLong("bitrate", 0L) > bestVideo?.optLong("bitrate", 0L).orZero())
-                    ) {
-                        bestVideoRank = rank
-                        bestVideo = f
-                    }
-                } else if (mime.startsWith("audio/")) {
-                    val rank = if (mime.startsWith("audio/mp4") && mime.contains("mp4a")) 1000 else 0
-                    if (rank > bestAudioRank ||
-                        (rank == bestAudioRank && f.optLong("bitrate", 0L) > bestAudio?.optLong("bitrate", 0L).orZero())
-                    ) {
-                        bestAudioRank = rank
-                        bestAudio = f
-                    }
+        for (i in 0 until formats.length()) {
+            val f = formats.optJSONObject(i) ?: continue
+            val url = f.optString("url").trim()
+            if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) continue
+            val mime = f.optString("mimeType").lowercase()
+            if (mime.startsWith("video/")) {
+                val height = f.optInt("height", 0)
+                // 720p é o alvo: 1280x720 não tem linhas de padding vertical
+                // (1080p codifica 1088 linhas e precisa de crop, que em alguns
+                // decodificadores/TextureView aparece como faixa colorida no
+                // topo) e abre bem mais rápido. Acima de 720p só usa 1080p
+                // quando não há 720p; o resto fica de reserva.
+                val rank = when {
+                    height <= 0 || height > 1080 -> -1
+                    mime.startsWith("video/mp4") && mime.contains("avc") ->
+                        2000 + height + if (height == 720) 1000 else 0
+                    mime.startsWith("video/mp4") ->
+                        1000 + height + if (height == 720) 1000 else 0
+                    else -> height + if (height == 720) 1000 else 0
+                }
+                if (rank < 0) continue
+                if (rank > bestVideoRank ||
+                    (rank == bestVideoRank && f.optLong("bitrate", 0L) > bestVideo?.optLong("bitrate", 0L).orZero())
+                ) {
+                    bestVideoRank = rank
+                    bestVideo = f
+                }
+            } else if (mime.startsWith("audio/")) {
+                val rank = if (mime.startsWith("audio/mp4") && mime.contains("mp4a")) 1000 else 0
+                if (rank > bestAudioRank ||
+                    (rank == bestAudioRank && f.optLong("bitrate", 0L) > bestAudio?.optLong("bitrate", 0L).orZero())
+                ) {
+                    bestAudioRank = rank
+                    bestAudio = f
                 }
             }
         }
         val videoUrl = bestVideo?.optString("url")?.trim().orEmpty()
         val audioUrl = bestAudio?.optString("url")?.trim().orEmpty()
-        if (videoUrl.isEmpty() || audioUrl.isEmpty()) {
+        if (videoUrl.isEmpty() || audioUrl.isEmpty()) return null
+        return YtFormats(videoUrl, audioUrl, streaming.optLong("expiresInSeconds", 0L))
+    }
+
+    /**
+     * Resolve o clipe do YouTube pelo player InnerTube. Tenta primeiro o cliente
+     * IOS_PRODUCER (uma chamada, URLs que aceitam qualquer Range) e depois o
+     * VISIONOS (com visitorData). Escolhe o melhor H.264 até 720p/1080p e o
+     * melhor áudio AAC; o player toca as duas faixas juntas.
+     */
+    private suspend fun resolveYouTube(videoId: String): TrailerStream? {
+        if (videoId.isBlank()) return null
+        val now = System.currentTimeMillis()
+        if (ytBlockedUntil > now) return null
+        var picked: YtFormats? = null
+        for (client in YT_CLIENTS) {
+            val first = youTubePlayer(client, videoId) ?: continue
+            val firstStatus = first.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
+            var json = first
+            if (firstStatus != "OK") {
+                if (!client.needsVisitor) continue
+                val visitor = first.optJSONObject("responseContext")
+                    ?.optString("visitorData")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: continue
+                json = youTubePlayer(client, videoId, visitor) ?: continue
+                if (json.optJSONObject("playabilityStatus")?.optString("status").orEmpty() != "OK") continue
+            }
+            val formats = chooseYouTubeFormats(json) ?: continue
+            picked = formats
+            break
+        }
+        val formats = picked
+        if (formats == null) {
             recordYouTubeFailure()
             return null
         }
         ytFailStreak = 0
         ytBlockedUntil = 0L
-        val expiresIn = streaming?.optLong("expiresInSeconds", 0L) ?: 0L
+        val expiresIn = formats.expiresInSeconds
         // A URL DASH expira (~6 h) e fica presa ao IP; renova alguns minutos antes.
         val expiresAt = if (expiresIn > 0L) {
             now + (expiresIn - 300L).coerceAtLeast(60L) * 1000L
@@ -1501,11 +1589,11 @@ object TrailerSources {
             "Origin" to "https://www.youtube.com",
         )
         return TrailerStream(
-            url = videoUrl,
+            url = formats.videoUrl,
             hls = false,
             headers = headers,
             expiresAt = expiresAt,
-            audioUrl = audioUrl,
+            audioUrl = formats.audioUrl,
             audioHeaders = headers,
             rangeRequired = true,
         )

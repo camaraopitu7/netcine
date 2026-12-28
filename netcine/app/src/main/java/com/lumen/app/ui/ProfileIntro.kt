@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -34,25 +35,14 @@ import com.lumen.app.BuildConfig
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private const val DIAG = 0.70710677f
+/**
+ * Ponto de partida real da animação: centro e tamanho (px) do avatar que a pessoa
+ * tocou. A animação nasce exatamente sobre ele, sem cópia vindo da borda da tela.
+ */
+data class ProfileStart(val cx: Float, val cy: Float, val sizePx: Float)
 
-/** De onde o avatar chega ao centro ao entrar no perfil, conforme a posição dele (1º a 5º). */
-enum class ProfileOrigin(val dx: Float, val dy: Float) {
-    Left(-1f, 0f),
-    UpLeft(-DIAG, -DIAG),
-    Top(0f, -1f),
-    UpRight(DIAG, -DIAG),
-    Right(1f, 0f),
-}
-
-/** 1º esquerda, 2º diagonal superior esquerda, 3º topo, 4º diagonal superior direita, 5º direita. */
-fun profileOriginFor(index: Int): ProfileOrigin = when (index.coerceAtLeast(0)) {
-    0 -> ProfileOrigin.Left
-    1 -> ProfileOrigin.UpLeft
-    2 -> ProfileOrigin.Top
-    3 -> ProfileOrigin.UpRight
-    else -> ProfileOrigin.Right
-}
+/** Converte os limites do avatar real (coordenadas da raiz) no ponto de partida do voo. */
+fun Rect.toProfileStart(): ProfileStart = ProfileStart(center.x, center.y, width)
 
 /** Posição (centro), escala e opacidade do avatar voador num instante da linha do tempo. */
 data class ProfileFlight(val cx: Float, val cy: Float, val scale: Float, val alpha: Float)
@@ -94,8 +84,8 @@ fun profileDestinationFor(
  * tempo linear, comanda avatar, fundo preto e revelação do app: tudo é função pura do
  * mesmo relógio, então nada sai de sincronia (e as fases têm curvas próprias).
  *
- * 1) entrada: avatar parte da borda indicada pela origem do perfil e cresce até o centro
- *    enquanto a tela vira preto puro;
+ * 1) entrada: avatar parte exatamente de onde está o avatar tocado (mesmo centro e
+ *    tamanho) e cresce até o centro enquanto a tela vira preto puro;
  * 2) pausa curta no centro (o perfil é autenticado no fim dela);
  * 3) saída: avatar encolhe voando até o avatar da barra (celular embaixo, TV no topo)
  *    enquanto o preto some e o app aparece atrás.
@@ -120,46 +110,23 @@ object ProfileIntroTimeline {
     private val ScrimInEase = Motion.Decel
     private val ScrimOutEase = Motion.Push
 
-    /**
-     * Ponto de partida do avatar, fora da tela na direção da origem. A distância é a
-     * borda da tela naquela direção mais metade do avatar já no tamanho grande.
-     */
-    fun startPoint(
-        centerX: Float, centerY: Float, width: Float, height: Float,
-        basePx: Float, origin: ProfileOrigin,
-    ): Pair<Float, Float> {
-        val dx = origin.dx
-        val dy = origin.dy
-        val tx = when {
-            dx > 0.001f -> (width - centerX) / dx
-            dx < -0.001f -> centerX / -dx
-            else -> Float.MAX_VALUE
-        }
-        val ty = when {
-            dy > 0.001f -> (height - centerY) / dy
-            dy < -0.001f -> centerY / -dy
-            else -> Float.MAX_VALUE
-        }
-        val edge = minOf(tx, ty)
-        val reach = edge + basePx * MidScale * 0.5f + basePx * 0.5f
-        return (centerX + dx * reach) to (centerY + dy * reach)
-    }
-
     fun flight(
         progress: Float,
-        centerX: Float, centerY: Float, width: Float, height: Float,
-        basePx: Float, origin: ProfileOrigin,
+        centerX: Float, centerY: Float,
+        start: ProfileStart, basePx: Float,
         destX: Float, destY: Float, destScale: Float,
     ): ProfileFlight {
         val t = progress.coerceIn(0f, 1f)
         return when {
             t < EnterEnd -> {
                 val p = EnterEase.transform((t / EnterEnd).coerceIn(0f, 1f))
-                val (sx, sy) = startPoint(centerX, centerY, width, height, basePx, origin)
+                // O avatar maior (ex.: foto de 100dp) ou menor (66dp) mantém o tamanho
+                // real no primeiro quadro: a escala inicial compensa o tamanho base.
+                val startScale = (start.sizePx / basePx).coerceAtLeast(0.05f)
                 ProfileFlight(
-                    cx = sx + (centerX - sx) * p,
-                    cy = sy + (centerY - sy) * p,
-                    scale = 1f + (MidScale - 1f) * p,
+                    cx = start.cx + (centerX - start.cx) * p,
+                    cy = start.cy + (centerY - start.cy) * p,
+                    scale = startScale + (MidScale - startScale) * p,
                     alpha = 1f,
                 )
             }
@@ -203,7 +170,8 @@ object ProfileIntroTimeline {
 class ProfileIntroRequest internal constructor(
     internal val id: Long,
     val name: String,
-    val index: Int,
+    /** Avatar real de onde o voo parte (px da raiz); nulo só em chamadas sem layout. */
+    val start: ProfileStart?,
     val enter: () -> Boolean,
     val onDone: () -> Unit,
     val onCancelled: () -> Unit,
@@ -238,7 +206,7 @@ class ProfileIntroController {
      */
     fun play(
         name: String,
-        index: Int,
+        start: ProfileStart? = null,
         enter: () -> Boolean,
         onDone: () -> Unit = {},
         onCancelled: () -> Unit = {},
@@ -256,7 +224,7 @@ class ProfileIntroController {
         seq += 1
         progress = 0f
         entered = false
-        request = ProfileIntroRequest(seq, name, index, enter, onDone, onCancelled)
+        request = ProfileIntroRequest(seq, name, start, enter, onDone, onCancelled)
     }
 }
 
@@ -354,7 +322,9 @@ fun ProfileIntroHost(controller: ProfileIntroController, modifier: Modifier = Mo
         val destX = dest.x
         val destY = dest.y
         val destScale = dest.scale
-        val origin = remember(req.id, req.index) { profileOriginFor(req.index) }
+        // Sem limites medidos (só em chamadas sem layout), cresce no lugar em vez de
+        // entrar pela borda da tela.
+        val start = req.start ?: ProfileStart(centerX, centerY, basePx)
 
         // Fundo preto puro atrás do avatar (lido só no desenho: nenhuma recomposição por quadro).
         Box(
@@ -369,16 +339,16 @@ fun ProfileIntroHost(controller: ProfileIntroController, modifier: Modifier = Mo
             Modifier
                 .offset {
                     val f = ProfileIntroTimeline.flight(
-                        controller.progress, centerX, centerY, wPx, hPx,
-                        basePx, origin, destX, destY, destScale,
+                        controller.progress, centerX, centerY,
+                        start, basePx, destX, destY, destScale,
                     )
                     IntOffset((f.cx - basePx / 2f).roundToInt(), (f.cy - basePx / 2f).roundToInt())
                 }
                 .size(baseDp)
                 .graphicsLayer {
                     val f = ProfileIntroTimeline.flight(
-                        controller.progress, centerX, centerY, wPx, hPx,
-                        basePx, origin, destX, destY, destScale,
+                        controller.progress, centerX, centerY,
+                        start, basePx, destX, destY, destScale,
                     )
                     scaleX = f.scale
                     scaleY = f.scale
