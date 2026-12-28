@@ -16,6 +16,7 @@ import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -63,6 +64,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -104,6 +106,9 @@ import com.lumen.app.ui.NetcineTheme
 import com.lumen.app.ui.Muted
 import com.lumen.app.ui.PlayerOverlay
 import android.view.KeyEvent
+import com.lumen.app.ui.ProfileIntroController
+import com.lumen.app.ui.ProfileIntroHost
+import com.lumen.app.ui.LocalProfileIntro
 import com.lumen.app.ui.ProfilePicker
 import com.lumen.app.ui.ProfileSheet
 import com.lumen.app.ui.ProfileAvatar
@@ -241,6 +246,9 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NetcineRoot(vm: AppViewModel) {
+    // Uma única animação de entrada/troca de perfil para o app inteiro (celular e TV).
+    val profileIntro = remember { ProfileIntroController() }
+    CompositionLocalProvider(LocalProfileIntro provides profileIntro) {
     Surface(color = Color.Black, contentColor = Snow, modifier = Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize()) {
             var splash by rememberSaveable { mutableStateOf(true) }
@@ -272,14 +280,10 @@ fun NetcineRoot(vm: AppViewModel) {
             }
             val onboardingVisible = picker && onboardingSupported && gateOpen
 
-            // O conteúdo do perfil já fica montado atrás no celular; a escolha de perfil
-            // entra por cima. Sem perfil ativo, fica só um fundo preto (não há por que
-            // montar outra tela de perfis escondida atrás da escolha).
-            // Na TV, enquanto a escolha está aberta, nada do fundo é montado: o controle remoto
-            // não consegue escapar para botões escondidos atrás dela.
-            // Em celular e TV, nada do conteúdo é montado enquanto a escolha de perfil
-            // está aberta: o PIN e a escolha vêm sempre antes da tela principal.
-            if (vm.user != null && !picker) {
+            // Com a animação de entrada em curso o perfil já está autenticado no fim da
+            // pausa central: a tela principal é montada por baixo do preto e aparece
+            // enquanto o avatar voa até a barra. Sem perfil ativo, fica só um fundo preto.
+            if (vm.user != null) {
                 MainContent(vm)
             } else {
                 Box(Modifier.fillMaxSize().background(Color.Black))
@@ -289,11 +293,15 @@ fun NetcineRoot(vm: AppViewModel) {
             // Na TV, a escolha de perfil é modal: o aviso de atualização só entra depois dela.
             if (!BuildConfig.TV || !picker) UpdateHost()
 
+            // A escolha de perfil some no instante em que a entrada é autorizada (sob o
+            // preto da animação), para a tela principal aparecer enquanto o avatar voa.
+            val introEntered = profileIntro.entered
             AnimatedVisibility(
-                visible = picker && !onboardingVisible,
+                visible = picker && !onboardingVisible && !introEntered,
                 enter = fadeIn(tween(Motion.FadeInMs, easing = Motion.Decel)) +
                     scaleIn(tween(Motion.EnterMs, easing = Motion.Push), initialScale = 1.035f),
-                exit = fadeOut(tween(Motion.ExitMs)) +
+                exit = if (introEntered) ExitTransition.None
+                else fadeOut(tween(Motion.ExitMs)) +
                     scaleOut(tween(Motion.ExitMs, easing = Motion.Pop), targetScale = 0.985f),
             ) {
                 // Enquanto o logo cobre a tela, a escolha de perfil já é montada e
@@ -341,6 +349,9 @@ fun NetcineRoot(vm: AppViewModel) {
                 SplashScreen(onHandoff = { handoff = true }) { splash = false }
             }
 
+            // Animação única de entrada/troca de perfil por cima de todo o app (celular e TV).
+            ProfileIntroHost(profileIntro, Modifier.fillMaxSize())
+
             // Fica por último para ter prioridade sobre todos os outros "voltar":
             // com o teclado aberto, o primeiro gesto ou botão de voltar só fecha o
             // teclado; o próximo é que navega (na Buscar, limpa a pesquisa etc.).
@@ -354,6 +365,7 @@ fun NetcineRoot(vm: AppViewModel) {
                 focus.clearFocus(force = true)
             }
         }
+    }
     }
 }
 
@@ -497,17 +509,9 @@ private fun MainContent(vm: AppViewModel) {
 
         // Perfil: abre por cima da barra, como na Netflix. Ao voltar das telas
         // internas ele já aparece pronto, para não piscar a Minha Netcine atrás.
-        AnimatedVisibility(
-            visible = vm.showProfileSheet,
-            modifier = if (BuildConfig.TV) Modifier.tvFocusGate(!vm.showProfileSheet) else Modifier,
-            enter = if (vm.profileSheetInstant) EnterTransition.None
-            else fadeIn(tween(180)) + slideInVertically(tween(Motion.EnterMs, easing = Motion.Push)) { it },
-            exit = fadeOut(tween(180)) + slideOutVertically(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
-        ) {
-            ProfileSheet(vm) {
-                vm.showProfileSheet = false
-                vm.profileSheetInstant = false
-            }
+        ProfileSheetHost(vm) {
+            vm.showProfileSheet = false
+            vm.profileSheetInstant = false
         }
 
         // Detalhes entram deslizando pela direita e voltam pelo mesmo caminho.
@@ -621,6 +625,25 @@ private fun MainContent(vm: AppViewModel) {
                 CircularProgressIndicator(color = Gold)
             }
         }
+    }
+}
+
+/**
+ * Folha "Perfil": com a animação de troca em curso o preto já cobre a tela, então a
+ * folha some na hora (sem deslizar por baixo do avatar).
+ */
+@Composable
+private fun ProfileSheetHost(vm: AppViewModel, onDismiss: () -> Unit) {
+    val intro = LocalProfileIntro.current
+    AnimatedVisibility(
+        visible = vm.showProfileSheet,
+        modifier = if (BuildConfig.TV) Modifier.tvFocusGate(!vm.showProfileSheet) else Modifier,
+        enter = if (vm.profileSheetInstant) EnterTransition.None
+        else fadeIn(tween(180)) + slideInVertically(tween(Motion.EnterMs, easing = Motion.Push)) { it },
+        exit = if (intro.active) ExitTransition.None
+        else fadeOut(tween(180)) + slideOutVertically(tween(Motion.ExitMs, easing = Motion.Pop)) { it },
+    ) {
+        ProfileSheet(vm, onDismiss)
     }
 }
 

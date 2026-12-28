@@ -111,10 +111,26 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     var pinNeed by remember { mutableStateOf<ProfilePinNeed?>(null) }
     var dialogPin by remember { mutableStateOf<String?>(null) }
 
+    // Entrada/troca animada compartilhada: um único voo de avatar para todas as telas.
+    val intro = LocalProfileIntro.current
+    var switching by remember { mutableStateOf(false) }
+    fun enterWithAnimation(name: String, enter: () -> Boolean) {
+        if (switching) return
+        switching = true
+        val index = vm.profiles.indexOfFirst { it.equals(name, true) }
+        intro.play(
+            name = name,
+            index = index,
+            enter = enter,
+            onDone = { switching = false },
+            onCancelled = { switching = false },
+        )
+    }
+
     // Troca com digital: o prompt nativo adapta-se ao sensor do aparelho; erro,
     // cancelamento ou "Usar PIN" caem no diálogo de PIN de sempre.
     val unlock = rememberBiometricUnlock(
-        onSuccess = { name -> vm.switchProfileWithBiometric(name) },
+        onSuccess = { name -> enterWithAnimation(name) { vm.switchProfileWithBiometric(name) } },
         onFallback = { name -> pinNeed = ProfilePinNeed.Switch(name) },
     )
 
@@ -136,7 +152,7 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
     }
     fun requestSwitch(name: String) {
         when {
-            !vm.profileNeedsPin(name) -> vm.switchProfile(name)
+            !vm.profileNeedsPin(name) -> enterWithAnimation(name) { vm.switchProfile(name) }
             vm.profileCanUseBiometric(name) -> unlock(name)
             else -> pinNeed = ProfilePinNeed.Switch(name)
         }
@@ -189,7 +205,7 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .fillMaxHeight(0.952f)
-                .then(if (BuildConfig.TV) Modifier.tvFocusGate(editName != null || createNew || guardianForCreate) else Modifier)
+                .then(if (BuildConfig.TV) Modifier.tvFocusGate(editName != null || createNew || guardianForCreate || switching) else Modifier)
                 .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
                 .background(SheetBg)
                 .navigationBarsPadding()
@@ -289,7 +305,7 @@ fun ProfileSheet(vm: AppViewModel, onDismiss: () -> Unit) {
             onOk = { pin ->
                 pinNeed = null
                 when (need) {
-                    is ProfilePinNeed.Switch -> vm.switchProfile(need.name, pin)
+                    is ProfilePinNeed.Switch -> enterWithAnimation(need.name) { vm.switchProfile(need.name, pin) }
                     is ProfilePinNeed.OpenEdit -> {
                         editPin = pin
                         editName = need.name
@@ -333,8 +349,24 @@ fun ProfileTab(vm: AppViewModel) {
     var createPin by remember { mutableStateOf<String?>(null) }
     var guardianForCreate by remember { mutableStateOf(false) }
 
+    // Entrada/troca animada compartilhada (mesmo voo de avatar do seletor e da folha).
+    val intro = LocalProfileIntro.current
+    var switching by remember { mutableStateOf(false) }
+    fun enterWithAnimation(name: String, enter: () -> Boolean) {
+        if (switching) return
+        switching = true
+        val index = vm.profiles.indexOfFirst { it.equals(name, true) }
+        intro.play(
+            name = name,
+            index = index,
+            enter = enter,
+            onDone = { switching = false },
+            onCancelled = { switching = false },
+        )
+    }
+
     val unlock = rememberBiometricUnlock(
-        onSuccess = { name -> vm.switchProfileWithBiometric(name) },
+        onSuccess = { name -> enterWithAnimation(name) { vm.switchProfileWithBiometric(name) } },
         onFallback = { name -> pinNeed = ProfilePinNeed.Switch(name) },
     )
 
@@ -349,7 +381,7 @@ fun ProfileTab(vm: AppViewModel) {
     }
     fun requestSwitch(name: String) {
         when {
-            !vm.profileNeedsPin(name) -> vm.switchProfile(name)
+            !vm.profileNeedsPin(name) -> enterWithAnimation(name) { vm.switchProfile(name) }
             vm.profileCanUseBiometric(name) -> unlock(name)
             else -> pinNeed = ProfilePinNeed.Switch(name)
         }
@@ -368,6 +400,7 @@ fun ProfileTab(vm: AppViewModel) {
 
     Column(
         Modifier.fillMaxSize().background(Color.Black).statusBarsPadding()
+            .then(if (BuildConfig.TV) Modifier.tvFocusGate(switching) else Modifier)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp),
     ) {
@@ -422,7 +455,7 @@ fun ProfileTab(vm: AppViewModel) {
             onOk = { pin ->
                 pinNeed = null
                 when (need) {
-                    is ProfilePinNeed.Switch -> vm.switchProfile(need.name, pin)
+                    is ProfilePinNeed.Switch -> enterWithAnimation(need.name) { vm.switchProfile(need.name, pin) }
                     is ProfilePinNeed.Rename -> {
                         dialogPin = pin
                         input = need.value
@@ -831,8 +864,24 @@ fun ProfileGate(vm: AppViewModel) {
     var createPin by remember { mutableStateOf<String?>(null) }
     var guardianForCreate by remember { mutableStateOf(false) }
 
+    // Mesmo voo de avatar compartilhado do seletor/folha (celular e TV).
+    val intro = LocalProfileIntro.current
+    var switching by remember { mutableStateOf(false) }
+    fun enterWithAnimation(name: String, enter: () -> Boolean) {
+        if (switching) return
+        switching = true
+        val index = vm.profiles.indexOfFirst { it.equals(name, true) }
+        intro.play(
+            name = name,
+            index = index,
+            enter = enter,
+            onDone = { switching = false },
+            onCancelled = { switching = false },
+        )
+    }
+
     val unlock = rememberBiometricUnlock(
-        onSuccess = { name -> vm.enterProfileWithBiometric(name) },
+        onSuccess = { name -> enterWithAnimation(name) { vm.enterProfileWithBiometric(name) } },
         onFallback = { name -> pinName = name },
     )
 
@@ -846,7 +895,10 @@ fun ProfileGate(vm: AppViewModel) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black).navigationBarsPadding()) {
+    Box(
+        Modifier.fillMaxSize().background(Color.Black).navigationBarsPadding()
+            .then(if (BuildConfig.TV) Modifier.tvFocusGate(switching) else Modifier),
+    ) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 40.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -864,7 +916,7 @@ fun ProfileGate(vm: AppViewModel) {
                         Column(
                             Modifier.width(96.dp).clickable {
                                 when {
-                                    !vm.profileNeedsPin(name) -> vm.enterProfile(name)
+                                    !vm.profileNeedsPin(name) -> enterWithAnimation(name) { vm.enterProfile(name) }
                                     vm.profileCanUseBiometric(name) -> unlock(name)
                                     else -> pinName = name
                                 }
@@ -924,7 +976,7 @@ fun ProfileGate(vm: AppViewModel) {
             onDismiss = { pinName = null },
             onOk = { pin ->
                 pinName = null
-                vm.enterProfile(n, pin)
+                enterWithAnimation(n) { vm.enterProfile(n, pin) }
             },
         )
     }
