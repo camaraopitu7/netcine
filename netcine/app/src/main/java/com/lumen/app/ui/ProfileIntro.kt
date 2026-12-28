@@ -249,19 +249,25 @@ fun ProfileIntroHost(controller: ProfileIntroController, modifier: Modifier = Mo
         controller.progress = 0f
         controller.entered = false
         // Fases em tempo linear sobre o mesmo progresso; as curvas ficam na geometria.
-        animate(0f, ProfileIntroTimeline.EnterEnd, tween(ProfileIntroTimeline.EnterMs, easing = LinearEasing)) { v, _ ->
+        animate(
+            0f, ProfileIntroTimeline.EnterEnd,
+            animationSpec = tween(ProfileIntroTimeline.EnterMs, easing = LinearEasing),
+        ) { v, _ ->
             controller.progress = v
         }
         animate(
             ProfileIntroTimeline.EnterEnd, ProfileIntroTimeline.ExitStart,
-            tween(ProfileIntroTimeline.HoldMs, easing = LinearEasing),
+            animationSpec = tween(ProfileIntroTimeline.HoldMs, easing = LinearEasing),
         ) { v, _ ->
             controller.progress = v
         }
         val ok = runCatching { req.enter() }.getOrDefault(false)
         if (!ok) {
             // Recusou: volta a animação para o seletor em vez de deixar a tela preta.
-            animate(controller.progress, 0f, tween(ProfileIntroTimeline.CancelMs, easing = Motion.Decel)) { v, _ ->
+            animate(
+                controller.progress, 0f,
+                animationSpec = tween(ProfileIntroTimeline.CancelMs, easing = Motion.Decel),
+            ) { v, _ ->
                 controller.progress = v
             }
             if (controller.request === req) {
@@ -275,7 +281,7 @@ fun ProfileIntroHost(controller: ProfileIntroController, modifier: Modifier = Mo
         controller.entered = true
         animate(
             ProfileIntroTimeline.ExitStart, 1f,
-            tween(ProfileIntroTimeline.ExitMs, easing = LinearEasing),
+            animationSpec = tween(ProfileIntroTimeline.ExitMs, easing = LinearEasing),
         ) { v, _ ->
             controller.progress = v
         }
