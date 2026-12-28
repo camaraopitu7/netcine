@@ -147,6 +147,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -696,6 +697,7 @@ fun PlayerOverlay(
     var panel by remember(req) { mutableStateOf<String?>(null) }
     // A velocidade escolhida continua valendo ao trocar de episódio ou de fonte.
     var speed by remember { mutableFloatStateOf(1f) }
+    var boosting by remember { mutableStateOf(false) }
     var pos by remember(req) { mutableLongStateOf(req.startMs) }
     var dur by remember(req) { mutableLongStateOf(0L) }
     // Estado desejado de reprodução (playWhenReady): durante o buffer o ExoPlayer
@@ -1021,7 +1023,8 @@ fun PlayerOverlay(
                         // Em segundo plano o Compose pode estar parado: se o próximo
                         // episódio ainda não vai montar, não deixa a notificação presa.
                         if (!PlaybackMedia.inPip &&
-                            activity?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != true
+                            (activity as? LifecycleOwner)?.lifecycle?.currentState
+                                ?.isAtLeast(Lifecycle.State.STARTED) != true
                         ) {
                             PlaybackMedia.finish(mediaOwner)
                         }
@@ -1140,7 +1143,10 @@ fun PlayerOverlay(
             panel = null
             creditsDismissed = true
             burstOn = false
-            boosting = false
+            if (boosting) {
+                boosting = false
+                if (!req.live) runCatching { exo.setPlaybackSpeed(speed) }
+            }
             lockExpanded = false
             lockUiVisible = false
             if (seeking) {
@@ -1626,7 +1632,6 @@ fun PlayerOverlay(
 
     // Segurar a tela acelera até 1,5x enquanto o dedo estiver apoiado; ao soltar,
     // volta para a velocidade escolhida no painel (que continua sendo a permanente).
-    var boosting by remember { mutableStateOf(false) }
     val boostSpeed = 1.5f
     val boostStart = rememberUpdatedState<() -> Unit>({
         if (!req.live && !locked && panel == null && error == null && !seeking && exo.playWhenReady) {
