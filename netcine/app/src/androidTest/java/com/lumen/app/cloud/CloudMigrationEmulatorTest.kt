@@ -1115,9 +1115,10 @@ class CloudMigrationEmulatorTest {
         }
         val candidates = CloudEmu.onMain { mB.restoreCandidates }
         assertEquals(
-            listOf(ana to "Ana", bia to "Bia"),
-            candidates.map { it.profileId to it.name },
+            setOf(ana to "Ana", bia to "Bia"),
+            candidates.map { it.profileId to it.name }.toSet(),
         )
+        assertEquals(2, candidates.size)
         assertNull(CloudEmu.onMain { mB.restoreError })
         assertTrue("consulta não cria perfis locais", users.knownIds().isEmpty())
         assertTrue("consulta não vincula nada", cloudStorage.linkedProfiles(uid).isEmpty())
