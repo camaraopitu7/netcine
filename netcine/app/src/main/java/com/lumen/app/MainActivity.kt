@@ -327,7 +327,7 @@ fun NetcineRoot(vm: AppViewModel) {
                     containerColor = Color(0xFF2B2B2B),
                     titleContentColor = Color.White,
                     textContentColor = Color.White,
-                    title = { Text("Link inválido", fontWeight = FontWeight.Bold) },
+                    title = { Text("Aviso", fontWeight = FontWeight.Bold) },
                     text = { Text(message) },
                     confirmButton = {
                         TextButton(onClick = { cloud.dismissAuthLinkNotice() }) {

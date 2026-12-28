@@ -1528,8 +1528,9 @@ private fun OnboardingTopBar(onBack: (() -> Unit)?) {
         if (onBack != null) {
             Box(
                 Modifier
-                    .size(42.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
+                    .semantics { contentDescription = "Voltar" }
                     .clickable(role = Role.Button) { onBack() },
                 contentAlignment = Alignment.Center,
             ) {
@@ -1737,6 +1738,7 @@ internal fun OtpCodeField(
         modifier = modifier
             .fillMaxWidth()
             .height(boxHeight)
+            .semantics { contentDescription = "Código de 6 dígitos" }
             .focusRequester(focus)
             .onFocusChanged { focused = it.isFocused },
         textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),

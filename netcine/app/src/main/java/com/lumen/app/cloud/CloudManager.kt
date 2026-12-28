@@ -1225,6 +1225,12 @@ class CloudManager(
                 errorMessage = null
                 statusMessage = "Senha atualizada. Você já está conectado à sua conta."
             } catch (e: CancellationException) {
+                if (verified) {
+                    withContext(NonCancellable) {
+                        withContext(Dispatchers.IO) { runCatching { c.auth.signOut() } }
+                        applySession(null)
+                    }
+                }
                 throw e
             } catch (e: Throwable) {
                 // O código de recuperação já criou sessão, mas a nova senha não foi salva:
@@ -1232,8 +1238,8 @@ class CloudManager(
                 if (verified) {
                     withContext(NonCancellable) {
                         withContext(Dispatchers.IO) { runCatching { c.auth.signOut() } }
+                        applySession(null)
                     }
-                    applySession(null)
                 }
                 errorMessage = friendly(e, "Não foi possível redefinir a senha agora. Tente novamente.")
             } finally {
