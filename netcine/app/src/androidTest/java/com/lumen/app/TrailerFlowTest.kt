@@ -73,6 +73,12 @@ class TrailerFlowTest {
         return out
     }
 
+    /** Espera o aquecimento em segundo plano do clipe do YouTube terminar no servidor simulado. */
+    private fun drainWarmYouTube() {
+        awaitUntil(3_000L) { fake.youTubePlayerCount.get() > 0 }
+        SystemClock.sleep(150L)
+    }
+
     @Test
     fun untrustedDubbedChannelIsIgnoredAndOfficialOriginalWins() = runBlocking {
         val name = "Aventura Azul Teste"
@@ -416,6 +422,7 @@ class TrailerFlowTest {
         // A rodada rápida continua com as mesmas 4 buscas globais do Dailymotion.
         assertEquals(4, fake.searchCount.get())
         assertTrue(fake.lastYouTubeSearchQuery.contains("Wandinha", ignoreCase = true))
+        drainWarmYouTube()
     }
 
     @Test
@@ -485,6 +492,7 @@ class TrailerFlowTest {
         assertNotNull(c)
         assertEquals("yt:fast-yt", c!!.id)
         assertTrue("a rodada rápida esperou o Dailymotion lento: ${elapsed}ms", elapsed < 1_300L)
+        drainWarmYouTube()
     }
 
     @Test
@@ -520,6 +528,7 @@ class TrailerFlowTest {
         assertEquals("yt:slow-yt-dub", c!!.id)
         assertTrue(c.audioPtBr)
         assertTrue(TrailerPolicy.isDubbed(c))
+        drainWarmYouTube()
     }
 
     @Test
