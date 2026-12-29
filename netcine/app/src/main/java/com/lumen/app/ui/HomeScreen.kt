@@ -205,6 +205,8 @@ fun HomeScreen(vm: AppViewModel) {
             item(key = "chips") { Chips(vm) }
 
             if (filter != null) {
+                // "Continuar assistindo" não some só porque um chip de filtro está ativo.
+                if (cont.isNotEmpty()) continueRow(contUnique, vm, "filtered")
                 if (shown.isEmpty() && !vm.homeLoading) {
                     item(key = "grid_empty") {
                         Text(
@@ -221,14 +223,7 @@ fun HomeScreen(vm: AppViewModel) {
                     vm.homeLoading || !vm.homeFeedReady -> item(key = "hero_loading") { HeroSkeleton() }
                 }
 
-                if (cont.isNotEmpty()) {
-                    item(key = "continue_title") { SectionTitle("Continuar assistindo") }
-                    item(key = "continue_row") {
-                        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(contUnique, key = { it.key }, contentType = { "continue" }) { e -> ContinueCard(e, vm) }
-                        }
-                    }
-                }
+                if (cont.isNotEmpty()) continueRow(contUnique, vm, "home")
                 // Perfil novo não tem fileira personalizada nem "Em alta no Netcine":
                 // o destaque e as primeiras fileiras já são o catálogo editorial real.
                 if (hasTaste && picks.isNotEmpty()) {
@@ -301,6 +296,19 @@ private fun HomeRowsSkeleton() {
                         .background(Color.White.copy(alpha = 0.07f)),
                 )
             }
+        }
+    }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.continueRow(
+    contUnique: List<WatchEntry>,
+    vm: AppViewModel,
+    keyPrefix: String,
+) {
+    item(key = "${keyPrefix}_continue_title") { SectionTitle("Continuar assistindo") }
+    item(key = "${keyPrefix}_continue_row") {
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(contUnique, key = { it.key }, contentType = { "continue" }) { e -> ContinueCard(e, vm) }
         }
     }
 }

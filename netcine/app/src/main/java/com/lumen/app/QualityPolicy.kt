@@ -97,4 +97,24 @@ object QualityPolicy {
         val (ad, normal) = streams.partition { it.audioDescription }
         return orderGroup(ad) + orderGroup(normal)
     }
+
+    /**
+     * Ordem do início automático: mesma prioridade de idioma/AD e de qualidade
+     * da lista manual, mas um link direto ≥720p (ou de qualidade desconhecida)
+     * passa na frente de qualquer torrent. Torrent saudável 1080p não pode
+     * segurar o player enquanto um direto 720p abre em segundos; torrents
+     * continuam antes dos links diretos de resolução de reserva (480p/360p).
+     */
+    fun autoplayOrder(streams: List<StreamItem>, wantsAd: Boolean): List<StreamItem> {
+        fun autoGroup(list: List<StreamItem>): List<StreamItem> =
+            list.sortedWith(
+                compareBy<StreamItem> { if (it.dubbed) 0 else 1 }
+                    .thenBy { if (!it.torrent && meetsPreferredFloor(it)) 0 else 1 }
+                    .thenByDescending { tierOf(resolutionOf(it)) }
+                    .thenBy { if (it.torrent) 1 else 0 }
+            )
+        if (!wantsAd) return autoGroup(streams)
+        val (ad, normal) = streams.partition { it.audioDescription }
+        return autoGroup(ad) + autoGroup(normal)
+    }
 }
