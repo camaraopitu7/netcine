@@ -74,11 +74,11 @@ import com.lumen.app.DetailState
 import com.lumen.app.HomeCurator
 import com.lumen.app.HomeRow
 import com.lumen.app.Meta
-import com.lumen.app.ProfilePrefs
 import com.lumen.app.Recs
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import com.lumen.app.Synopsis
+import com.lumen.app.TrailerDetailPolicy
 import com.lumen.app.TrailerSound
 import com.lumen.app.Video
 import com.lumen.app.dedupeMetas
@@ -863,7 +863,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     }
     val activeClip = vm.trailerClip(m)
     val quickPending = vm.trailerPending(m)
-    val autoPreviewOn = ProfilePrefs.autoPreview(vm.user?.name)
+    val autoPreviewOn = vm.autoPreview
     val trailerOn = activeClip != null && vm.playing == null && !vm.playerOpening
     LaunchedEffect(activeClip?.id, trailerOn, autoPreviewOn) {
         trailerCtl.reset()
@@ -899,8 +899,20 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
     LaunchedEffect(trailerNear, trailerAtTop, m.id, autoPreviewOn) {
         if (!trailerNear) {
             trailerVisible = false
-            if (!autoPreviewOn && trailerStarted) trailerPaused = true
-        } else if (trailerAtTop) trailerVisible = true
+            // Mesmo comportamento do celular: com a prévia desligada, sair do
+            // foco volta para a capa (o play é manual); com a prévia ligada,
+            // sair só pausa e voltar ao topo retoma sozinho.
+            if (!autoPreviewOn && trailerStarted) {
+                trailerPaused = true
+                trailerStarted = false
+            }
+        } else if (trailerAtTop) {
+            trailerVisible = true
+            if (autoPreviewOn && trailerOn && !trailerStarted) {
+                trailerStarted = true
+                trailerPaused = false
+            }
+        }
     }
     val trailerPlaying = trailerOn && trailerVisible && !trailerPaused
     // Marca "trailer visto" quando o player está realmente tocando no topo.
@@ -948,12 +960,17 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                         fit = Artwork.isChannel(m) || m.background.isNullOrBlank(),
                         plainDark = Artwork.isChannel(m),
                     )
-                    if (activeClip == null && quickPending) {
-                        CircularProgressIndicator(
+                    when (TrailerDetailPolicy.state(quickPending, activeClip != null)) {
+                        TrailerDetailPolicy.PreviewState.LOADING -> CircularProgressIndicator(
                             color = Color.White.copy(alpha = 0.85f),
                             strokeWidth = 2.dp,
                             modifier = Modifier.align(Alignment.Center).size(30.dp),
                         )
+                        TrailerDetailPolicy.PreviewState.UNAVAILABLE -> TvButton(
+                            "Tentar prévia", "replay", false,
+                            modifier = Modifier.align(Alignment.Center),
+                        ) { vm.retryTrailer(m) }
+                        TrailerDetailPolicy.PreviewState.READY -> Unit
                     }
                     if (trailerOn && activeClip != null) {
                         Box(Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(16f / 9f)) {

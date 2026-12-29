@@ -51,6 +51,12 @@ object SpeedTuning {
     const val STREAM_GATE = 16
     const val WARM_STREAMS_TIMEOUT_MS = 16_000L
     const val FIRST_STREAMS_TIMEOUT_MS = 7_000L
+    // Catálogos da Home em lotes pequenos: sobram vagas na fila compartilhada
+    // (gate(8)) para detalhes, legendas e outras ações iniciadas pela pessoa.
+    const val HOME_CATALOG_CONCURRENCY = 4
+    // Trabalho de trailer/prefetch em segundo plano não fica pendurado para
+    // sempre enquanto o player principal está aberto; tenta de novo depois.
+    const val BACKGROUND_IDLE_WAIT_MS = 4_000L
     // Esperas curtas quando já existe uma fonte tocável (torrent/dublado).
     // Curtas de propósito: o que chegou já pode tocar, e uma fonte melhor que
     // apareça depois entra na lista para troca automática se a atual falhar.

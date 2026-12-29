@@ -27,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
@@ -139,6 +140,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- estado geral
     var user by mutableStateOf<UserData?>(null); private set
+    /**
+     * Prévia automática do perfil ativo como estado observável do Compose.
+     * Antes os detalhes liam ProfilePrefs direto na composição e não reagiam
+     * ao interruptor da tela de edição (celular e TV).
+     */
+    var autoPreview by mutableStateOf(true); private set
+    fun setAutoPreview(name: String, v: Boolean) {
+        ProfilePrefs.setAutoPreview(name, v)
+        val active = user?.name ?: return
+        if (ProfilePrefs.normalizeName(active).equals(ProfilePrefs.normalizeName(name), ignoreCase = true)) {
+            autoPreview = v
+        }
+    }
+    private fun refreshAutoPreview() {
+        autoPreview = user?.let { ProfilePrefs.autoPreview(it.name) } ?: true
+    }
     var tab by mutableIntStateOf(0)
     var page by mutableStateOf<String?>(null)          // subpágina de Minha Netcine
     var pageForward by mutableStateOf(true); private set
@@ -430,6 +447,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var playJob: Job? = null
     /** Geração da tentativa de reprodução atual: evita que um job cancelado mexa no estado novo. */
     private var playToken = 0L
+    /** Momento do toque em Assistir/Continuar, só para medir toque→PlayRequest. */
+    private var playTapAt = 0L
+    /**
+     * Fila única para mexer no motor de torrent fora da thread principal. Mantém
+     * a ordem das chamadas (parar → preparar nova fonte) mesmo com release async.
+     */
+    private val torrentDispatcher = java.util.concurrent.Executors
+        .newSingleThreadExecutor { r -> Thread(r, "netcine-torrent-ctl").apply { isDaemon = true } }
+        .asCoroutineDispatcher()
     /** Muda a cada troca/saída de perfil: invalida respostas atrasadas do perfil antigo. */
     private var profileSession = 0L
     // Lidas e escritas por corrotinas diferentes (detalhe, player, catálogos).
@@ -702,6 +728,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             user = fresh
         }
         refreshParental()
+        refreshAutoPreview()
     }
 
     private data class CloudAppliedState(
@@ -1827,21 +1854,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * para todos os títulos do feed.
      */
     private fun warmTrailerStream(clip: TrailerClip, prefetchMedia: Boolean = false) {
-        val cached = TrailerSources.cached(clip.id)
-        if (cached != null && !TrailerSources.needsRefresh(clip.id)) {
-            if (prefetchMedia) launchClipPrefetch(cached)
-            return
-        }
         viewModelScope.launch(safeHandler) {
-            awaitPlaybackIdle()
-            val resolved = runCatching { TrailerSources.resolve(clip, refresh = cached != null) }.getOrNull()
+            // Ler SharedPreferences (endereços/expiração) é I/O: sai da thread principal.
+            val cachedState = withContext(Dispatchers.IO) {
+                val c = TrailerSources.cached(clip.id)
+                c to (c != null && TrailerSources.needsRefresh(clip.id))
+            }
+            val cached = cachedState.first
+            if (cached != null && !cachedState.second) {
+                if (prefetchMedia) launchClipPrefetch(cached)
+                return@launch
+            }
+            // Não fica esperando o player principal para sempre; se ele ainda
+            // estiver aberto depois do limite, tenta de novo na próxima abertura.
+            if (!awaitPlaybackIdle(SpeedTuning.BACKGROUND_IDLE_WAIT_MS)) return@launch
+            val resolved = runCatching { TrailerSources.resolve(clip, refresh = cachedState.second) }.getOrNull()
             if (resolved != null && prefetchMedia) launchClipPrefetch(resolved)
         }
     }
 
     private fun launchClipPrefetch(stream: TrailerStream) {
         viewModelScope.launch(safeHandler) {
-            awaitPlaybackIdle()
+            if (!awaitPlaybackIdle(SpeedTuning.BACKGROUND_IDLE_WAIT_MS)) return@launch
             runCatching { TrailerMediaCache.prefetch(stream) }
         }
     }
@@ -2171,6 +2205,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         ProfilePrefs.setSyncableChangedListener(null)
         flushPush()
         saveScope.cancel()
+        runCatching { torrentDispatcher.close() }
         super.onCleared()
     }
 
@@ -2435,6 +2470,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         users.signedOut = false
         users.lastUser = u.name
         user = u
+        refreshAutoPreview()
         ensureBackgroundWork()
         reload()
         consumePendingStremio()
@@ -2522,6 +2558,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (active) {
             user = users.load(n)
             users.lastUser = n
+            refreshAutoPreview()
         }
         if (profileId != null) cloudManager?.onLocalDataChanged(profileId)
         cloudManager?.refreshMigrationOffer()
@@ -2588,6 +2625,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         (getApplication<Application>() as? NetcineApp)?.clearImageMemory()
         Preload.reset()
         user = null
+        autoPreview = true
         signedOut = true
         cloudManager?.onActiveProfileChanged()
         refreshBackground()
@@ -3372,31 +3410,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // já abriu com o cache/asset e é atualizada quando o arquivo novo chegar.
         refreshCanonicalInBackground()
         coroutineScope {
+            // A Home disparava todos os catálogos de uma vez e ocupava a fila
+            // compartilhada (gate(8)), atrasando detalhes e legendas pedidos pela
+            // pessoa. Em lotes pequenos sobram vagas para as ações interativas.
+            val homeGate = Semaphore(SpeedTuning.HOME_CATALOG_CONCURRENCY)
             toFetch.forEach { (i, ref) ->
                 launch {
-                    val raw = runCatching { repo.fetchCatalog(ref) }.getOrDefault(emptyList())
-                    val items = withContext(Dispatchers.Default) { dedupeMetas(raw) }
-                    if (items.isNotEmpty()) {
-                        warmCatalogTranslations(items)
-                        done[i] = HomeRow(repo.rowTitle(ref), items)
-                        // Várias linhas chegando juntas recompunham o Início a cada uma e
-                        // engasgavam a rolagem: agrupa as atualizações (no máx. ~6 por segundo).
-                        val now = System.currentTimeMillis()
-                        if (homeRows.isEmpty() || now - lastEmit > 160) {
-                            lastEmit = now
-                            val snap = done.toSortedMap().values.toList()
-                            homeRows = withContext(Dispatchers.Default) {
-                                CanonicalCatalog.mergeInto(canonicalRows, dedupeHomeRows(snap))
+                    homeGate.withPermit {
+                        val raw = runCatching { repo.fetchCatalog(ref) }.getOrDefault(emptyList())
+                        val items = withContext(Dispatchers.Default) { dedupeMetas(raw) }
+                        if (items.isNotEmpty()) {
+                            warmCatalogTranslations(items)
+                            done[i] = HomeRow(repo.rowTitle(ref), items)
+                            // Várias linhas chegando juntas recompunham o Início a cada uma e
+                            // engasgavam a rolagem: agrupa as atualizações (no máx. ~6 por segundo).
+                            val now = System.currentTimeMillis()
+                            if (homeRows.isEmpty() || now - lastEmit > 160) {
+                                lastEmit = now
+                                val snap = done.toSortedMap().values.toList()
+                                homeRows = withContext(Dispatchers.Default) {
+                                    CanonicalCatalog.mergeInto(canonicalRows, dedupeHomeRows(snap))
+                                }
+                                refreshHomePersonalization(250)
+                                if (!firstRowsRecorded) {
+                                    firstRowsRecorded = true
+                                    PerfMetrics.record("home.first_rows_ms", System.currentTimeMillis() - began)
+                                    PerfMetrics.record("home.network_first_ms", System.currentTimeMillis() - began)
+                                }
                             }
-                            refreshHomePersonalization(250)
-                            if (!firstRowsRecorded) {
-                                firstRowsRecorded = true
-                                PerfMetrics.record("home.first_rows_ms", System.currentTimeMillis() - began)
-                                PerfMetrics.record("home.network_first_ms", System.currentTimeMillis() - began)
-                            }
+                            // Assim que a primeira linha chega a tela já sai do esqueleto.
+                            homeLoading = false
                         }
-                        // Assim que a primeira linha chega a tela já sai do esqueleto.
-                        homeLoading = false
                     }
                 }
             }
@@ -4537,14 +4581,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun wifiPromptWait() {
         val p = wifiPrompt ?: return
         wifiPrompt = null
-        if (p.season > 0) {
-            sortedVideos(p.m).filter { it.season == p.season }
-                .filter { downloads.localUri(it.id) == null && !downloads.isStarted(it.id) }
-                .forEach { downloads.markWaiting(it.id, p.m, it, user?.profileId.orEmpty()) }
-        } else {
-            downloads.markWaiting(p.video?.id ?: p.m.id, p.m, p.video, user?.profileId.orEmpty())
+        viewModelScope.launch(safeHandler) {
+            if (p.season > 0) {
+                val eps = withContext(Dispatchers.IO) {
+                    sortedVideos(p.m).filter { it.season == p.season }
+                        .filter { downloads.localUri(it.id) == null && !downloads.isStarted(it.id) }
+                }
+                eps.forEach { downloads.markWaiting(it.id, p.m, it, user?.profileId.orEmpty()) }
+            } else {
+                downloads.markWaiting(p.video?.id ?: p.m.id, p.m, p.video, user?.profileId.orEmpty())
+            }
+            refreshBackground()
         }
-        refreshBackground()
     }
 
     private var networkWatching = false
@@ -4589,8 +4637,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * vídeo). Enquanto um filme/episódio abre ou toca, nada de busca de trailer
      * em segundo plano disputando rede e processamento com ele.
      */
-    private suspend fun awaitPlaybackIdle() {
-        while (playbackBusy()) delay(200)
+    private suspend fun awaitPlaybackIdle(maxWaitMs: Long = Long.MAX_VALUE): Boolean {
+        if (maxWaitMs == Long.MAX_VALUE) {
+            while (playbackBusy()) delay(200)
+            return true
+        }
+        return withTimeoutOrNull(maxWaitMs.coerceAtLeast(1L)) {
+            while (playbackBusy()) delay(200)
+            true
+        } ?: false
     }
 
     private suspend fun resumeWaiting(force: Boolean = false) {
@@ -4627,9 +4682,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toast("Este download começa quando você estiver no Wi-Fi.")
             return
         }
-        val busy = downloads.localUri(key) != null || downloads.isStarted(key)
-        if (!force && !busy && dlWifiOnly && !onWifiNow()) { wifiPrompt = WifiPrompt(m, video, 0); return }
         viewModelScope.launch(safeHandler) {
+            val busy = withContext(Dispatchers.IO) {
+                downloads.localUri(key) != null || downloads.isStarted(key)
+            }
+            if (!force && !busy && dlWifiOnly && !onWifiNow()) {
+                wifiPrompt = WifiPrompt(m, video, 0)
+                return@launch
+            }
             dlPending[key] = true
             try { downloadInner(m, video, key, force) } finally { dlPending.remove(key) }
         }
@@ -4637,8 +4697,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun downloadInner(m: Meta, video: Video?, key: String, force: Boolean) {
         run {
-            if (downloads.localUri(key) != null) { toast("Já está baixado. Veja em Downloads."); return@run }
-            if (downloads.isStarted(key)) { toast("O download já foi iniciado. Acompanhe em Downloads."); return@run }
+            val (local, started) = withContext(Dispatchers.IO) {
+                (downloads.localUri(key) != null) to downloads.isStarted(key)
+            }
+            if (local) { toast("Já está baixado. Veja em Downloads."); return@run }
+            if (started) { toast("O download já foi iniciado. Acompanhe em Downloads."); return@run }
             toast("Preparando o download…")
             val list = runCatching { firstStreams(m, key) }.getOrDefault(emptyList())
             // Com "Economizar espaço" ligado, começa pela versão mais leve da fonte.
@@ -4668,7 +4731,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch(safeHandler) {
             toast("Preparando ${eps.size} episódios…")
-            val pending = eps.filter { downloads.localUri(it.id) == null && !downloads.isStarted(it.id) }
+            val pending = withContext(Dispatchers.IO) {
+                eps.filter { downloads.localUri(it.id) == null && !downloads.isStarted(it.id) }
+            }
             if (pending.isEmpty()) { toast("Esta temporada já foi baixada."); return@launch }
             pending.forEach { dlPending[it.id] = true }
             try {
@@ -5255,6 +5320,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Toca direto: continua de onde parou, ou começa do primeiro episódio. */
     fun quickPlay(m: Meta) {
+        playTapAt = System.currentTimeMillis()
         deferClipsForPlayback()
         playJob?.cancel()
         metaMergeJob?.cancel()
@@ -5356,6 +5422,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playVideo(m: Meta, video: Video?) {
+        playTapAt = System.currentTimeMillis()
         deferClipsForPlayback()
         activeClip = null
         playJob?.cancel()
@@ -5402,9 +5469,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val m = curMeta ?: return
         if (m.type != "series" || Artwork.isLive(m.id, m.type)) return
         val v = m.videos.firstOrNull { it.id == videoId } ?: return
-        if (downloads.localUri(v.id) != null) return
-        repo.rememberTitle(m.type, v.id, m.name, m.releaseInfo)
-        warmPlayback(m.type, v.id, isAdTitle(m))
+        viewModelScope.launch(safeHandler) {
+            if (withContext(Dispatchers.IO) { downloads.localUri(v.id) != null }) return@launch
+            repo.rememberTitle(m.type, v.id, m.name, m.releaseInfo)
+            warmPlayback(m.type, v.id, isAdTitle(m))
+        }
     }
 
     /** Baixa um episódio da série que está aberta no player. */
@@ -5456,11 +5525,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun prefetchNext() {
         val m = curMeta ?: return
         val n = nextVideo() ?: return
-        if (downloads.localUri(n.id) != null) return
-        // Busca fontes e legendas do próximo episódio em segundo plano; o cache
-        // evita repetir a busca quando ele começar de fato.
-        repo.rememberTitle(m.type, n.id, m.name, m.releaseInfo)
-        warmPlayback(m.type, n.id, isAdTitle(m))
+        viewModelScope.launch(safeHandler) {
+            if (withContext(Dispatchers.IO) { downloads.localUri(n.id) != null }) return@launch
+            // Busca fontes e legendas do próximo episódio em segundo plano; o cache
+            // evita repetir a busca quando ele começar de fato.
+            repo.rememberTitle(m.type, n.id, m.name, m.releaseInfo)
+            warmPlayback(m.type, n.id, isAdTitle(m))
+        }
     }
 
     fun playNext() {
@@ -5494,7 +5565,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         failedStreamUrls.add(failed.url)
         markProviderBad(failed)
         forgetRemembered(key)
-        if (failed.torrent) runCatching { TorrentEngine.release() }
+        if (failed.torrent) {
+            // onPlayerFailed é chamado pela UI (não é suspend) e release() mexe
+            // em sockets/threads do torrent: executa na fila de controle do torrent.
+            viewModelScope.launch(torrentDispatcher) { runCatching { TorrentEngine.release() } }
+        }
         // O player ainda pode estar exibindo a fonte que falhou: não tenta de novo a mesma URL.
         val curUrl = playing?.url
         val wantsPt = prefersPtAudio()
@@ -5630,7 +5705,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // A legenda é buscada junto com as fontes: assim ela não soma
             // segundos ao início do vídeo. Canal ao vivo não tem legenda, e o
             // arquivo baixado no aparelho toca na hora sem esperar rede.
-            val local = downloads.localUri(key)
+            // localUri pode esperar o índice de downloads carregar e checar o
+            // disco: nunca na thread principal.
+            val local = withContext(Dispatchers.IO) { downloads.localUri(key) }
             val subsKey = streamsKey(m.type, key)
             val subsJob: Deferred<List<SubtitleItem>>? =
                 if (!live && local == null && subCache[subsKey] == null) warmSubs(m.type, key) else null
@@ -5728,9 +5805,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             )
             val localName = TitleLocalizer.localizeName(m.name, m.id, m.releaseInfo, m.genres)
             // Prepara o motor de torrent para a fonte nova: mantém só o torrent
-            // que vai tocar (ou nenhum, quando a fonte é HTTP).
-            runCatching {
-                if (s.torrent) TorrentEngine.releaseUnless(s.infoHash) else TorrentEngine.release()
+            // que vai tocar (ou nenhum, quando a fonte é HTTP). release* pode
+            // parar threads/sockets do torrent: fora da thread principal, na
+            // mesma fila usada por stopPlaying/onPlayerFailed.
+            withContext(torrentDispatcher) {
+                runCatching {
+                    if (s.torrent) TorrentEngine.releaseUnless(s.infoHash) else TorrentEngine.release()
+                }
+            }
+            if (playTapAt > 0L) {
+                PerfMetrics.record("play.tap_to_request_ms", System.currentTimeMillis() - playTapAt)
+                playTapAt = 0L
             }
             // A escolha entre a versão com audiodescrição e a versão comum é
             // decisão interna do app: não interrompe a reprodução com avisos.
@@ -5904,7 +5989,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playerOpening = false
         playing = null
         activeClip = null
-        runCatching { TorrentEngine.release() }
+        viewModelScope.launch(torrentDispatcher) { runCatching { TorrentEngine.release() } }
         onPlaybackIdle()
     }
 

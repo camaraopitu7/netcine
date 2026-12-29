@@ -84,10 +84,10 @@ import com.lumen.app.Artwork
 import com.lumen.app.BuildConfig
 import com.lumen.app.DetailState
 import com.lumen.app.Meta
-import com.lumen.app.ProfilePrefs
 import com.lumen.app.Recs
 import com.lumen.app.Synopsis
 import com.lumen.app.TrailerClip
+import com.lumen.app.TrailerDetailPolicy
 import com.lumen.app.TrailerSound
 import com.lumen.app.Video
 import com.lumen.app.dedupeMetas
@@ -289,7 +289,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
         if (tab != 2) delay(1200)
         vm.requestTrailers(m)
     }
-    val autoPreviewOn = ProfilePrefs.autoPreview(vm.user?.name)
+    val autoPreviewOn = vm.autoPreview
     val trailerOn = activeClip != null && vm.playing == null && !vm.playerOpening
     LaunchedEffect(activeClip?.id, trailerOn, autoPreviewOn) {
         trailerCtl.reset()
@@ -398,15 +398,23 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                             plainDark = Artwork.isChannel(m),
                         )
                         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.6f to Color.Transparent, 1f to Color.Black)))
-                        // Enquanto o trailer principal é procurado, a capa mostra só o
-                        // carregamento. Sem resultado, fica a capa limpa (sem botão de
-                        // "tentar trailer", que parecia erro mesmo quando ia chegar).
-                        if (activeClip == null && quickPending) {
-                            CircularProgressIndicator(
+                        // Enquanto o trailer principal é procurado, a capa mostra o
+                        // carregamento. Se a busca terminar sem clipe (falha/timeout),
+                        // oferece uma nova tentativa explícita em vez de ficar em silêncio.
+                        when (TrailerDetailPolicy.state(quickPending, activeClip != null)) {
+                            TrailerDetailPolicy.PreviewState.LOADING -> CircularProgressIndicator(
                                 color = Color.White.copy(alpha = 0.85f),
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.align(Alignment.Center).size(30.dp),
                             )
+                            TrailerDetailPolicy.PreviewState.UNAVAILABLE -> DetailButton(
+                                "Tentar prévia", "replay", false,
+                                Modifier.align(Alignment.Center).width(190.dp),
+                            ) {
+                                picked = null
+                                vm.retryTrailer(m)
+                            }
+                            TrailerDetailPolicy.PreviewState.READY -> Unit
                         }
                         if (trailerOn && activeClip != null) {
                             val videoMod = if (BuildConfig.TV) Modifier.align(Alignment.Center).height(430.dp).aspectRatio(16f / 9f)

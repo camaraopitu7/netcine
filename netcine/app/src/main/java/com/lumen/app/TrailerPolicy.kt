@@ -685,3 +685,21 @@ object TrailerPolicy {
             )
         }
 }
+
+/**
+ * Estado visível da prévia nos detalhes (celular e TV). Enquanto a busca está
+ * em andamento mostra carregamento; depois de uma falha/timeout sem clipe,
+ * oferece "Tentar prévia" em vez de deixar a capa silenciosa para sempre.
+ */
+object TrailerDetailPolicy {
+    enum class PreviewState { LOADING, READY, UNAVAILABLE }
+
+    fun state(pending: Boolean, hasClip: Boolean): PreviewState = when {
+        hasClip -> PreviewState.READY
+        pending -> PreviewState.LOADING
+        else -> PreviewState.UNAVAILABLE
+    }
+
+    fun showRetry(pending: Boolean, hasClip: Boolean): Boolean =
+        state(pending, hasClip) == PreviewState.UNAVAILABLE
+}

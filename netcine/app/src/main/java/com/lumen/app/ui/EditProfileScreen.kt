@@ -382,7 +382,7 @@ private fun EditProfileScreenContent(
                 autoNext = autoNext,
                 onAutoNext = { autoNext = it; if (!create) ProfilePrefs.setAutoNext(name, it) },
                 autoPreview = autoPreview,
-                onAutoPreview = { autoPreview = it; if (!create) ProfilePrefs.setAutoPreview(name, it) },
+                onAutoPreview = { autoPreview = it; if (!create) vm.setAutoPreview(name, it) },
                 hasPin = hasPin,
                 onPin = { pinInput = ""; pinError = false; pinStep = if (hasPin) "manage" else "intro"; page = "pin" },
                 onSubStyle = { dlg = "subs" },
@@ -475,7 +475,7 @@ private fun EditProfileScreenContent(
                 }
                 SwitchRow("autoPreview", "Reprodução automática das prévias", autoPreview) {
                     autoPreview = it
-                    if (!create) ProfilePrefs.setAutoPreview(name, it)
+                    if (!create) vm.setAutoPreview(name, it)
                 }
                 if (!create && vm.profiles.size > 1) {
                     Text(
