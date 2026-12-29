@@ -1,6 +1,7 @@
 package com.lumen.app
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -16,6 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object EpisodeRuntime {
     private val mem = ConcurrentHashMap<String, Map<Int, Int>>()
+    private val inFlight = SingleFlight<String, Map<Int, Int>>()
 
     fun key(season: Int, episode: Int): Int = (season shl 12) or (episode and 0xfff)
 
@@ -63,12 +65,20 @@ object EpisodeRuntime {
         }
     }
 
-    suspend fun load(ctx: Context, imdbId: String): Map<Int, Int> = withContext(Dispatchers.IO) {
-        mem[imdbId]?.let { return@withContext it }
+    suspend fun load(ctx: Context, imdbId: String): Map<Int, Int> {
+        mem[imdbId]?.let { return it }
+        val appCtx = ctx.applicationContext ?: ctx
+        return inFlight.run(imdbId) {
+            withContext(Dispatchers.IO) { loadNow(appCtx, imdbId) }
+        }.getOrDefault(emptyMap())
+    }
+
+    private suspend fun loadNow(ctx: Context, imdbId: String): Map<Int, Int> {
+        mem[imdbId]?.let { return it }
         val local = readDisk(ctx, imdbId)
         if (local.isNotEmpty()) {
             mem[imdbId] = local
-            return@withContext local
+            return local
         }
         // O catálogo do IMDb traz a duração exata de cada episódio em segundos;
         // a TVMaze fica de reserva e às vezes arredonda a duração para o horário.
@@ -77,19 +87,27 @@ object EpisodeRuntime {
             mem[imdbId] = fresh
             saveDisk(ctx, imdbId, fresh)
         }
-        fresh
+        return fresh
     }
 
     /** Reserva: TVMaze devolve todos os episódios de uma vez, com runtime em minutos. */
     private suspend fun fetchTvmaze(imdbId: String): Map<Int, Int> {
-        val showId = runCatching {
+        val showId = try {
             val o = JSONObject(Http.get("https://api.tvmaze.com/lookup/shows?imdb=$imdbId", retries = 1))
             o.optInt("id", 0)
-        }.getOrDefault(0)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            0
+        }
         if (showId <= 0) return emptyMap()
-        val arr = runCatching {
+        val arr = try {
             JSONArray(Http.get("https://api.tvmaze.com/shows/$showId/episodes?specials=1", retries = 1))
-        }.getOrNull() ?: return emptyMap()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return emptyMap()
+        }
         val out = HashMap<Int, Int>()
         for (i in 0 until arr.length()) {
             val e = arr.optJSONObject(i) ?: continue
@@ -112,7 +130,7 @@ object EpisodeRuntime {
                 "pageInfo { hasNextPage endCursor } edges { node { runtime { seconds } " +
                 "series { episodeNumber { episodeNumber seasonNumber } } } } } } } }"
             val body = JSONObject().put("query", q).toString()
-            val raw = runCatching {
+            val raw = try {
                 Http.postJson(
                     "https://api.graphql.imdb.com/", body,
                     mapOf(
@@ -121,7 +139,11 @@ object EpisodeRuntime {
                         "x-imdb-user-language" to "en-US",
                     ),
                 )
-            }.getOrNull() ?: break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                break
+            }
             val root = runCatching { JSONObject(raw) }.getOrNull() ?: break
             val eps = root.optJSONObject("data")?.optJSONObject("title")
                 ?.optJSONObject("episodes")?.optJSONObject("episodes") ?: break

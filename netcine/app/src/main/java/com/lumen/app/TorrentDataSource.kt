@@ -32,6 +32,9 @@ class TorrentDataSource internal constructor(
         transferInitializing(dataSpec)
         try {
             val magnet = dataSpec.uri.toString()
+            if (!MediaFormatPolicy.isTorrentUri(magnet)) {
+                throw IOException("Endereço de torrent inválido.")
+            }
             val st = TorrentEngine.openStream(context, magnet, fileIdx, fileName)
             val pos = dataSpec.position.coerceAtLeast(0L)
             if (pos > st.length) throw IOException("Posição além do fim do vídeo do torrent.")

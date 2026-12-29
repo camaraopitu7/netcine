@@ -16,6 +16,7 @@ import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
+import com.lumen.app.MediaFormatPolicy
 import com.lumen.app.PlayRequest
 
 /**
@@ -204,7 +205,7 @@ object Cast {
             .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
             // A URL da ponte (/s?u=...) não tem a extensão original: o tipo vem
             // sempre do endereço real para o receptor reconhecer HLS/DASH.
-            .setContentType(contentType(req.url))
+            .setContentType(contentType(req))
             .setMetadata(metadata)
             .build()
         val data = MediaLoadRequestData.Builder()
@@ -247,11 +248,14 @@ object Cast {
         LanProxy.stop()
     }
 
-    private fun contentType(url: String): String = when {
-        url.contains(".m3u8", true) -> "application/x-mpegURL"
-        url.contains(".mpd", true) -> "application/dash+xml"
-        url.contains(".webm", true) -> "video/webm"
-        url.contains(".mkv", true) -> "video/x-matroska"
-        else -> "video/mp4"
+    private fun contentType(req: PlayRequest): String {
+        val url = req.url
+        return when {
+            req.dash || MediaFormatPolicy.isDashUrl(url) -> "application/dash+xml"
+            req.hls || MediaFormatPolicy.isHlsUrl(url) -> "application/x-mpegURL"
+            url.contains(".webm", true) -> "video/webm"
+            url.contains(".mkv", true) -> "video/x-matroska"
+            else -> "video/mp4"
+        }
     }
 }

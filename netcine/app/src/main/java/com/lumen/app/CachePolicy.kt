@@ -197,6 +197,49 @@ object StartSourcePolicy {
     }
 }
 
+/**
+ * Legendas guardadas em memória: validade curta (como as fontes) e descarte
+ * das URLs que já venceram pelo próprio endereço assinado.
+ */
+object SubtitleCachePolicy {
+    const val MAX_AGE_MS = 25 * 60_000L
+
+    fun usable(items: List<SubtitleItem>, cachedAt: Long, now: Long): List<SubtitleItem> {
+        if (cachedAt <= 0L) return emptyList()
+        if (now - cachedAt > MAX_AGE_MS) return emptyList()
+        val fresh = items.filterNot { SignedUrlExpiryPolicy.isExpired(it.url, now) }
+        return if (fresh.size == items.size) items else fresh
+    }
+}
+
+/**
+ * Cache em disco do player principal: só VOD HTTP(S). Live nunca se repete;
+ * torrent e arquivo local já têm leitura própria; prévia e exportação de clipe
+ * não devem escrever no mesmo cache do player.
+ */
+object MediaCachePolicy {
+    fun eligible(url: String, live: Boolean, torrent: Boolean, mainPlayer: Boolean): Boolean {
+        if (!mainPlayer || live || torrent) return false
+        return url.startsWith("http://", true) || url.startsWith("https://", true)
+    }
+}
+
+/**
+ * Validade da última fonte lembrada do título: links diretos expiram rápido e
+ * não podem ser reabertos horas depois; o ímã de torrent continua o mesmo.
+ */
+object RememberedSourcePolicy {
+    const val DIRECT_TTL_MS = 30 * 60_000L
+    const val TORRENT_TTL_MS = 6 * 60 * 60_000L
+
+    fun ttlMs(torrent: Boolean): Long = if (torrent) TORRENT_TTL_MS else DIRECT_TTL_MS
+
+    fun isFresh(ageMs: Long, torrent: Boolean): Boolean {
+        if (ageMs < 0L) return true
+        return ageMs <= ttlMs(torrent)
+    }
+}
+
 /** Tempos de espera do player antes de trocar de fonte sozinho. */
 object PlaybackTimeoutPolicy {
     const val PHONE_TORRENT_START_MS = 20_000L

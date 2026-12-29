@@ -229,7 +229,7 @@ fun ClipsScreen(vm: AppViewModel) {
             var userPaused by remember(m.id) { mutableStateOf(false) }
             // A página atual já nasce ativa durante o gesto (padrão da 1.1.8):
             // o próximo player está preparado e assume sem esperar o swipe assentar.
-            val active = current && !covered && !userPaused
+            val active = current && !covered && !userPaused && vm.autoPreview
             val clip = vm.trailerClip(m)
             val ctl = remember(m.id) { TrailerController() }
             var shown by remember(m.id, clip?.id) { mutableStateOf(false) }

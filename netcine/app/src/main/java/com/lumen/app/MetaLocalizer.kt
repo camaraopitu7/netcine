@@ -2,6 +2,7 @@ package com.lumen.app
 
 import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -193,14 +194,24 @@ object MetaLocalizer {
         }
     }
 
+    private val inFlight = SingleFlight<String, Boolean>()
+
     /**
      * Consulta o JustWatch para o título e guarda sinopse e episódios.
      * Devolve true quando a consulta teve resposta (achou ou não o título) e
      * false em falha de rede, para o chamador poder tentar de novo depois.
+     * Chamadas concorrentes para o mesmo título compartilham a mesma consulta.
      */
-    suspend fun fetch(m: Meta): Boolean = withContext(Dispatchers.IO) {
-        val key = keyFor(m) ?: return@withContext true
-        if (!shouldFetch(key)) return@withContext true
+    suspend fun fetch(m: Meta): Boolean {
+        val key = keyFor(m) ?: return true
+        if (!shouldFetch(key)) return true
+        return inFlight.run(key) {
+            withContext(Dispatchers.IO) { fetchNow(m, key) }
+        }.getOrDefault(false)
+    }
+
+    private suspend fun fetchNow(m: Meta, key: String): Boolean {
+        if (!shouldFetch(key)) return true
         val imdb = Artwork.imdbId(m.id)?.lowercase()
         val names = LinkedHashSet<String>()
         m.name.trim().takeIf { it.isNotEmpty() }?.let { names += it }
@@ -210,7 +221,7 @@ object MetaLocalizer {
 
         var matched: JSONObject? = null
         for (q in names.take(3)) {
-            val edges = searchEdges(q) ?: return@withContext false
+            val edges = searchEdges(q) ?: return false
             matched = pickCandidate(edges, m, imdb, names)
             if (matched != null) break
         }
@@ -222,9 +233,9 @@ object MetaLocalizer {
                 trimLocked()
                 persistLocked()
             }
-            return@withContext true
+            return true
         }
-        val node = matched ?: return@withContext true
+        val node = matched ?: return true
         val content = node.optJSONObject("content")
         // Idioma original: países de produção do JustWatch (fonte oficial) ou o campo
         // já informado pelo add-on/metadados.
@@ -261,7 +272,7 @@ object MetaLocalizer {
             trimLocked()
             persistLocked()
         }
-        true
+        return true
     }
 
     private suspend fun searchEdges(query: String): JSONArray? {
@@ -277,12 +288,16 @@ object MetaLocalizer {
             )
             .toString()
         val raw = withTimeoutOrNull(7_000) {
-            runCatching {
+            try {
                 Http.postJson(
                     "https://apis.justwatch.com/graphql", body,
                     mapOf("Accept-Language" to "pt-BR,pt;q=0.9,en;q=0.7"),
                 )
-            }.getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
         } ?: return null
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
         if (root.has("errors")) return null
@@ -414,7 +429,15 @@ object MetaLocalizer {
             .header("Accept", "text/html,application/xhtml+xml")
             .header("Accept-Language", "pt-BR,pt;q=0.9,en;q=0.7")
             .build()
-        val html = withTimeoutOrNull(4_500) { runCatching { getText(req) }.getOrNull() } ?: return null
+        val html = withTimeoutOrNull(4_500) {
+            try {
+                getText(req)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        } ?: return null
         for (re in NETFLIX_DESC_RES) {
             val s = re.find(html)?.groupValues?.getOrNull(1) ?: continue
             return s.replace("&amp;", "&", true)

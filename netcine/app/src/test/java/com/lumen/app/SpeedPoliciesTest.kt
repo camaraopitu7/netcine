@@ -39,6 +39,23 @@ class AddonHealthPolicyTest {
     }
 
     @Test
+    fun neverSucceededAddonStaysBehindUnknownAfterFailureTtl() {
+        val failed = AddonStat(
+            ok = 0,
+            fail = 5,
+            latencyMs = 0,
+            lastFail = now - AddonHealthPolicy.BAD_TTL_MS - 1,
+        )
+        val out = AddonHealthPolicy.sort(
+            listOf("failed", "unknown"),
+            { it },
+            mapOf("failed" to failed),
+            now,
+        )
+        assertEquals(listOf("unknown", "failed"), out)
+    }
+
+    @Test
     fun successUsesMovingAverageAndResetsBadStanding() {
         val first = AddonHealthPolicy.next(null, 1_000, ok = true, now = now)
         assertEquals(1_000L, first.latencyMs)

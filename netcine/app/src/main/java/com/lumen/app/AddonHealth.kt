@@ -56,7 +56,10 @@ object AddonHealthPolicy {
             return tier(TIER_UNKNOWN, UNKNOWN_SCORE, 0)
         }
         val recentBad = s.fail > 0 && s.lastFail > s.lastOk && now - s.lastFail < BAD_TTL_MS
-        if (recentBad) {
+        // Um add-on que nunca respondeu bem (ok=0, fail>0) continua atrás dos
+        // desconhecidos mesmo depois do TTL da última falha; antes ele voltava
+        // para o tier "bom" só porque a falha ficou velha.
+        if (recentBad || s.ok == 0) {
             val fails = s.fail.coerceAtMost(4)
             return tier(TIER_BAD, s.latencyMs + fails * FAIL_PENALTY, s.fail)
         }
@@ -103,10 +106,18 @@ class AddonHealthStore(private val prefs: SharedPreferences) {
 
     fun stat(url: String): AddonStat? = AddonHealthPolicy.decode(prefs.getString(key(url), null))
 
+    /** Leitura-modificação-escrita serializada: vários add-ons respondem ao mesmo tempo. */
+    @Synchronized
     fun record(url: String, latencyMs: Long, ok: Boolean, now: Long = System.currentTimeMillis()): AddonStat {
         val next = AddonHealthPolicy.next(stat(url), latencyMs, ok, now)
         prefs.edit().putString(key(url), AddonHealthPolicy.encode(next)).apply()
         return next
+    }
+
+    /** Esquece a saúde de um add-on removido para não deixar lixo em `ah::`. */
+    @Synchronized
+    fun remove(url: String) {
+        prefs.edit().remove(key(url)).apply()
     }
 
     fun snapshot(urls: List<String>): Map<String, AddonStat> {

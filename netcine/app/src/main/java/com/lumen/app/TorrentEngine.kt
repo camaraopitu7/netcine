@@ -293,17 +293,30 @@ internal object TorrentEngine {
         cleaner.execute { runCatching { a.dir.deleteRecursively() } }
     }
 
-    /** Encerra o torrent atual e apaga o que foi baixado para ele. */
-    fun release() {
-        synchronized(lock) { releaseCurrentLocked() }
+    /** Fecha a sessão do libtorrent (threads/sockets/portas) quando não há torrent para tocar. */
+    private fun stopSessionLocked() {
+        val m = manager
+        manager = null
+        // stop() bloqueia até destruir a sessão nativa; fica fora da thread do
+        // player e do dispatcher de torrent, que só espera a criação da próxima.
+        if (m != null) cleaner.execute { runCatching { m.stop() } }
     }
 
-    /** Encerra o torrent atual se ele não for o [hash] informado. */
+    /** Encerra o torrent atual, apaga o que foi baixado e fecha a sessão. */
+    fun release() {
+        synchronized(lock) {
+            releaseCurrentLocked()
+            stopSessionLocked()
+        }
+    }
+
+    /** Encerra o torrent atual se ele não for o [hash] informado; sem próximo torrent, fecha a sessão. */
     fun releaseUnless(hash: String?) {
         synchronized(lock) {
             val cur = active
             if (hash.isNullOrBlank() || cur == null || !cur.hash.equals(hash, true)) {
                 releaseCurrentLocked()
+                if (hash.isNullOrBlank()) stopSessionLocked()
             }
         }
     }
@@ -390,25 +403,40 @@ internal object TorrentEngine {
         if (n <= 0) throw IOException("O torrent não tem arquivos.")
         fun usable(i: Int): Boolean =
             i in 0 until n && !fs.padFileAt(i) && fs.fileSize(i) > 0L
+        fun supported(i: Int): Boolean =
+            usable(i) && MediaFormatPolicy.isSupportedTorrentVideo(fs.filePath(i))
+        fun unsupported(i: Int): Boolean =
+            usable(i) && MediaFormatPolicy.isKnownUnsupportedTorrentVideo(fs.filePath(i))
 
         val wanted = fileName.substringAfterLast('/').substringAfterLast('\\').trim()
         var pick = -1
         if (wanted.isNotEmpty()) {
-            pick = (0 until n).firstOrNull { usable(it) && fs.fileName(it).equals(wanted, ignoreCase = true) } ?: -1
+            pick = (0 until n).firstOrNull {
+                supported(it) && fs.fileName(it).equals(wanted, ignoreCase = true)
+            } ?: -1
             if (pick < 0) {
                 pick = (0 until n).firstOrNull {
-                    usable(it) && fs.filePath(it).substringAfterLast('/').equals(wanted, ignoreCase = true)
+                    supported(it) && fs.filePath(it).substringAfterLast('/').equals(wanted, ignoreCase = true)
                 } ?: -1
             }
         }
-        if (pick < 0 && fileIdx in 0 until n && usable(fileIdx)) pick = fileIdx
+        if (pick < 0 && fileIdx in 0 until n && usable(fileIdx) && !unsupported(fileIdx)) pick = fileIdx
         if (pick < 0) {
-            val videoExts = listOf(".mkv", ".mp4", ".m4v", ".mov", ".webm", ".ts", ".avi", ".wmv", ".mpg", ".mpeg")
             pick = (0 until n)
-                .filter { i -> usable(i) && videoExts.any { fs.filePath(i).endsWith(it, ignoreCase = true) } }
+                .filter(::supported)
                 .maxByOrNull { fs.fileSize(it) } ?: -1
         }
-        if (pick < 0) pick = (0 until n).filter { usable(it) }.maxByOrNull { fs.fileSize(it) } ?: -1
+        if (pick < 0) {
+            val bad = (0 until n).firstOrNull(::unsupported)
+            if (bad != null) {
+                val ext = MediaFormatPolicy.extensionOf(fs.filePath(bad)).uppercase().ifBlank { "desconhecido" }
+                throw IOException(
+                    "O vídeo deste torrent está em $ext, formato que o player não abre. Escolha outra fonte.",
+                )
+            }
+            // Sem extensão reconhecida: mantém o arquivo maior como última tentativa.
+            pick = (0 until n).filter(::usable).maxByOrNull { fs.fileSize(it) } ?: -1
+        }
         if (pick < 0) throw IOException("O torrent não tem nenhum arquivo de vídeo.")
 
         val size = fs.fileSize(pick)

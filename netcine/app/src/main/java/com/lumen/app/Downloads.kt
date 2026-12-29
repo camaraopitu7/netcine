@@ -237,16 +237,14 @@ class Downloads(private val context: Context) {
 
     /**
      * Fonte que pode ser baixada: progressivo (mp4 etc.) ou HLS (VOD, que vira uma
-     * playlist + segmentos locais). DASH e URLs ambíguas continuam de fora.
+     * playlist + segmentos locais). DASH continua de fora; a classificação é a
+     * mesma do player (MediaFormatPolicy).
      */
     private fun usableSource(s: StreamItem): Boolean {
         val url = s.url.trim()
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return false
-        if (s.dash) return false
-        val path = url.substringBefore('?').substringBefore('#').trimEnd('/')
-        if (path.endsWith(".mpd", true)) return false
-        if (s.hls || path.endsWith(".m3u8", true)) return true
-        return !path.endsWith("/m", true)
+        if (s.dash || MediaFormatPolicy.isDashUrl(url)) return false
+        return true
     }
 
     private fun fileNameFor(key: String): String {
@@ -440,7 +438,7 @@ class Downloads(private val context: Context) {
                 }
                 try {
                     val srcUrl = src.url.trim()
-                    val hlsSrc = src.hls || srcUrl.substringBefore('?').substringBefore('#').trimEnd('/').endsWith(".m3u8", true)
+                    val hlsSrc = src.hls || MediaFormatPolicy.isHlsUrl(srcUrl)
                     if (hlsSrc) {
                         downloadHls(item, src, part, started, token, force)
                     } else {

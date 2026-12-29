@@ -1,6 +1,7 @@
 package com.lumen.app
 
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -16,8 +17,12 @@ import java.util.concurrent.ConcurrentHashMap
 object Collections {
     private data class Rel(val imdb: String, val type: String)
 
+    private const val FAIL_TTL_MS = 5 * 60_000L
+    private const val MAX_FAILED = 128
+
     private val cache = ConcurrentHashMap<String, List<Rel>>()
     private val failedAt = ConcurrentHashMap<String, Long>()
+    private val inFlight = SingleFlight<String, List<Pair<String, String>>>()
 
     private val SERIES_CLASSES = setOf(
         "Q5398426", // série de televisão
@@ -47,44 +52,67 @@ object Collections {
         val seed = imdbId.trim()
         if (seed.isEmpty()) return emptyList()
         cache[seed]?.let { return it.map { r -> r.imdb to r.type } }
-        val failed = failedAt[seed] ?: 0L
-        if (failed > 0 && System.currentTimeMillis() - failed < 5 * 60_000L) return emptyList()
-
-        val query = """
-            SELECT DISTINCT ?imdb ?kind WHERE {
-              VALUES ?seed { "$seed" }
-              ?work wdt:P345 ?seed .
-              {
-                ?work wdt:P8345 ?grp . ?item wdt:P8345 ?grp .
-              } UNION {
-                ?work wdt:P179 ?grp . ?item wdt:P179 ?grp .
-              }
-              ?item wdt:P345 ?imdb ; wdt:P31 ?kind .
-              FILTER(?imdb != ?seed)
-            } LIMIT 60
-        """.trimIndent()
-        val url = "https://query.wikidata.org/sparql?format=json&query=" + Uri.encode(query)
-        val body = withTimeoutOrNull(7_000) {
-            runCatching { Http.get(url, retries = 1) }.getOrNull()
-        }
-        if (body.isNullOrBlank()) {
-            failedAt[seed] = System.currentTimeMillis()
-            return emptyList()
-        }
-        val kinds = LinkedHashMap<String, MutableSet<String>>()
-        runCatching {
-            val arr = JSONObject(body).optJSONObject("results")?.optJSONArray("bindings") ?: return@runCatching
-            for (i in 0 until arr.length()) {
-                val b = arr.optJSONObject(i) ?: continue
-                val imdb = b.optJSONObject("imdb")?.optString("value")?.trim().orEmpty()
-                val kind = b.optJSONObject("kind")?.optString("value").orEmpty().substringAfterLast('/')
-                if (imdb.isEmpty() || kind.isEmpty() || imdb == seed) continue
-                kinds.getOrPut(imdb) { LinkedHashSet() } += kind
+        if (recentlyFailed(seed)) return emptyList()
+        return inFlight.run(seed) {
+            cache[seed]?.let { return@run it.map { r -> r.imdb to r.type } }
+            if (recentlyFailed(seed)) return@run emptyList()
+            val query = """
+                SELECT DISTINCT ?imdb ?kind WHERE {
+                  VALUES ?seed { "$seed" }
+                  ?work wdt:P345 ?seed .
+                  {
+                    ?work wdt:P8345 ?grp . ?item wdt:P8345 ?grp .
+                  } UNION {
+                    ?work wdt:P179 ?grp . ?item wdt:P179 ?grp .
+                  }
+                  ?item wdt:P345 ?imdb ; wdt:P31 ?kind .
+                  FILTER(?imdb != ?seed)
+                } LIMIT 60
+            """.trimIndent()
+            val url = "https://query.wikidata.org/sparql?format=json&query=" + Uri.encode(query)
+            val body = withTimeoutOrNull(7_000) {
+                try {
+                    Http.get(url, retries = 1)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
             }
+            if (body.isNullOrBlank()) {
+                markFailed(seed)
+                return@run emptyList()
+            }
+            val kinds = LinkedHashMap<String, MutableSet<String>>()
+            runCatching {
+                val arr = JSONObject(body).optJSONObject("results")?.optJSONArray("bindings") ?: return@runCatching
+                for (i in 0 until arr.length()) {
+                    val b = arr.optJSONObject(i) ?: continue
+                    val imdb = b.optJSONObject("imdb")?.optString("value")?.trim().orEmpty()
+                    val kind = b.optJSONObject("kind")?.optString("value").orEmpty().substringAfterLast('/')
+                    if (imdb.isEmpty() || kind.isEmpty() || imdb == seed) continue
+                    kinds.getOrPut(imdb) { LinkedHashSet() } += kind
+                }
+            }
+            val out = kinds.mapNotNull { (imdb, ks) -> typeOf(ks)?.let { Rel(imdb, it) } }
+            cache[seed] = out
+            out.map { r -> r.imdb to r.type }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun recentlyFailed(seed: String): Boolean {
+        val t = failedAt[seed] ?: return false
+        if (System.currentTimeMillis() - t < FAIL_TTL_MS) return true
+        failedAt.remove(seed, t)
+        return false
+    }
+
+    private fun markFailed(seed: String) {
+        val now = System.currentTimeMillis()
+        failedAt[seed] = now
+        if (failedAt.size > MAX_FAILED) {
+            failedAt.forEach { (k, t) -> if (now - t >= FAIL_TTL_MS) failedAt.remove(k, t) }
         }
-        val out = kinds.mapNotNull { (imdb, ks) -> typeOf(ks)?.let { Rel(imdb, it) } }
-        cache[seed] = out
-        return out.map { r -> r.imdb to r.type }
     }
 
     /** Monta os cartões da coleção: busca cada obra relacionada pelo id no catálogo do Cinemeta. */

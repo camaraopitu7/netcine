@@ -178,12 +178,16 @@ import coil.size.Size as ArtSize
 import com.lumen.app.Artwork
 import com.lumen.app.Http
 import com.lumen.app.ImeBackHandler
+import com.lumen.app.MediaCachePolicy
+import com.lumen.app.MediaFormatPolicy
 import com.lumen.app.MediaSnapshot
 import com.lumen.app.PerfMetrics
 import com.lumen.app.PlayRequest
 import com.lumen.app.PlaybackMedia
 import com.lumen.app.PlaybackTimeoutPolicy
+import com.lumen.app.PlayerMediaCache
 import com.lumen.app.ProfilePrefs
+import com.lumen.app.SchemeRoutingDataSourceFactory
 import com.lumen.app.TorrentDataSource
 import com.lumen.app.cast.Cast
 import com.lumen.app.primaryLangCode
@@ -193,16 +197,27 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 /** Cabeçalhos da mídia: vários servidores recusam players que não se apresentam como navegador. */
-internal fun mediaFactory(context: Context, req: PlayRequest): DataSource.Factory {
-    if (req.torrent) {
-        return TorrentDataSource.Factory(context.applicationContext, req.torrentFileIdx, req.torrentFileName)
-    }
+internal fun mediaFactory(context: Context, req: PlayRequest, cache: Boolean = false): DataSource.Factory {
     val playHeaders = HashMap(req.headers)
     if (playHeaders.keys.none { it.equals("User-Agent", true) }) {
         playHeaders["User-Agent"] = Http.PLAYER_UA
     }
-    val http = OkHttpDataSource.Factory(Http.mediaClient).setDefaultRequestProperties(playHeaders)
-    return DefaultDataSource.Factory(context, http)
+    val rawHttp = DefaultDataSource.Factory(
+        context.applicationContext,
+        OkHttpDataSource.Factory(Http.mediaClient).setDefaultRequestProperties(playHeaders),
+    )
+    // Cache em disco só para o player principal de VOD por HTTP(S): live,
+    // torrent, arquivo baixado local (file:///content://), prévia e exportação
+    // de clipe não devem encher o cache nem disputar escrita com o player.
+    val http = if (MediaCachePolicy.eligible(req.url, req.live, req.torrent, mainPlayer = cache)) {
+        runCatching { PlayerMediaCache.wrap(context.applicationContext, rawHttp) }.getOrDefault(rawHttp)
+    } else rawHttp
+    if (!req.torrent) return http
+    // O mesmo DataSource.Factory atende vídeo e legendas. No torrent, só o
+    // vídeo (magnet:) vai para o motor libtorrent; legendas e capas HTTP(S)
+    // continuam no cliente HTTP em vez de virarem um magnet inválido.
+    val torrent = TorrentDataSource.Factory(context.applicationContext, req.torrentFileIdx, req.torrentFileName)
+    return SchemeRoutingDataSourceFactory(http, torrent)
 }
 
 /** Dolby Vision sem decodificador próprio cai para o HEVC comum, em vez de ficar com a tela preta. */
@@ -799,7 +814,7 @@ fun PlayerOverlay(
             // mais rápido que a busca quadro a quadro, inclusive em streams remotos.
             .setSeekParameters(SeekParameters.CLOSEST_SYNC)
             .setMediaSourceFactory(
-                DefaultMediaSourceFactory(mediaFactory(context, req))
+                DefaultMediaSourceFactory(mediaFactory(context, req, cache = true))
                     // Um único retry curto para tropeços de rede; se continuar ruim, troca de fonte.
                     // Torrent não repete: cada nova tentativa baixa metadata de novo e atrasa o failover.
                     .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(if (req.torrent) 0 else 1)),
@@ -811,9 +826,11 @@ fun PlayerOverlay(
             .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
+                // Mantém CPU e Wi-Fi ativos com a tela apagada (usa o serviço mediaPlayback).
+                setWakeMode(C.WAKE_MODE_NETWORK)
                 val setup = runCatching {
                     val subs = req.subtitles.map { s ->
-                        val mime = if (s.url.substringBefore('?').endsWith(".vtt", true)) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP
+                        val mime = MediaFormatPolicy.subtitleMime(s.url)
                         MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url)).setMimeType(mime).setLanguage(s.lang).build()
                     }
                     val item = MediaItem.Builder()

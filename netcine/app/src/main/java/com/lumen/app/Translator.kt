@@ -2,9 +2,11 @@ package com.lumen.app
 
 import android.content.Context
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Traduz para português do Brasil os textos que os add-ons entregam em inglês
@@ -18,8 +20,12 @@ import org.json.JSONObject
  * mais tarde, sem travar a tela.
  */
 object Translator {
+    private const val FAIL_TTL_MS = 60_000L
+    private const val MAX_FAILED = 256
+
     private var prefs: android.content.SharedPreferences? = null
-    private val failedAt = HashMap<String, Long>()
+    private val failedAt = ConcurrentHashMap<String, Long>()
+    private val inFlight = SingleFlight<String, String?>()
 
     fun init(context: Context) {
         if (prefs == null) prefs = AppPrefs.open(context, "netcine_tr")
@@ -125,6 +131,21 @@ object Translator {
         return prefs?.getString(key(text), null)
     }
 
+    private fun recentlyFailed(k: String): Boolean {
+        val t = failedAt[k] ?: return false
+        if (System.currentTimeMillis() - t < FAIL_TTL_MS) return true
+        failedAt.remove(k, t)
+        return false
+    }
+
+    private fun markFailed(k: String) {
+        val now = System.currentTimeMillis()
+        failedAt[k] = now
+        if (failedAt.size > MAX_FAILED) {
+            failedAt.forEach { (key, t) -> if (now - t >= FAIL_TTL_MS) failedAt.remove(key, t) }
+        }
+    }
+
     /** Chama o serviço de tradução. Devolve null se não deu certo (o texto original continua na tela). */
     suspend fun translate(text: String): String? {
         Titles.curatedTitle(text)?.let { return it }
@@ -132,26 +153,31 @@ object Translator {
         val clean = text.replace(Regex("\\s+"), " ").trim()
         if (clean.isEmpty()) return null
         val k = key(text)
-        val now = System.currentTimeMillis()
-        failedAt[k]?.let { if (now - it < 60_000L) return null }
-        // Textos longos (sinopses completas) vão em blocos: assim nenhum pedaço é
-        // cortado pelo limite do serviço e o resultado final cobre o texto inteiro.
-        val parts = ArrayList<String>()
-        for (piece in chunks(clean, GOOGLE_CHUNK)) {
-            val translated = translateChunk(piece)
-            if (translated.isNullOrBlank()) {
-                failedAt[k] = now
-                return null
+        if (recentlyFailed(k)) return null
+        // Pedidos simultâneos do mesmo texto compartilham uma única chamada.
+        return inFlight.run(k) {
+            cached(text)?.let { return@run it }
+            if (recentlyFailed(k)) return@run null
+            // Textos longos (sinopses completas) vão em blocos: assim nenhum pedaço é
+            // cortado pelo limite do serviço e o resultado final cobre o texto inteiro.
+            val parts = ArrayList<String>()
+            for (piece in chunks(clean, GOOGLE_CHUNK)) {
+                val translated = translateChunk(piece)
+                if (translated.isNullOrBlank()) {
+                    markFailed(k)
+                    return@run null
+                }
+                parts += translated.trim()
             }
-            parts += translated.trim()
-        }
-        val out = parts.joinToString(" ").replace(Regex("\\s+"), " ").trim().ifEmpty { null } ?: run {
-            failedAt[k] = now
-            return null
-        }
-        failedAt.remove(k)
-        prefs?.edit()?.putString(k, out)?.apply()
-        return out
+            val out = parts.joinToString(" ").replace(Regex("\\s+"), " ").trim().ifEmpty { null }
+            if (out == null) {
+                markFailed(k)
+                return@run null
+            }
+            failedAt.remove(k)
+            prefs?.edit()?.putString(k, out)?.apply()
+            out
+        }.getOrNull()
     }
 
     private const val GOOGLE_CHUNK = 800
@@ -213,6 +239,8 @@ object Translator {
             }
             out.trim().ifEmpty { null }
         }
+    } catch (e: CancellationException) {
+        throw e
     } catch (_: Throwable) {
         null
     }
@@ -227,6 +255,8 @@ object Translator {
             val out = JSONObject(body).optJSONObject("responseData")?.optString("translatedText").orEmpty().trim()
             if (out.isEmpty() || out.startsWith("MYMEMORY WARNING", true)) null else out
         }
+    } catch (e: CancellationException) {
+        throw e
     } catch (_: Throwable) {
         null
     }

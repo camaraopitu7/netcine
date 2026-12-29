@@ -475,13 +475,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun cachedStreamList(key: String): List<StreamItem>? {
         val list = streamCache[key] ?: return null
         val at = streamCacheAt[key] ?: 0L
-        val verdict = SpeedTuning.streamsCache.verdict(System.currentTimeMillis() - at)
+        val now = System.currentTimeMillis()
+        val verdict = SpeedTuning.streamsCache.verdict(now - at)
         if (!SpeedTuning.streamsCache.usable(verdict)) {
             streamCache.remove(key)
             streamCacheAt.remove(key)
             return null
         }
-        return list
+        // Link assinado que já venceu pelo próprio endereço não pode ser
+        // oferecido de novo: sai do cache e a próxima busca traz outro.
+        val usable = list.filterNot { SignedUrlExpiryPolicy.isExpired(it.url, now) }
+        if (usable.size != list.size) {
+            if (usable.isEmpty()) {
+                streamCache.remove(key)
+                streamCacheAt.remove(key)
+                return null
+            }
+            streamCache[key] = usable
+        }
+        return usable
     }
 
     private fun streamCacheNeedsRefresh(key: String): Boolean {
@@ -524,7 +536,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val streamWaiters = ConcurrentHashMap<String, CompletableDeferred<List<StreamItem>>>()
     private val streamJobs = ConcurrentHashMap<String, Job>()
     private val subCache = ConcurrentHashMap<String, List<SubtitleItem>>()
+    private val subCacheAt = ConcurrentHashMap<String, Long>()
     private val subJobs = ConcurrentHashMap<String, Deferred<List<SubtitleItem>>>()
+
+    private fun putSubCache(key: String, items: List<SubtitleItem>) {
+        if (items.isEmpty()) return
+        subCache[key] = items
+        subCacheAt[key] = System.currentTimeMillis()
+    }
+
+    /** Legendas em cache ainda válidas; URL assinada vencida ou cache antigo sai na hora. */
+    private fun cachedSubtitles(key: String, now: Long = System.currentTimeMillis()): List<SubtitleItem>? {
+        val list = subCache[key] ?: return null
+        val at = subCacheAt[key] ?: 0L
+        val usable = SubtitleCachePolicy.usable(list, at, now)
+        if (usable.isEmpty()) {
+            subCache.remove(key)
+            subCacheAt.remove(key)
+            return null
+        }
+        if (usable.size != list.size) subCache[key] = usable
+        return usable
+    }
 
     // para o player
     private var curMeta: Meta? = null
@@ -4073,7 +4106,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         detail = d
         // Procura o trailer já no toque do cartão, em paralelo aos metadados e com a
         // rodada curta (dublado/principal): o clipe aparece sem esperar a busca completa.
-        warmTrailer(m, fast = true, upgrade = true)
+        // Com a prévia automática ligada, já baixa os primeiros segundos para o cache.
+        warmTrailer(m, fast = true, upgrade = true, prefetchMedia = autoPreview)
         com.lumen.app.ui.Preload.warmBackdrop(getApplication<Application>().applicationContext, m)
         warmTranslations(m)
         // Já busca elenco/direção/criadores que faltarem, em paralelo aos metadados.
@@ -4326,7 +4360,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun warmSubs(type: String, id: String): Deferred<List<SubtitleItem>>? {
         if (!hasSubtitleAddons()) return null
         val key = streamsKey(type, id)
-        subCache[key]?.let { return CompletableDeferred(it) }
+        cachedSubtitles(key)?.let { return CompletableDeferred(it) }
         subJobs[key]?.let { if (it.isActive) return it }
         val job = viewModelScope.async {
             val list = try {
@@ -4336,8 +4370,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (_: Exception) {
                 emptyList()
             }
-            if (list.isNotEmpty()) subCache[key] = list
-            list
+            val now = System.currentTimeMillis()
+            val fresh = list.filterNot { SignedUrlExpiryPolicy.isExpired(it.url, now) }
+            if (fresh.isNotEmpty()) putSubCache(key, fresh)
+            fresh
         }
         subJobs[key] = job
         job.invokeOnCompletion { subJobs.remove(key, job) }
@@ -4355,6 +4391,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         streamCacheAt.clear()
         streamInfo.clear()
         subCache.clear()
+        subCacheAt.clear()
         streamWaiters.clear()
         subJobs.values.forEach { it.cancel() }
         subJobs.clear()
@@ -4392,11 +4429,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val storeKey = lastSrcKey(key) ?: return null
         val raw = prefs.getString(storeKey, null) ?: return null
         val o = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-        // Links diretos (como os do FenixFlix) expiram; guardar por horas faria a
-        // próxima abertura tentar uma URL morta e cair em failover à toa.
-        if (System.currentTimeMillis() - o.optLong("t") > 90 * 60 * 1000L) return null
+        // Links diretos (como os do FenixFlix) expiram rápido; o ímã de torrent
+        // continua válido por mais tempo. Cada tipo tem sua própria validade.
+        val torrent = o.optBoolean("torrent")
+        if (!RememberedSourcePolicy.isFresh(System.currentTimeMillis() - o.optLong("t"), torrent)) return null
         val url = o.optString("url")
         if (!playableUrl(url)) return null
+        if (SignedUrlExpiryPolicy.isExpired(url)) return null
         val headers = HashMap<String, String>()
         o.optJSONObject("headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
         return StreamItem(
@@ -4411,7 +4450,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             provider = o.optString("provider"),
             hls = o.optBoolean("hls"),
             dash = o.optBoolean("dash"),
-            torrent = o.optBoolean("torrent"),
+            torrent = torrent,
             adPortuguese = o.optBoolean("adPortuguese"),
             infoHash = o.optString("infoHash"),
             torrentFileIdx = o.optInt("torrentFileIdx", -1),
@@ -4470,8 +4509,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         fun adReady(items: List<StreamItem>): Boolean =
             items.any { autoPlayableSource(it) && it.audioDescription }
         cachedStreamList(key)?.let { cached ->
-            // A busca já terminou: o cache é a lista completa e vale como está.
-            if (streamInfo[key]?.final == true) return cached
+            // A busca já terminou: o cache é a lista completa. Se passou da
+            // janela curta (links de alguns add-ons expiram), devolve a lista
+            // conhecida e renova em segundo plano, como no warmStreams.
+            if (streamInfo[key]?.final == true) {
+                if (streamCacheNeedsRefresh(key)) refreshStreamsInBackground(key, m.type, id)
+                return cached
+            }
             if (wantsAd) {
                 if (adReady(cached)) return cached
             } else if (hasDirect4K(cached, wantsPt)) {
@@ -5749,7 +5793,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val local = withContext(Dispatchers.IO) { downloads.localUri(key) }
             val subsKey = streamsKey(m.type, key)
             val subsJob: Deferred<List<SubtitleItem>>? =
-                if (!live && local == null && subCache[subsKey] == null) warmSubs(m.type, key) else null
+                if (!live && local == null && cachedSubtitles(subsKey) == null) warmSubs(m.type, key) else null
             if (!reuse && wifiOnlyPlay && local == null && !isOnWifi(getApplication())) {
                 preparing = false
                 toast("A reprodução só no Wi-Fi está ligada. Conecte-se a um Wi-Fi ou mude isso em Configurações do aplicativo.")
@@ -5817,9 +5861,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             // Legendas prontas entram no pedido; se ainda não chegaram, não
             // seguram a abertura do player (continuam em cache para a próxima).
-            val subs: List<SubtitleItem> = subCache[subsKey]
+            val subs: List<SubtitleItem> = cachedSubtitles(subsKey)
                 ?: (subsJob?.let { withTimeoutOrNull(180) { it.await() } } ?: emptyList())
-                .also { if (it.isNotEmpty()) subCache[subsKey] = it }
+                .also { if (it.isNotEmpty()) putSubCache(subsKey, it) }
 
             val allEps = if (video != null) sortedVideos(m) else emptyList()
             val entry = historyFor(m, video) ?: entryFor(key)

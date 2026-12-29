@@ -16,6 +16,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -152,6 +153,13 @@ object Http {
      * continuam ligados aqui.
      */
     val mediaClient: OkHttpClient = baseClient.newBuilder()
+        // Fila própria para mídia: HLS/DASH pedem segmentos de áudio e vídeo ao
+        // mesmo tempo, e downloads não podem ficar presos no limite padrão de
+        // 5 conexões por host do OkHttp.
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 8
+        })
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(0, TimeUnit.MILLISECONDS)
@@ -1061,19 +1069,11 @@ object AddonApi {
             val binge = hints?.optString("bingeGroup")?.trim().orEmpty()
             val addonKey = a.id.ifBlank { a.name }
             val provider = if (binge.isNotEmpty()) "$addonKey:$binge" else addonKey
-            // Alguns add-ons servem HLS em caminhos sem ".m3u8" (o FenixFlix usa
-            // ".../m"). O player precisa saber para escolher o leitor de HLS.
-            val cleanPath = url.substringBefore('?').substringBefore('#').trimEnd('/')
-            val hls = cleanPath.endsWith("/m", true) || cleanPath.endsWith(".m3u8", true) ||
-                cleanPath.endsWith("/mast", true) || cleanPath.contains("/hls", true) ||
-                ((s.str("name") ?: "") + " " + (s.str("title") ?: "")).lowercase().contains("hls")
-            // Manifesto DASH (.mpd / application/dash+xml): o player precisa do leitor DASH.
-            val dashText = listOfNotNull(
-                cleanPath, s.str("mimeType"), s.str("type"), s.str("name"), s.str("title"), descText,
-            ).joinToString(" ").lowercase()
-            val dash = cleanPath.contains(".mpd", true) ||
-                "application/dash+xml" in dashText ||
-                Regex("""(?:^|[^a-z])dash(?:[^a-z]|$)""").containsMatchIn(dashText)
+            // Classificação única (MediaFormatPolicy): HLS aceita caminhos sem
+            // extensão usados por alguns add-ons (ex.: ".../m"); DASH só pelo
+            // endereço .mpd ou campo técnico explícito, nunca por "dash" no nome.
+            val hls = MediaFormatPolicy.isHls(url, s.str("name") ?: "", s.str("title") ?: "")
+            val dash = MediaFormatPolicy.isDash(url, s.str("mimeType") ?: "", s.str("type") ?: "")
 
             out += JSONObject()
                 .put("addon", a.name)

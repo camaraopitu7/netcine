@@ -388,6 +388,7 @@ class Repository(private val context: Context) {
             prefs.edit().putString("ad_auto_addons", JSONArray(kept).toString()).apply()
         }
         prefs.edit().remove(cacheKey(transportUrl)).remove(cacheAtKey(transportUrl)).apply()
+        addonHealth.remove(transportUrl)
     }
 
     private fun adAutoUrls(): List<String> {
@@ -421,7 +422,10 @@ class Repository(private val context: Context) {
                 val gone = removable.toSet()
                 val kept = urls.filter { it !in gone }
                 if (kept.size != urls.size) save(kept)
-                removable.forEach { prefs.edit().remove(cacheKey(it)).remove(cacheAtKey(it)).apply() }
+                removable.forEach {
+                    prefs.edit().remove(cacheKey(it)).remove(cacheAtKey(it)).apply()
+                    addonHealth.remove(it)
+                }
             }
             prefs.edit()
                 .putString("ad_auto_addons", "[]")
@@ -485,12 +489,29 @@ class Repository(private val context: Context) {
     }
 
     suspend fun subtitles(addons: List<Addon>, type: String, id: String): List<SubtitleItem> = coroutineScope {
-        val asked = pick(addons, "subtitles", type, id)
+        val candidates = pick(addons, "subtitles", type, id)
+        // Add-ons de legenda problemáticos vão para o fim, como nas fontes.
+        val health = addonHealth.snapshot(candidates.map { it.transportUrl })
+        val asked = AddonHealthPolicy.sort(candidates, { it.transportUrl }, health)
         val lists = asked.map { a ->
             async {
-                limited(15_000) {
-                    runCatching { AddonApi.subtitles(a, type, id) }.getOrDefault(emptyList())
-                } ?: emptyList()
+                val t0 = System.nanoTime()
+                val result = limited(15_000) {
+                    try {
+                        AddonApi.subtitles(a, type, id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                val elapsed = (System.nanoTime() - t0) / 1_000_000L
+                if (result == null) {
+                    addonHealth.record(a.transportUrl, elapsed, ok = false)
+                } else if (result.isNotEmpty()) {
+                    addonHealth.record(a.transportUrl, elapsed, ok = true)
+                }
+                result ?: emptyList()
             }
         }.awaitAll()
         lists.flatten()
@@ -1202,17 +1223,11 @@ class Repository(private val context: Context) {
             (a.transportUrl + " " + a.name).contains("iracema", ignoreCase = true) -> 9_000L
             else -> STREAM_ADDON_TIMEOUT_MS
         }
-        val lock = Any()
-        val raw = ArrayList<JSONObject>()
-        var torrents = 0
-        var others = 0
-        var failed = 0
-        var done = 0
-        var adDone = 0
-        // Reaproveita o ranking quando um add-on falha ou só devolve torrents:
-        // antes cada resposta refazia o parse/sort de toda a lista no núcleo.
-        var rankedCache: List<StreamItem> = emptyList()
-        var rankedCount = -1
+        // Cada resultado atualiza o agregado e é emitido sob o mesmo mutex: o
+        // ranking (JNI + JSON) continua fora da busca concorrente dos add-ons,
+        // mas um lote antigo nunca sobrescreve o novo nem sai depois do final.
+        val aggregation = StreamsAggregation<JSONObject>(asked.size, adAsked) { rankStreams(it) }
+        val emitMutex = Mutex()
         coroutineScope {
             asked.forEach { a ->
                 launch {
@@ -1241,43 +1256,27 @@ class Repository(private val context: Context) {
                         null
                     }
                     val elapsed = (System.nanoTime() - t0) / 1_000_000L
-                    addonHealth.record(a.transportUrl, elapsed, ok = r != null)
+                    // HTTP 200 sem nenhuma fonte não é sucesso nem falha de rede:
+                    // não deixa a saúde do add-on melhor (ou pior) sem evidência.
+                    if (r == null) {
+                        addonHealth.record(a.transportUrl, elapsed, ok = false)
+                    } else if (r.items.isNotEmpty()) {
+                        addonHealth.record(a.transportUrl, elapsed, ok = true)
+                    }
                     PerfMetrics.record("stream.addon.${a.name}", elapsed)
-                    // O ranking (JNI + JSON) roda FORA do lock: um add-on lento não
-                    // segura os demais nem a emissão dos lotes já prontos.
-                    val toRank: List<JSONObject> = synchronized(lock) {
-                        if (r == null) {
-                            failed++
-                        } else {
-                            raw += r.items
-                            torrents += r.torrents
-                            others += r.others
-                        }
-                        if (a.transportUrl in AD_ADDONS) adDone++
-                        done++
-                        if (raw.size != rankedCount) raw.toList() else emptyList()
-                    }
-                    if (toRank.isNotEmpty()) {
-                        val fresh = rankStreams(toRank)
-                        synchronized(lock) {
-                            rankedCache = fresh
-                            rankedCount = toRank.size
-                        }
-                    }
-                    var firstResponse = false
-                    var lastResponse = false
-                    val snap = synchronized(lock) {
-                        firstResponse = done == 1
-                        lastResponse = done == asked.size
-                        StreamsResult(
-                            rankedCache, asked.size, torrents, failed, others,
-                            final = done == asked.size,
-                            pendingAd = adAsked - adDone,
+                    emitMutex.withLock {
+                        val emission = aggregation.record(
+                            items = if (r == null) null else r.items,
+                            torrentsDelta = r?.torrents ?: 0,
+                            othersDelta = r?.others ?: 0,
+                            isAd = a.transportUrl in AD_ADDONS,
                         )
+                        if (emission != null) {
+                            if (emission.first) PerfMetrics.record("streams.first_ms", (System.nanoTime() - flowStart) / 1_000_000L)
+                            if (emission.last) PerfMetrics.record("streams.final_ms", (System.nanoTime() - flowStart) / 1_000_000L)
+                            send(emission.result)
+                        }
                     }
-                    if (firstResponse) PerfMetrics.record("streams.first_ms", (System.nanoTime() - flowStart) / 1_000_000L)
-                    if (lastResponse) PerfMetrics.record("streams.final_ms", (System.nanoTime() - flowStart) / 1_000_000L)
-                    send(snap)
                 }
             }
         }
