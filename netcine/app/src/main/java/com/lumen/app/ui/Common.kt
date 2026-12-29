@@ -102,6 +102,7 @@ fun hueColor(name: String, light: Float = 0.30f): Color {
 fun Cover(
     url: String?, name: String, modifier: Modifier = Modifier,
     fallbackUrl: String? = null, fit: Boolean = false, plainDark: Boolean = false,
+    backdrop: Boolean = true,
     id: String? = null, kind: String = "poster",
     onLoaded: (() -> Unit)? = null,
     placeholder: (@Composable () -> Unit)? = null,
@@ -138,7 +139,7 @@ fun Cover(
         }
     }
     Box(
-        modifier.background(bg),
+        if (backdrop) modifier.background(bg) else modifier,
         contentAlignment = Alignment.Center,
     ) {
         if (showPlaceholder) {
