@@ -205,10 +205,11 @@ object SearchRank {
     }
 
     /**
-     * Ordena pelo quão perto o título está do texto digitado. Nos nomes que
-     * combinam de verdade (exato, começa ou contém), votos/popularidade somam à
-     * relevância; nota, gosto e ordem original desempatam. Títulos apenas
-     * semelhantes entram depois dos melhores, sem nunca passar na frente deles.
+     * Ordena pelo quão perto o título está do texto digitado. Nome exato vem
+     * sempre antes de "começa com", que vem antes de "contém"; dentro de cada
+     * faixa, votos/popularidade somam à relevância e nota, gosto e ordem
+     * original desempatam. Títulos apenas semelhantes entram depois dos melhores,
+     * sem nunca passar na frente deles.
      */
     fun rank(
         list: List<Meta>,
@@ -235,8 +236,8 @@ object SearchRank {
         }
         if (scored.isEmpty()) return pool.take(limit)
         val strong = scored.filter { it.tier <= 2 }.sortedWith(
-            compareByDescending<Scored> { it.rel + it.pop + it.tie * 0.6 }
-                .thenBy { it.tier }
+            compareBy<Scored> { it.tier }
+                .thenByDescending { it.rel + it.pop + it.tie * 0.6 }
                 .thenByDescending { it.rel }
                 .thenByDescending { it.tie },
         )

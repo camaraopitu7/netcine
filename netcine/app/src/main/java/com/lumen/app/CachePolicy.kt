@@ -64,6 +64,9 @@ object SpeedTuning {
     const val DIRECT_WAIT_MS = 600L
     // Fonte só em 480p/360p: espera um instante por 720p/1080p/4K antes de abrir.
     const val QUALITY_WAIT_MS = 450L
+    // Ainda há add-ons respondendo e só chegou torrent: espera um instante por um
+    // link direto (ex.: Stravo/FenixFlix em ~1,4 s) antes de abrir o torrent lento.
+    const val DIRECT_SOURCE_WAIT_MS = 1_800L
 
     // Cache dos manifests dos add-ons: dentro da janela curta nem toca a rede.
     val manifestCache = CachePolicy(
@@ -122,4 +125,91 @@ object StreamWaitPolicy {
         onlyTorrents -> TORRENT_ONLY_WAIT_MS
         else -> LANGUAGE_WAIT_MS
     }
+}
+
+/**
+ * Regras puras da escolha automática de fonte: o que pode tocar sozinho, o que
+ * é torrent lento e quanto ainda vale esperar quando só há torrent (ou nada
+ * tocável) e a busca continua ativa em segundo plano.
+ */
+object StartSourcePolicy {
+    const val TORRENT_HEALTHY_SEEDERS = 3
+
+    private val BAD_SOURCE_MARKS = listOf(
+        "hdcam", "camrip", "telesync", "hdts", "telecine", " cam ",
+    )
+
+    /** Cópia CAM/TS ou torrent sem sementes conhecidas não é escolha automática. */
+    fun isAutoPlayable(s: StreamItem): Boolean {
+        val text = (s.name + " " + s.title + " " + s.torrentFileName).lowercase()
+        if (BAD_SOURCE_MARKS.any { it in text }) return false
+        if (s.torrent && s.seeders == 0) return false
+        return true
+    }
+
+    /** Torrent com 1–2 sementes conhecidas fica como reserva atrás de links diretos. */
+    fun isSlowTorrent(s: StreamItem): Boolean =
+        s.torrent && s.seeders in 1 until TORRENT_HEALTHY_SEEDERS
+
+    /**
+     * A fonte lembrada de uma reprodução anterior não pode passar na frente de
+     * um link direto já pronto no cache: torrent lembrado só reabre na hora se
+     * não houver link direto compatível e preferencial disponível.
+     */
+    fun canReuseRemembered(
+        remembered: StreamItem,
+        cached: List<StreamItem>?,
+        wantsAd: Boolean,
+        wantsPt: Boolean,
+    ): Boolean {
+        if (isSlowTorrent(remembered)) return false
+        if (remembered.torrent && cached != null && hasDirectReady(cached, wantsAd, wantsPt)) return false
+        return true
+    }
+
+    /** Já existe link direto tocável, na qualidade/idioma/AD preferidos? */
+    fun hasDirectReady(items: List<StreamItem>, wantsAd: Boolean, wantsPt: Boolean): Boolean =
+        items.any { s ->
+            isAutoPlayable(s) && !s.torrent && QualityPolicy.meetsPreferredFloor(s) &&
+                (!wantsPt || s.dubbed) &&
+                (!wantsAd || (s.audioDescription && (!wantsPt || s.adPortuguese)))
+        }
+
+    fun hasPlayable(items: List<StreamItem>): Boolean = items.any(::isAutoPlayable)
+
+    /**
+     * Quanto esperar por uma fonte melhor com a busca ainda ativa.
+     * 0 = não esperar; [SpeedTuning.DIRECT_SOURCE_WAIT_MS] quando já há algo
+     * tocável (ex.: torrent) e um link direto ainda pode chegar;
+     * [SpeedTuning.FIRST_STREAMS_TIMEOUT_MS] quando nada tocável chegou.
+     */
+    fun waitBudgetMs(
+        items: List<StreamItem>,
+        active: Boolean,
+        final: Boolean,
+        wantsAd: Boolean,
+        wantsPt: Boolean,
+    ): Long {
+        if (!active || final) return 0L
+        if (hasDirectReady(items, wantsAd, wantsPt)) return 0L
+        return if (hasPlayable(items)) SpeedTuning.DIRECT_SOURCE_WAIT_MS
+        else SpeedTuning.FIRST_STREAMS_TIMEOUT_MS
+    }
+}
+
+/** Tempos de espera do player antes de trocar de fonte sozinho. */
+object PlaybackTimeoutPolicy {
+    const val PHONE_TORRENT_START_MS = 20_000L
+    const val TV_TORRENT_START_MS = 45_000L
+    const val HTTP_START_MS = 8_000L
+    const val TORRENT_STALL_MS = 20_000L
+    const val HTTP_STALL_MS = 7_000L
+
+    fun startMs(torrent: Boolean, tv: Boolean): Long = when {
+        !torrent -> HTTP_START_MS
+        tv -> TV_TORRENT_START_MS
+        else -> PHONE_TORRENT_START_MS
+    }
+
+    fun stallMs(torrent: Boolean): Long = if (torrent) TORRENT_STALL_MS else HTTP_STALL_MS
 }

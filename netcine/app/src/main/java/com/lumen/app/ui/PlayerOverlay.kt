@@ -182,6 +182,7 @@ import com.lumen.app.MediaSnapshot
 import com.lumen.app.PerfMetrics
 import com.lumen.app.PlayRequest
 import com.lumen.app.PlaybackMedia
+import com.lumen.app.PlaybackTimeoutPolicy
 import com.lumen.app.ProfilePrefs
 import com.lumen.app.TorrentDataSource
 import com.lumen.app.cast.Cast
@@ -1375,9 +1376,11 @@ fun PlayerOverlay(
     // a bolinha girando para sempre.
     LaunchedEffect(buffering, started, error) {
         if (buffering && !started && error == null) {
-            // Fonte comum: 8 segundos sem começar já é fonte ruim. Torrent precisa de
-            // mais tempo para achar peers e baixar a primeira peça antes de o vídeo abrir.
-            val delayMs = if (req.torrent) 45_000L else 8_000L
+            // Fonte comum: 8 segundos sem começar já é fonte ruim. No celular o
+            // torrent ganha menos tempo (links diretos são priorizados no início
+            // automático); na TV mantém a janela maior para achar peers e baixar
+            // a primeira peça antes de o vídeo abrir.
+            val delayMs = PlaybackTimeoutPolicy.startMs(req.torrent, BuildConfig.TV)
             delay(delayMs)
             if (buffering && !started && error == null && exo.playWhenReady) {
                 if (!failNow()) error = "Não consegui iniciar este vídeo. Tente outra fonte."
@@ -1388,7 +1391,7 @@ fun PlayerOverlay(
     // Já estava tocando e o buffer travou de vez: em vez de ficar parado, tenta outra fonte.
     LaunchedEffect(buffering, started, error) {
         if (buffering && started && error == null) {
-            delay(if (req.torrent) 20_000 else 7_000)
+            delay(PlaybackTimeoutPolicy.stallMs(req.torrent))
             if (buffering && started && error == null && exo.playWhenReady) {
                 if (!failNow()) error = "A reprodução travou nesta fonte. Tente novamente ou escolha outra."
             }

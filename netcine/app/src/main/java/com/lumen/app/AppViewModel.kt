@@ -2874,12 +2874,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun continueList(): List<WatchEntry> {
         val u = user ?: return emptyList()
+        // Agrupa pela série/título e escolhe o episódio em andamento mais recente:
+        // um episódio concluído não esconde outro ainda pela metade na fileira.
         return distinctWatches(
-            u.history.values.groupBy { canonicalWatchKey(it) }
-                .map { (_, v) -> v.maxByOrNull { it.t }!! }
-                // Posição 0 é um título/episódio que a pessoa voltou para o começo: não há o que continuar.
-                .filter { !it.done && it.dur > 0 && it.pos > 15_000 && !Artwork.isLive(it.id, it.type) && allowsMeta(it.toMeta()) }
-                .sortedByDescending { it.t },
+            ContinueWatchingPolicy.select(
+                entries = u.history.values,
+                allows = ::allowsMeta,
+                groupKey = ::canonicalWatchKey,
+            ),
         )
     }
 
@@ -4484,6 +4486,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // cedo demais e deixar a pessoa sem nada para assistir.
         var list = withTimeoutOrNull(SpeedTuning.FIRST_STREAMS_TIMEOUT_MS) { pending.await() } ?: cachedStreamList(key) ?: emptyList()
         if (!wantsAd) {
+            // O prefetch pode ter fechado um lote parcial só com torrent enquanto
+            // outros add-ons ainda respondem. Se um link direto ainda pode chegar,
+            // espera um instante curto (ou até o teto quando nada tocável veio).
+            val budget = StartSourcePolicy.waitBudgetMs(
+                items = list,
+                active = streamJobs[key]?.isActive == true,
+                final = streamInfo[key]?.final == true,
+                wantsAd = false,
+                wantsPt = wantsPt,
+            ).coerceAtMost((began + SpeedTuning.FIRST_STREAMS_TIMEOUT_MS - System.currentTimeMillis()).coerceAtLeast(0L))
+            list = awaitBetterSources(key, list, wantsAd = false, wantsPt = wantsPt, budgetMs = budget)
             PerfMetrics.record("stream.play_ready_ms", System.currentTimeMillis() - began)
             return list
         }
@@ -4507,6 +4520,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (ready(list, streamInfo[key])) break
         }
         PerfMetrics.record("stream.play_ready_ms", System.currentTimeMillis() - began)
+        return cachedStreamList(key) ?: list
+    }
+
+    /**
+     * Continua acompanhando o cache enquanto a busca em segundo plano ainda está
+     * ativa, até chegar link direto compatível, a busca terminar ou o prazo acabar.
+     */
+    private suspend fun awaitBetterSources(
+        key: String,
+        initial: List<StreamItem>,
+        wantsAd: Boolean,
+        wantsPt: Boolean,
+        budgetMs: Long,
+    ): List<StreamItem> {
+        var list = initial
+        if (budgetMs <= 0L) return cachedStreamList(key) ?: list
+        var deadline = System.currentTimeMillis() + budgetMs
+        var fullBudget = budgetMs >= SpeedTuning.FIRST_STREAMS_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline && streamJobs[key]?.isActive == true) {
+            if (streamInfo[key]?.final == true) break
+            if (StartSourcePolicy.hasDirectReady(list, wantsAd, wantsPt)) break
+            delay(100)
+            cachedStreamList(key)?.let { list = it }
+            // Assim que algo tocável aparece, espera no máximo o instante curto
+            // por um link direto em vez de consumir o teto inteiro.
+            if (fullBudget && StartSourcePolicy.hasPlayable(list)) {
+                deadline = minOf(deadline, System.currentTimeMillis() + SpeedTuning.DIRECT_SOURCE_WAIT_MS)
+                fullBudget = false
+            }
+        }
         return cachedStreamList(key) ?: list
     }
 
@@ -5269,17 +5312,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return if (bad.isEmpty()) streams else ok + bad
     }
 
-    private val badSourceMarks = listOf(
-        "hdcam", "camrip", "telesync", "hdts", "telecine", " cam ",
-    )
-
     /** Cópia CAM/TS ou torrent sem sementes conhecidas: fica na lista, mas não é escolha automática. */
-    private fun autoPlayableSource(s: StreamItem): Boolean {
-        val text = (s.name + " " + s.title + " " + s.torrentFileName).lowercase()
-        if (badSourceMarks.any { it in text }) return false
-        if (s.torrent && s.seeders == 0) return false
-        return true
-    }
+    private fun autoPlayableSource(s: StreamItem): Boolean = StartSourcePolicy.isAutoPlayable(s)
 
     /** Downloads usam só links diretos: torrent não é baixado pelo gerenciador de downloads. */
     private fun pick(streams: List<StreamItem>): List<StreamItem> =
@@ -5295,24 +5329,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // baixar a primeira peça (1 semente chegou a levar mais de 12 s até o
     // primeiro quadro); continua jogável, mas vira reserva atrás de links diretos
     // e de torrents saudáveis. Quantidade desconhecida (-1) não é penalizada.
-    private fun isSlowTorrent(s: StreamItem): Boolean =
-        s.torrent && s.seeders in 1 until TORRENT_HEALTHY_SEEDERS
+    private fun isSlowTorrent(s: StreamItem): Boolean = StartSourcePolicy.isSlowTorrent(s)
 
     private fun pickStreams(m: Meta, streams: List<StreamItem>): List<StreamItem> {
         val playable = streams.filter(::autoPlayableSource)
-        // Fase 6: dublado pt-BR primeiro; 4K > 1080p > 720p > 480p (fallback);
-        // torrents ≥720p entram antes de qualquer 480p. Servidores que acabaram
-        // de falhar vão para o fim, sem mudar a ordem de qualidade dos demais.
-        val ranked = QualityPolicy.order(playable, wantsAd = isAdTitle(m))
+        // Início automático: dublado pt-BR e AD primeiro; link direto ≥720p na
+        // frente de torrents; qualidade e torrents saudáveis como reserva.
+        val ranked = QualityPolicy.autoplayOrder(playable, wantsAd = isAdTitle(m))
         // Torrents lentos (poucos sementes) vão para o fim: um link direto 480p
         // abre em segundos, enquanto um torrent 720p com 1 semente pode levar
         // mais de 10 s só para o primeiro quadro (ou nem completar).
         val (healthy, slow) = ranked.partition { !isSlowTorrent(it) }
         return orderByHealth(healthy) + orderByHealth(slow)
-    }
-
-    private companion object {
-        const val TORRENT_HEALTHY_SEEDERS = 3
     }
 
     /** Resumo da saúde de um add-on para a tela de Add-ons. */
@@ -5598,12 +5626,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             playToken++
             playJob = viewModelScope.launch(safeHandler) {
                 preparing = true
-                val fresh = withTimeoutOrNull(6_000) {
+                val fresh = withTimeoutOrNull(SpeedTuning.FIRST_STREAMS_TIMEOUT_MS) {
                     runCatching { warmStreams(m.type, key, isAdTitle(m)).await() }.getOrNull()
                 } ?: cachedStreamList(cacheKey)
-                val list = fresh
-                    ?.let { pickStreams(m, it).filter(::usable) }
-                    .orEmpty()
+                var pool = fresh.orEmpty()
+                fun usableNow(): List<StreamItem> = pickStreams(m, pool).filter(::usable)
+                // O lote parcial pode ter vindo de antes da fonte lembrada falhar;
+                // se ainda não há nada utilizável, acompanha a busca que continua ativa.
+                if (usableNow().isEmpty() && streamJobs[cacheKey]?.isActive == true) {
+                    val until = System.currentTimeMillis() + SpeedTuning.FIRST_STREAMS_TIMEOUT_MS
+                    while (System.currentTimeMillis() < until && streamJobs[cacheKey]?.isActive == true) {
+                        if (streamInfo[cacheKey]?.final == true) break
+                        delay(100)
+                        cachedStreamList(cacheKey)?.let { pool = it }
+                        if (usableNow().isNotEmpty()) break
+                    }
+                }
+                val list = usableNow()
                 if (list.isEmpty()) {
                     preparing = false
                     toast(noSourceMessage(m.type, key))
@@ -5640,7 +5679,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         playJob = viewModelScope.launch(safeHandler) {
             preparing = true
             try {
-                val fresh = withTimeoutOrNull(6_000) {
+                val fresh = withTimeoutOrNull(SpeedTuning.FIRST_STREAMS_TIMEOUT_MS) {
                     runCatching { warmStreams(m.type, key, isAdTitle(m)).await() }.getOrNull()
                 } ?: cachedStreamList(cacheKey)
                 val list = fresh
@@ -5741,9 +5780,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val rememberedRaw = if (live) null else lastSource(key)?.takeIf { r ->
                         if (!compatibleSource(r)) return@takeIf false
                         // Torrent lento lembrado (inclusive de versões antigas) não
-                        // reabre na frente: escolhe de novo entre as fontes atuais,
-                        // onde ele fica como reserva.
-                        !isSlowTorrent(r)
+                        // reabre na frente, e torrent lembrado não passa na frente de
+                        // um link direto já pronto no cache.
+                        StartSourcePolicy.canReuseRemembered(r, cachedStreamList(key), wantsAd, wantsPt)
                     }
                     // A fonte lembrada não pode passar na frente de um 4K já disponível:
                     // se o cache do título tem 4K e a lembrada é inferior, refaz a escolha.
