@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-29T15:08:19Z",
+  "updated": "2026-12-30T14:27:41Z",
   "source": "FenixFlix (catálogos públicos em pt-BR)",
   "rows": [
     {
@@ -16,18 +16,18 @@
           "description": "Heróis icônicos de três universos diferentes são colocados em rota de colisão mortal e enfrentam uma ameaça existencial sem precedentes, diferente de tudo que já vivenciaram antes."
         },
         {
-          "id": "tt33764258",
-          "type": "movie",
-          "name": "A Odisseia",
-          "poster": "https://image.tmdb.org/t/p/w500/rKg1iPC0xrmyd9cZYvcil8d9I6W.jpg",
-          "description": "Acompanhe o rei grego Odisseu em sua perigosa jornada de 20 anos para voltar a Ítaca após a Guerra de Troia, enfrentando monstros e deuses enquanto sua esposa Penélope resiste em seu reino."
-        },
-        {
           "id": "tt22084616",
           "type": "movie",
           "name": "Homem-Aranha: Um Novo Dia",
           "poster": "https://image.tmdb.org/t/p/w500/x0nvYzQpyJc5pdT9lMnkMuYAg0O.jpg",
           "description": "É um novo dia para Peter Parker. Combatendo o crime em tempo integral como Homem-Aranha em um mundo que não se lembra mais dele e lidando com a pressão de ver seus antigos amigos seguirem em frente sem sua presença, Peter passa por uma mudança que talvez nem ele tenha o poder de…"
+        },
+        {
+          "id": "tt33764258",
+          "type": "movie",
+          "name": "A Odisseia",
+          "poster": "https://image.tmdb.org/t/p/w500/rKg1iPC0xrmyd9cZYvcil8d9I6W.jpg",
+          "description": "Acompanhe o rei grego Odisseu em sua perigosa jornada de 20 anos para voltar a Ítaca após a Guerra de Troia, enfrentando monstros e deuses enquanto sua esposa Penélope resiste em seu reino."
         },
         {
           "id": "tt1160419",
@@ -37,13 +37,6 @@
           "description": "Em um futuro distante, planetas são comandados por casas nobres que fazem parte de um império feudal intergalático. Paul Atreides é um jovem cuja família toma o controle do planeta deserto Arrakis, também conhecido como Duna. A única fonte da especiaria Melange, a substância mai…"
         },
         {
-          "id": "tt36408401",
-          "type": "movie",
-          "name": "As Novas Desventuras de Cliff Booth",
-          "poster": "https://image.tmdb.org/t/p/w500/yVqtzYkxx8EDEZql4JfBUzCcejq.jpg",
-          "description": "Oito anos após os eventos de “Era uma vez em… Hollywood”, Cliff Booth navega pelo sistema de estúdio em seu novo papel como um arrumador."
-        },
-        {
           "id": "tt0241527",
           "type": "movie",
           "name": "Harry Potter e a Pedra Filosofal",
@@ -51,18 +44,11 @@
           "description": "Harry Potter é um garoto órfão que vive infeliz com seus tios, os Dursley. Em seu aniversário de 11 anos ele recebe uma carta que mudará sua vida: um convite para ingressar em Hogwarts, uma Escola de Magia e Bruxaria."
         },
         {
-          "id": "tt4154756",
+          "id": "tt36408401",
           "type": "movie",
-          "name": "Vingadores: Guerra Infinita",
-          "poster": "https://image.tmdb.org/t/p/w500/A4kvp7vY1BDLrrQIagRCffLKj1t.jpg",
-          "description": "Homem de Ferro, Thor, Hulk e os Vingadores se unem para combater seu inimigo mais poderoso, o maligno Thanos. Em uma missão para coletar todas as seis pedras infinitas, Thanos planeja usá-las para infligir sua vontade maléfica sobre a realidade."
-        },
-        {
-          "id": "tt37287335",
-          "type": "movie",
-          "name": "Obsessão",
-          "poster": "https://image.tmdb.org/t/p/w500/k8o9SAPxgSxmMCVhEdwSx3ctmd9.jpg",
-          "description": "Sem grandes pretensões, um romântico incurável compra um brinquedo que promete realizar desejos únicos. Ele quebra o artefato misterioso enquanto pede para conquistar a crush e consegue exatamente o que desejava, mas descobre que a consequência é sinistra."
+          "name": "As Novas Desventuras de Cliff Booth",
+          "poster": "https://image.tmdb.org/t/p/w500/yVqtzYkxx8EDEZql4JfBUzCcejq.jpg",
+          "description": "Oito anos após os eventos de “Era uma vez em… Hollywood”, Cliff Booth navega pelo sistema de estúdio em seu novo papel como um arrumador."
         },
         {
           "id": "tt15239678",
@@ -79,39 +65,18 @@
           "description": "Após os eventos devastadores de \"Vingadores: Guerra Infinita\", o universo está em ruínas devido aos esforços do Titã Louco, Thanos. Com a ajuda de aliados remanescentes, os Vingadores devem se reunir mais uma vez a fim de desfazer as ações de Thanos e restaurar a ordem no univer…"
         },
         {
-          "id": "tt6263850",
+          "id": "tt4154756",
           "type": "movie",
-          "name": "Deadpool & Wolverine",
-          "poster": "https://image.tmdb.org/t/p/w500/cJFqqiDYprqExaXatu4AaoMzDG2.jpg",
-          "description": "Um apático Wade Wilson trabalha duro na vida civil. Seus dias como mercenário moralmente flexível, Deadpool, ficaram para trás. Quando seu planeta enfrenta uma ameaça, Wade deve relutantemente vestir-se novamente com um ainda mais relutante... relutante? Mais relutante? Ele deve…"
+          "name": "Vingadores: Guerra Infinita",
+          "poster": "https://image.tmdb.org/t/p/w500/A4kvp7vY1BDLrrQIagRCffLKj1t.jpg",
+          "description": "Homem de Ferro, Thor, Hulk e os Vingadores se unem para combater seu inimigo mais poderoso, o maligno Thanos. Em uma missão para coletar todas as seis pedras infinitas, Thanos planeja usá-las para infligir sua vontade maléfica sobre a realidade."
         },
         {
-          "id": "tt29355505",
+          "id": "tt37287335",
           "type": "movie",
-          "name": "Toy Story 5",
-          "poster": "https://image.tmdb.org/t/p/w500/jTN1hdfP88Km63waezqIN1uUqT3.jpg",
-          "description": "O trabalho de Buzz, Woody, Jessie e do resto da gangue fica exponencialmente mais difícil quando eles enfrentam uma nova ameaça à diversão: a tecnologia."
-        },
-        {
-          "id": "tt0848228",
-          "type": "movie",
-          "name": "Os Vingadores: The Avengers",
-          "poster": "https://image.tmdb.org/t/p/w500/PtSapjHdDjlVcsqdEo0u7rDE6i.jpg",
-          "description": "Loki, o irmão de Thor, ganha acesso ao poder ilimitado do cubo cósmico ao roubá-lo de dentro das instalações da S.H.I.E.L.D. Nick Fury, o diretor desta agência internacional que mantém a paz, logo reúne os únicos super-heróis que serão capazes de defender a Terra de ameaças sem…"
-        },
-        {
-          "id": "tt0133093",
-          "type": "movie",
-          "name": "Matrix",
-          "poster": "https://image.tmdb.org/t/p/w500/lDqMDI3xpbB9UQRyeXfei0MXhqb.jpg",
-          "description": "O jovem programador Thomas Anderson é atormentado por estranhos pesadelos em que está sempre conectado por cabos a um imenso sistema de computadores do futuro. À medida que o sonho se repete, ele começa a desconfiar da realidade. Thomas conhece os misteriosos Morpheus e Trinity…"
-        },
-        {
-          "id": "tt0417741",
-          "type": "movie",
-          "name": "Harry Potter e o Enigma do Príncipe",
-          "poster": "https://image.tmdb.org/t/p/w500/hTQQ5l9mxA3Rob8PTyvrNNGuj6y.jpg",
-          "description": "À medida que Lord Voldemort aumenta seu controle sobre o mundo Trouxa e bruxo, Hogwarts não é mais um local seguro. Harry suspeita que haja perigos dentro do castelo, mas Dumbledore está mais empenhado em prepará-lo para a batalha final que se aproxima rapidamente. Juntos, eles…"
+          "name": "Obsessão",
+          "poster": "https://image.tmdb.org/t/p/w500/k8o9SAPxgSxmMCVhEdwSx3ctmd9.jpg",
+          "description": "Sem grandes pretensões, um romântico incurável compra um brinquedo que promete realizar desejos únicos. Ele quebra o artefato misterioso enquanto pede para conquistar a crush e consegue exatamente o que desejava, mas descobre que a consequência é sinistra."
         },
         {
           "id": "tt0099785",
@@ -121,6 +86,27 @@
           "description": "Uma família de Chicago planeja passar o Natal em Paris. Porém, em meio às confusões da viagem, um dos filhos, Kevin, acaba esquecido em casa. O garoto de apenas oito anos é obrigado a se virar sozinho e defender a casa de dois insistentes ladrões."
         },
         {
+          "id": "tt12042730",
+          "type": "movie",
+          "name": "Devoradores de Estrelas",
+          "poster": "https://image.tmdb.org/t/p/w500/2i8uru7rlbHKaoIbC2V4FZLT7uW.jpg",
+          "description": "O professor de ciências Ryland Grace acorda em uma espaçonave a anos-luz de casa, sem nenhuma lembrança de quem é ou como chegou ali. À medida que sua memória retorna, ele começa a descobrir sua missão: resolver o enigma de uma substância misteriosa que está fazendo o Sol morrer…"
+        },
+        {
+          "id": "tt0848228",
+          "type": "movie",
+          "name": "Os Vingadores: The Avengers",
+          "poster": "https://image.tmdb.org/t/p/w500/PtSapjHdDjlVcsqdEo0u7rDE6i.jpg",
+          "description": "Loki, o irmão de Thor, ganha acesso ao poder ilimitado do cubo cósmico ao roubá-lo de dentro das instalações da S.H.I.E.L.D. Nick Fury, o diretor desta agência internacional que mantém a paz, logo reúne os únicos super-heróis que serão capazes de defender a Terra de ameaças sem…"
+        },
+        {
+          "id": "tt6263850",
+          "type": "movie",
+          "name": "Deadpool & Wolverine",
+          "poster": "https://image.tmdb.org/t/p/w500/cJFqqiDYprqExaXatu4AaoMzDG2.jpg",
+          "description": "Um apático Wade Wilson trabalha duro na vida civil. Seus dias como mercenário moralmente flexível, Deadpool, ficaram para trás. Quando seu planeta enfrenta uma ameaça, Wade deve relutantemente vestir-se novamente com um ainda mais relutante... relutante? Mais relutante? Ele deve…"
+        },
+        {
           "id": "tt10676052",
           "type": "movie",
           "name": "Quarteto Fantástico: Primeiros Passos",
@@ -128,25 +114,39 @@
           "description": "No vibrante cenário de um mundo retrofuturista inspirado nos anos 1960, a Primeira Família da Marvel é forçada a equilibrar seus papéis como heróis com a força de seus laços familiares, enquanto defendem a Terra de um deus espacial voraz chamado Galactus e sua enigmática arauta,…"
         },
         {
+          "id": "tt1392170",
+          "type": "movie",
+          "name": "Jogos Vorazes",
+          "poster": "https://image.tmdb.org/t/p/w500/l6jn53LMu07uPt8A42JWIKi1Beb.jpg",
+          "description": "Num futuro distante, boa parte da população é controlada por um regime totalitário, que relembra esse domínio realizando um evento anual – e mortal – entre os 12 distritos sob sua tutela. Para salvar sua irmã caçula, a jovem Katniss Everdeen se oferece como voluntária para repre…"
+        },
+        {
+          "id": "tt27419420",
+          "type": "movie",
+          "name": "Street Fighter",
+          "poster": "https://image.tmdb.org/t/p/w500/yxLlhLztByJ7vQA8PzaCLtSh77G.jpg",
+          "description": "Em 1993, os lutadores Ryu e Ken Masters são colocados de volta no combate quando a misteriosa Chun-Li os recruta para o próximo Torneio Street Fighter: uma brutal briga de socos, destino e fúria. Entretanto, por trás desse campeonato, se esconde uma conspiração mortal que os for…"
+        },
+        {
+          "id": "tt1228705",
+          "type": "movie",
+          "name": "Homem de Ferro 2",
+          "poster": "https://image.tmdb.org/t/p/w500/vzROjQbgKWMVf2EldXipCcjpuBL.jpg",
+          "description": "Em um mundo ciente da existência do Homem de Ferro, o inventor bilionário Tony Stark sofre pressão de todos os lados para compartilhar sua tecnologia com as forças armadas. Ele resiste para divulgar os segredos de sua inigualável armadura, com medo de que estas informações caiam…"
+        },
+        {
+          "id": "tt0417741",
+          "type": "movie",
+          "name": "Harry Potter e o Enigma do Príncipe",
+          "poster": "https://image.tmdb.org/t/p/w500/hTQQ5l9mxA3Rob8PTyvrNNGuj6y.jpg",
+          "description": "À medida que Lord Voldemort aumenta seu controle sobre o mundo Trouxa e bruxo, Hogwarts não é mais um local seguro. Harry suspeita que haja perigos dentro do castelo, mas Dumbledore está mais empenhado em prepará-lo para a batalha final que se aproxima rapidamente. Juntos, eles…"
+        },
+        {
           "id": "tt0371746",
           "type": "movie",
           "name": "Homem de Ferro",
           "poster": "https://image.tmdb.org/t/p/w500/mqN7RxojEiPoh3FTSTwOtwg7KAu.jpg",
           "description": "Tony Stark é um industrial bilionário, que também é um brilhante inventor. Ao ser sequestrado ele é obrigado por terroristas a construir uma arma devastadora mas, ao invés disto, constrói uma armadura de alta tecnologia que permite que fuja de seu cativeiro. A partir de então el…"
-        },
-        {
-          "id": "tt7131622",
-          "type": "movie",
-          "name": "Era Uma Vez em… Hollywood",
-          "poster": "https://image.tmdb.org/t/p/w500/zgr02U2Fh0sR5JtaAXY5yBU1wka.jpg",
-          "description": "Los Angeles, 1969. O astro de TV Rick Dalton, um ator em dificuldades especializado em faroestes, e o dublê Cliff Booth, seu melhor amigo, tentam sobreviver em uma indústria cinematográfica em constante mudança. Dalton é vizinho da jovem e promissora atriz e modelo Sharon Tate,…"
-        },
-        {
-          "id": "tt12042730",
-          "type": "movie",
-          "name": "Devoradores de Estrelas",
-          "poster": "https://image.tmdb.org/t/p/w500/2i8uru7rlbHKaoIbC2V4FZLT7uW.jpg",
-          "description": "O professor de ciências Ryland Grace acorda em uma espaçonave a anos-luz de casa, sem nenhuma lembrança de quem é ou como chegou ali. À medida que sua memória retorna, ele começa a descobrir sua missão: resolver o enigma de uma substância misteriosa que está fazendo o Sol morrer…"
         }
       ]
     },
@@ -163,25 +163,18 @@
           "description": "Harry Potter não tem nada de especial. Ou pelo menos é o que sua tia Petúnia lhe diz. Mas quando uma misteriosa carta de admissão para a Escola de Magia e Bruxaria de Hogwarts chega, ela abre as portas para um mundo secreto de magia, amizade e aventura. Contudo, por trás dos mur…"
         },
         {
-          "id": "tt0413573",
-          "type": "series",
-          "name": "Grey's Anatomy",
-          "poster": "https://image.tmdb.org/t/p/w500/vrChGRs0DsoCoaeHif8PlZY637Q.jpg",
-          "description": "Os médicos do Grey Sloan Memorial Hospital lidam diariamente com casos e consequências de vida ou morte. É um no outro que eles encontram apoio, conforto, amizade e, às vezes, até mais que amizade... Juntos, eles descobrem o quanto a vida profissional e a pessoal podem ser compl…"
-        },
-        {
-          "id": "tt0773262",
-          "type": "series",
-          "name": "Dexter",
-          "poster": "https://image.tmdb.org/t/p/w500/f1nV5NBIFwfQLw5g8FVrdt90FAy.jpg",
-          "description": "Renomado funcionário da Polícia de Miami, Dexter esconde de todos uma segunda identidade: ele é um assassino em série que mata os criminosos que a polícia não consegue prender."
-        },
-        {
           "id": "tt1196946",
           "type": "series",
           "name": "O Mentalista",
           "poster": "https://image.tmdb.org/t/p/w500/bJ0SNoD0DchXo5nH3N81ABIe3H.jpg",
           "description": "Patrick Jane é famoso por sua habilidade de alta percepção de tudo que está ao seu redor. Ele já quase foi uma celebridade, alegando ser médium vidente, mas agora admite que fingia ter poderes paranormais. Com sua grande habilidade de observação, Patrick trabalha como consultor…"
+        },
+        {
+          "id": "tt0413573",
+          "type": "series",
+          "name": "Grey's Anatomy",
+          "poster": "https://image.tmdb.org/t/p/w500/vrChGRs0DsoCoaeHif8PlZY637Q.jpg",
+          "description": "Os médicos do Grey Sloan Memorial Hospital lidam diariamente com casos e consequências de vida ou morte. É um no outro que eles encontram apoio, conforto, amizade e, às vezes, até mais que amizade... Juntos, eles descobrem o quanto a vida profissional e a pessoal podem ser compl…"
         },
         {
           "id": "tt0898266",
@@ -191,25 +184,18 @@
           "description": "Leonard e Sheldon são dois jovens cientistas que moram juntos, sabem tudo de física, mas não parecem saber como se relacionar com mulheres. Seus únicos amigos são Howard e Rajesh, mas tudo pode mudar quando conhecem a nova vizinha, a bela Penny, que logo encanta Leonard."
         },
         {
+          "id": "tt0773262",
+          "type": "series",
+          "name": "Dexter",
+          "poster": "https://image.tmdb.org/t/p/w500/f1nV5NBIFwfQLw5g8FVrdt90FAy.jpg",
+          "description": "Renomado funcionário da Polícia de Miami, Dexter esconde de todos uma segunda identidade: ele é um assassino em série que mata os criminosos que a polícia não consegue prender."
+        },
+        {
           "id": "tt52075430",
           "type": "series",
           "name": "Rauls",
           "poster": "https://image.tmdb.org/t/p/w500/m25iRuAwxnYTEBVdOH1h5c2V0gg.jpg",
           "description": "Cansado do perrengue e afundado em dívidas familiares, Gabriel é tentado pelo estilo de vida dos Rauls, uma galera jovem que comete crimes digitais."
-        },
-        {
-          "id": "tt9813792",
-          "type": "series",
-          "name": "Origem",
-          "poster": "https://image.tmdb.org/t/p/w500/eK9ZDIq7gPFRJ0GGaWvgrXLZgXX.jpg",
-          "description": "Desvende o mistério de uma cidade no centro dos EUA. Enquanto os moradores lutam para manter um senso de normalidade, eles também devem sobreviver às ameaças da floresta ao redor, incluindo as criaturas aterrorizantes que surgem quando o sol se põe."
-        },
-        {
-          "id": "tt0388629",
-          "type": "series",
-          "name": "One Piece",
-          "poster": "https://image.tmdb.org/t/p/w500/9ltisibeD4gzqjM1AzmQwCdyirQ.jpg",
-          "description": "Houve um homem que conquistou tudo aquilo que o mundo tinha a oferecer, o lendário Rei dos Piratas, Gold Roger. Capturado e condenado à execução pelo Governo Mundial, suas últimas palavras lançaram legiões aos mares. \"Meu tesouro? Se quiserem, podem pegá-lo. Procurem-no! Ele con…"
         },
         {
           "id": "tt33043892",
@@ -219,25 +205,11 @@
           "description": "Dexter Morgan acorda do coma e vai para Nova Iorque, determinado a encontrar Harrison e consertar as coisas, mas quando Angel Batista da Miami Metro chega com perguntas, Dexter percebe que seu passado está mais próximo do que nunca."
         },
         {
-          "id": "tt0988824",
+          "id": "tt0388629",
           "type": "series",
-          "name": "Naruto Shippuden",
-          "poster": "https://image.tmdb.org/t/p/w500/nRJmByfK9XdtOY73VArcN8KpKVs.jpg",
-          "description": "Naruto Shippuden ocorre 2 anos e meio após Naruto ter deixado a vila para treinar com Jiraiya. Após seu retorno, Naruto descobre que seus amigos shinobi's o superaram na classificação, e ele caiu para trás. No entanto, com apenas 6 meses para resgatar Sasuke, Naruto tem de enfre…"
-        },
-        {
-          "id": "tt9140554",
-          "type": "series",
-          "name": "Loki",
-          "poster": "https://image.tmdb.org/t/p/w500/2TwPJfPiBI2lVrofggw3H0b4cDC.jpg",
-          "description": "Começando imediatamente depois que Loki rouba o Tesseract (de novo), ele se encontra diante da Autoridade de Variação Temporal, uma organização burocrática que existe fora do tempo e espaço. Forçado a responder por seus crimes contra a linha do tempo, ele recebe uma escolha: Ser…"
-        },
-        {
-          "id": "tt42751057",
-          "type": "series",
-          "name": "Quem Ama Cuida",
-          "poster": "https://image.tmdb.org/t/p/w500/p97unAJ9n9gpNrICCwEKuZdrb1t.jpg",
-          "description": "Adriana é fisioterapeuta de Arthur Brandão. Arthur a pede em casamento para passar para ela sua herança e morre no dia. Adriana é condenada por um crime que não cometeu."
+          "name": "One Piece",
+          "poster": "https://image.tmdb.org/t/p/w500/9ltisibeD4gzqjM1AzmQwCdyirQ.jpg",
+          "description": "Houve um homem que conquistou tudo aquilo que o mundo tinha a oferecer, o lendário Rei dos Piratas, Gold Roger. Capturado e condenado à execução pelo Governo Mundial, suas últimas palavras lançaram legiões aos mares. \"Meu tesouro? Se quiserem, podem pegá-lo. Procurem-no! Ele con…"
         },
         {
           "id": "tt16358384",
@@ -245,6 +217,27 @@
           "name": "Tulsa King",
           "poster": "https://image.tmdb.org/t/p/w500/y13WOeZ2rz2Ezpws0RJ0I8sQpG4.jpg",
           "description": "Depois de cumprir 25 anos de prisão, Dwight Manfredi é exilado sem cerimônia por seu chefe da máfia para se estabelecer em Oklahoma. Dwight lentamente constrói um novo império criminoso em Tulsa."
+        },
+        {
+          "id": "tt9813792",
+          "type": "series",
+          "name": "Origem",
+          "poster": "https://image.tmdb.org/t/p/w500/eK9ZDIq7gPFRJ0GGaWvgrXLZgXX.jpg",
+          "description": "Desvende o mistério de uma cidade no centro dos EUA. Enquanto os moradores lutam para manter um senso de normalidade, eles também devem sobreviver às ameaças da floresta ao redor, incluindo as criaturas aterrorizantes que surgem quando o sol se põe."
+        },
+        {
+          "id": "tt0121955",
+          "type": "series",
+          "name": "South Park",
+          "poster": "https://image.tmdb.org/t/p/w500/ojwZ7dO7CUVUjbUDW81XaBjqy6h.jpg",
+          "description": "Série animada que satiriza com muito humor negro a sociedade estadounidense ao apresentar situações bizarras e surreais protagonizadas por Stan, Kyle, Eric e Kenny, as crianças mais travessas de South Park."
+        },
+        {
+          "id": "tt9140554",
+          "type": "series",
+          "name": "Loki",
+          "poster": "https://image.tmdb.org/t/p/w500/2TwPJfPiBI2lVrofggw3H0b4cDC.jpg",
+          "description": "Começando imediatamente depois que Loki rouba o Tesseract (de novo), ele se encontra diante da Autoridade de Variação Temporal, uma organização burocrática que existe fora do tempo e espaço. Forçado a responder por seus crimes contra a linha do tempo, ele recebe uma escolha: Ser…"
         },
         {
           "id": "tt26743760",
@@ -261,11 +254,32 @@
           "description": "John Nolan, um homem de 40 anos, deixa para trás sua vida confortável em uma cidade pequena para viver seu sonho de ser um agente policial no Departamento de Polícia de Los Angeles. Como o novato mais velho, ele enfrenta a descrença de seus colegas."
         },
         {
-          "id": "tt0121955",
+          "id": "tt0988824",
           "type": "series",
-          "name": "South Park",
-          "poster": "https://image.tmdb.org/t/p/w500/ojwZ7dO7CUVUjbUDW81XaBjqy6h.jpg",
-          "description": "Série animada que satiriza com muito humor negro a sociedade estadounidense ao apresentar situações bizarras e surreais protagonizadas por Stan, Kyle, Eric e Kenny, as crianças mais travessas de South Park."
+          "name": "Naruto Shippuden",
+          "poster": "https://image.tmdb.org/t/p/w500/nRJmByfK9XdtOY73VArcN8KpKVs.jpg",
+          "description": "Naruto Shippuden ocorre 2 anos e meio após Naruto ter deixado a vila para treinar com Jiraiya. Após seu retorno, Naruto descobre que seus amigos shinobi's o superaram na classificação, e ele caiu para trás. No entanto, com apenas 6 meses para resgatar Sasuke, Naruto tem de enfre…"
+        },
+        {
+          "id": "tt42751057",
+          "type": "series",
+          "name": "Quem Ama Cuida",
+          "poster": "https://image.tmdb.org/t/p/w500/p97unAJ9n9gpNrICCwEKuZdrb1t.jpg",
+          "description": "Adriana é fisioterapeuta de Arthur Brandão. Arthur a pede em casamento para passar para ela sua herança e morre no dia. Adriana é condenada por um crime que não cometeu."
+        },
+        {
+          "id": "tt9288030",
+          "type": "series",
+          "name": "Reacher",
+          "poster": "https://image.tmdb.org/t/p/w500/f1VCQIG2iCyOookdgOzwtUpwWC0.jpg",
+          "description": "Quando o policial militar aposentado Jack Reacher é preso por um assassinato que não cometeu, ele se vê no meio de uma trama mortal cheia de policiais corruptos, empresários obscuros e políticos conspiradores. Só com sua inteligência, ele precisa descobrir o que está havendo em…"
+        },
+        {
+          "id": "tt26598805",
+          "type": "series",
+          "name": "Noturno",
+          "poster": "https://image.tmdb.org/t/p/w500/lVoPRl5RXH2U7XJUQJnl3z0au89.jpg",
+          "description": "Quando uma vítima do notório serial killer Jurek Walter reaparece viva inesperadamente, o detetive Jonah Lynn corre contra o tempo para encontrar a única pessoa que ainda está desaparecida, enquanto sua protegida, Saga Bauer, infiltra-se em segredo para obter respostas do própri…"
         },
         {
           "id": "tt0903747",
@@ -280,20 +294,6 @@
           "name": "Bleach",
           "poster": "https://image.tmdb.org/t/p/w500/dx28DE7EgLy0FatOvnaUg0k9j92.jpg",
           "description": "Ichigo Kurosaki, um adolescente de quinze anos, nunca pediu o dom de ver fantasmas — ele simplesmente nasceu com essa habilidade. Quando sua família é atacada por um Hollow, uma alma perdida e maligna, Ichigo conhece Rukia, uma Ceifeira de Almas que acaba lhe transferindo seus p…"
-        },
-        {
-          "id": "tt26598805",
-          "type": "series",
-          "name": "Noturno",
-          "poster": "https://image.tmdb.org/t/p/w500/lVoPRl5RXH2U7XJUQJnl3z0au89.jpg",
-          "description": "Quando uma vítima do notório serial killer Jurek Walter reaparece viva inesperadamente, o detetive Jonah Lynn corre contra o tempo para encontrar a única pessoa que ainda está desaparecida, enquanto sua protegida, Saga Bauer, infiltra-se em segredo para obter respostas do própri…"
-        },
-        {
-          "id": "tt0460637",
-          "type": "series",
-          "name": "Todo Mundo Odeia o Chris",
-          "poster": "https://image.tmdb.org/t/p/w500/j7KcbOjhNIWOQqHGtL0P90nlfHB.jpg",
-          "description": "Para Chris, fazer 13 anos não tem nada de maravilhoso. Ele é o único negro da turma do ensino médio, onde tem uma educação medíocre. É amigo de Greg, e é frequentemente abusado por Joey Caruso. Ambos os pais trabalham e ele cuida de seus dois irmãos. Parece trágico, mas é hilári…"
         }
       ]
     },
