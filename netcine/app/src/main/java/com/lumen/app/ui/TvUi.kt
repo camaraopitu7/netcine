@@ -982,6 +982,7 @@ fun TvDetailScreen(vm: AppViewModel, d: DetailState) {
                                     modifier = Modifier.fillMaxSize(),
                                     playing = trailerPlaying,
                                     controller = trailerCtl,
+                                    audioLang = vm.preferredAudioLang(),
                                     onFailed = { vm.trailerFailed(m, activeClip) },
                                 )
                                 if (!trailerVisible) {

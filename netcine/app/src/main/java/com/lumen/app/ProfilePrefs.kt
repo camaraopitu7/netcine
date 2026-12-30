@@ -77,7 +77,8 @@ object ProfilePrefs {
                     ?: (name?.let { defaultGameId(it) } ?: "Player100")
                 else -> sp.getString(k(profileId, key), null) ?: CloudSchema.defaultPreference(key)
             }
-            out[key] = v.take(CloudSchema.preferenceMax(key))
+            val canonical = canonicalSyncPreference(key, v) ?: CloudSchema.defaultPreference(key)
+            out[key] = canonical.take(CloudSchema.preferenceMax(key))
         }
         return out
     }
@@ -93,8 +94,9 @@ object ProfilePrefs {
         var changed = false
         for ((key, value) in values) {
             if (key !in SYNC_KEYS) continue
-            if (!CloudSchema.isValidPreferenceValue(key, value)) continue
-            val v = value.take(CloudSchema.preferenceMax(key))
+            val canonical = canonicalSyncPreference(key, value) ?: continue
+            if (!CloudSchema.isValidPreferenceValue(key, canonical)) continue
+            val v = canonical.take(CloudSchema.preferenceMax(key))
             val field = k(profileId, key)
             val old: String? = when (key) {
                 "autonext", "autopreview" -> sp.getBoolean(field, true).toString()
@@ -405,17 +407,20 @@ object ProfilePrefs {
         idFor(name)?.let(::notifySyncable)
     }
 
-    /** "pt", "en" ou "es". */
-    fun audioLang(name: String?): String = name?.let { str(it, "audio") } ?: "pt"
+    /** Idioma preferido de áudio: "pt", "en" ou "es" (valores salvos são normalizados). */
+    fun audioLang(name: String?): String =
+        normalizeProfileAudioLang(name?.let { str(it, "audio") })
+
     fun setAudioLang(name: String, v: String) {
-        put(name, "audio", v)
+        put(name, "audio", normalizeProfileAudioLang(v))
         idFor(name)?.let(::notifySyncable)
     }
 
     /** "pt", "en", "es" ou "off". */
-    fun subLang(name: String?): String = name?.let { str(it, "sub") } ?: "pt"
+    fun subLang(name: String?): String = normalizeProfileSubLang(name?.let { str(it, "sub") })
+
     fun setSubLang(name: String, v: String) {
-        put(name, "sub", v)
+        put(name, "sub", normalizeProfileSubLang(v))
         idFor(name)?.let(::notifySyncable)
     }
 

@@ -428,6 +428,7 @@ fun DetailScreen(vm: AppViewModel, d: DetailState) {
                                         modifier = Modifier.fillMaxSize(),
                                         playing = trailerPlaying && !trailerPaused,
                                         controller = trailerCtl,
+                                        audioLang = vm.preferredAudioLang(),
                                         onFailed = { vm.trailerFailed(m, activeClip) },
                                     )
                                     if (!trailerVisible) {

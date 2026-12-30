@@ -44,6 +44,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
@@ -464,7 +465,49 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val streamRefreshJobs = ConcurrentHashMap<String, Job>()
 
     /** Idioma de áudio preferido do perfil é português (padrão). */
-    private fun prefersPtAudio(): Boolean = ProfilePrefs.audioLang(user?.name) == "pt"
+    private fun prefersPtAudio(): Boolean = AudioLanguagePolicy.prefersPortuguese(ProfilePrefs.audioLang(user?.name))
+
+    /** Idioma preferido efetivo do perfil ativo, já normalizado. */
+    private fun audioProfileLang(): String = ProfilePrefs.audioLang(user?.name)
+
+    /** Idioma preferido do perfil ativo para players secundários (trailers, clipes). */
+    fun preferredAudioLang(): String = audioProfileLang()
+
+    // Escolha manual de áudio do espectador por perfil/título (metaId). Sobrevive a
+    // failover, troca de fonte, avanço para o episódio seguinte e reinício do app.
+    private val manualAudioByTitle = HashMap<String, AudioManualChoice>()
+    private val manualAudioPrefs by lazy { AppPrefs.open(getApplication<Application>(), "netcine_audio_manual") }
+
+    private fun manualAudioKey(id: String): String {
+        val profile = user?.let { profileKey(it) } ?: "sem-perfil"
+        return "$profile|$id"
+    }
+
+    private fun manualAudioFor(id: String): AudioManualChoice? {
+        val key = manualAudioKey(id)
+        manualAudioByTitle[key]?.let { return it }
+        val saved = runCatching {
+            ManualAudioCodec.decode(manualAudioPrefs.getString(key, null))
+        }.getOrNull() ?: return null
+        if (manualAudioByTitle.size >= 64) manualAudioByTitle.clear()
+        manualAudioByTitle[key] = saved
+        return saved
+    }
+
+    fun setManualAudioChoice(choice: AudioManualChoice?) {
+        val id = curMeta?.id ?: playing?.metaId ?: return
+        val key = manualAudioKey(id)
+        if (choice == null) {
+            manualAudioByTitle.remove(key)
+            runCatching { manualAudioPrefs.edit().remove(key).apply() }
+            return
+        }
+        if (manualAudioByTitle.size >= 64 && key !in manualAudioByTitle) manualAudioByTitle.clear()
+        manualAudioByTitle[key] = choice
+        ManualAudioCodec.encode(choice)?.let { encoded ->
+            runCatching { manualAudioPrefs.edit().putString(key, encoded).apply() }
+        }
+    }
 
     /**
      * Cache de fontes com validade curta (links de alguns add-ons, como o
@@ -4253,7 +4296,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun hasDirect4K(items: List<StreamItem>, wantsPt: Boolean): Boolean =
         items.any {
             autoPlayableSource(it) && !it.torrent && QualityPolicy.resolutionOf(it) >= 2160 &&
-                (!wantsPt || it.dubbed)
+                (!wantsPt || StreamAudioPolicy.hasAudioLanguage(it, "pt"))
         }
 
     /**
@@ -4279,7 +4322,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // o link direto tem prioridade quando existir. Um cache parcial sem
             // 4K não fecha a busca: o 4K ainda pode chegar.
             val playable = cached.filter(::autoPlayableSource)
-            val adOk = wantsAd && playable.any { it.audioDescription }
+            val adOk = wantsAd && playable.any { it.audioDescription && (!wantsPt || it.adPortuguese) }
             val fourKOk = hasDirect4K(cached, wantsPt)
             if (fourKOk || adOk || streamInfo[key]?.final == true) {
                 // Stale-while-revalidate: devolve o cache na hora e renova em segundo plano.
@@ -4301,11 +4344,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             putStreamCache(key, r.items)
                             if (!deferred.isCompleted) {
                                 val playable = r.items.filter(::autoPlayableSource)
-                                val directAny = playable.any { !it.torrent && (!wantsPt || it.dubbed) }
+                                val directAny = playable.any { !it.torrent && (!wantsPt || StreamAudioPolicy.hasAudioLanguage(it, "pt")) }
                                 val directOk = playable.any {
-                                    !it.torrent && (!wantsPt || it.dubbed) && QualityPolicy.meetsPreferredFloor(it)
+                                    !it.torrent && (!wantsPt || StreamAudioPolicy.hasAudioLanguage(it, "pt")) && QualityPolicy.meetsPreferredFloor(it)
                                 }
-                                val adOk = wantsAd && playable.any { it.audioDescription }
+                                val adOk = wantsAd && playable.any { it.audioDescription && (!wantsPt || it.adPortuguese) }
                                 val fourKOk = hasDirect4K(r.items, wantsPt)
                                 val waitMs = StreamWaitPolicy.waitMs(
                                     playableCount = playable.size,
@@ -4438,6 +4481,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (SignedUrlExpiryPolicy.isExpired(url)) return null
         val headers = HashMap<String, String>()
         o.optJSONObject("headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
+        val langs = o.optJSONArray("audioLanguages")?.let { a ->
+            (0 until a.length()).mapNotNull { i -> normalizeLangTag(a.optString(i)) }.distinct()
+        } ?: emptyList()
         return StreamItem(
             source = o.optString("source"),
             name = o.optString("name"),
@@ -4456,6 +4502,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             torrentFileIdx = o.optInt("torrentFileIdx", -1),
             torrentFileName = o.optString("torrentFileName"),
             seeders = o.optInt("seeders", -1),
+            audioLanguages = langs,
         )
     }
 
@@ -4491,6 +4538,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .put("torrentFileIdx", s.torrentFileIdx)
             .put("torrentFileName", s.torrentFileName)
             .put("seeders", s.seeders)
+            .put("audioLanguages", JSONArray(s.audioLanguages))
             .put("t", System.currentTimeMillis())
             .put("headers", JSONObject(s.headers as Map<*, *>))
         prefs.edit().putString(storeKey, o.toString()).apply()
@@ -4598,15 +4646,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Explica com clareza por que não há vídeo, em vez de uma mensagem genérica. */
-    private fun noSourceMessage(type: String, id: String): String {
+    private fun noSourceMessage(type: String, id: String, failed: StreamItem? = null): String {
         val info = streamInfo["$type|$id"]
         val wantsAd = curMeta?.let { isAdTitle(it) } == true
         val hasAdSource = info?.items?.any { autoPlayableSource(it) && it.audioDescription } == true
+        // A mensagem de bloqueio por idioma só vale quando a fonte que falhou
+        // tinha evidência de português e não sobrou nenhuma outra fonte com pt
+        // (descontando todas as URLs já tentadas sem sucesso).
+        val onlyForeignRemain = failed != null &&
+            StreamAudioPolicy.hasAudioLanguage(failed, "pt") &&
+            StreamAudioPolicy.onlyNonPortugueseRemain(
+                info?.items.orEmpty().filter {
+                    autoPlayableSource(it) && playableUrl(it.url) && it.url !in failedStreamUrls
+                },
+                prefersPtAudio(),
+            )
         return when {
             info == null || info.askedAddons == 0 ->
                 "Nenhum add-on instalado entrega vídeo para este título. Em Minha Netcine > Add-ons, instale um que entregue links diretos."
             wantsAd && !hasAdSource && info.items.any { it.audioDescription || it.torrent } ->
                 "Não encontrei nenhuma fonte com audiodescrição para este título agora. Tente de novo em instantes ou desligue a audiodescrição em Perfil › Acessibilidade para assistir na versão normal."
+            onlyForeignRemain ->
+                "A fonte em português falhou e não encontrei outra fonte com áudio em português agora. Se quiser ouvir em outro idioma, escolha outra fonte manualmente."
             info.torrents > 0 || info.items.any { !autoPlayableSource(it) } ->
                 "As fontes encontradas para este título estão sem sinal suficiente agora. Tente de novo em instantes."
             info.failedAddons >= info.askedAddons ->
@@ -4753,9 +4814,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 episode = d.episode, released = null, thumbnail = null,
             ) else null
             val list = runCatching { firstStreams(d.toMeta(), d.key) }.getOrDefault(emptyList())
-            val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
+            val ordered = downloadOrder(pick(list))
             val started = withContext(Dispatchers.IO) {
-                downloads.start(d.key, d.toMeta(), v, ordered, force = force, smart = d.smart, profileId = owner)
+                downloads.start(d.key, d.toMeta(), v, ordered, force = force, smart = d.smart, profileId = owner, audioLang = audioProfileLang())
             }
             if (started) keepAlive()
             else withContext(Dispatchers.IO) { downloads.fail(d.key, "Sem fonte de download agora. Baixe de novo pelo título.") }
@@ -4792,8 +4853,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toast("Preparando o download…")
             val list = runCatching { firstStreams(m, key) }.getOrDefault(emptyList())
             // Com "Economizar espaço" ligado, começa pela versão mais leve da fonte.
-            val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-            val ok = withContext(Dispatchers.IO) { downloads.start(key, m, video, ordered, force = force, profileId = user?.profileId.orEmpty()) }
+            val ordered = downloadOrder(pick(list))
+            val ok = withContext(Dispatchers.IO) { downloads.start(key, m, video, ordered, force = force, profileId = user?.profileId.orEmpty(), audioLang = audioProfileLang()) }
             if (ok) keepAlive()
             toast(
                 when {
@@ -4840,8 +4901,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             var failed = 0
             val ownerId = user?.profileId.orEmpty()
             for ((v, list) in ready) {
-                val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
-                val ok = withContext(Dispatchers.IO) { downloads.start(v.id, m, v, ordered, force = force, profileId = ownerId) }
+                val ordered = downloadOrder(pick(list))
+                val ok = withContext(Dispatchers.IO) { downloads.start(v.id, m, v, ordered, force = force, profileId = ownerId, audioLang = audioProfileLang()) }
                 if (ok) { started++; keepAlive() } else failed++
             }
             toast(
@@ -5064,9 +5125,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (downloads.isStarted(key) || downloads.stateItem(key)?.status == "waiting") return false
         val list = runCatching { firstStreams(m, key) }.getOrDefault(emptyList())
         if (list.isEmpty()) return false
-        val ordered = pick(list).let { if (dlSaver) it.asReversed() else it }
+        val ordered = downloadOrder(pick(list))
         return withContext(Dispatchers.IO) {
-            downloads.start(key, m, v, ordered, smart = smart, profileId = user?.profileId.orEmpty())
+            downloads.start(key, m, v, ordered, smart = smart, profileId = user?.profileId.orEmpty(), audioLang = audioProfileLang())
         }.also { if (it) keepAlive() }
     }
 
@@ -5364,6 +5425,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         orderByHealth(streams).filter { !it.torrent }
 
     /**
+     * Ordem dos downloads: mantém o idioma preferido na frente mesmo com
+     * "Economizar espaço" ligado (o modo econômico só escolhe a resolução
+     * menor dentro do mesmo idioma, nunca troca dublado por original).
+     */
+    private fun downloadOrder(list: List<StreamItem>): List<StreamItem> =
+        QualityPolicy.downloadOrder(list, saver = dlSaver, prefersPt = prefersPtAudio())
+
+    /**
      * Ordem automática da reprodução: link direto primeiro, torrent como
      * complemento/reserva; dublado em pt-BR na frente em cada grupo. Com
      * audiodescrição ligada, fontes com AD vêm antes (e a versão normal fica
@@ -5379,7 +5448,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val playable = streams.filter(::autoPlayableSource)
         // Início automático: dublado pt-BR e AD primeiro; link direto ≥720p na
         // frente de torrents; qualidade e torrents saudáveis como reserva.
-        val ranked = QualityPolicy.autoplayOrder(playable, wantsAd = isAdTitle(m))
+        val ranked = QualityPolicy.autoplayOrder(playable, wantsAd = isAdTitle(m), prefersPt = prefersPtAudio())
         // Torrents lentos (poucos sementes) vão para o fim: um link direto 480p
         // abre em segundos, enquanto um torrent 720p com 1 semente pode levar
         // mais de 10 s só para o primeiro quadro (ou nem completar).
@@ -5645,11 +5714,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // O player ainda pode estar exibindo a fonte que falhou: não tenta de novo a mesma URL.
         val curUrl = playing?.url
         val wantsPt = prefersPtAudio()
-        fun usable(s: StreamItem): Boolean =
-            playableUrl(s.url) && s.url !in failedStreamUrls && s.url != curUrl &&
-                // Se a fonte que falhou era dublada e o perfil prefere português,
-                // o failover automático não pode cair calado numa fonte só em inglês.
-                StreamAudioPolicy.autoFailoverAllowed(failed, s, wantsPt)
+        val failedLang = failed.audioLanguages.firstOrNull() ?: if (failed.dubbed) "pt" else null
+        PlaybackDiagnostics.event(
+            "player_failed",
+            language = failedLang,
+            reason = if (failed.dubbed) "dubbed" else "source",
+            detail = "prefers_pt=$wantsPt",
+        )
+        fun usable(s: StreamItem): Boolean {
+            if (!playableUrl(s.url) || s.url in failedStreamUrls || s.url == curUrl) return false
+            // Se a fonte que falhou era dublada e o perfil prefere português,
+            // o failover automático não pode cair calado numa fonte só em inglês.
+            if (!StreamAudioPolicy.autoFailoverAllowed(failed, s, wantsPt)) {
+                PlaybackDiagnostics.failover(
+                    fromLang = failedLang,
+                    toLang = s.audioLanguages.firstOrNull() ?: if (s.dubbed) "pt" else null,
+                    allowed = false,
+                    reason = StreamAudioPolicy.blockReason(failed, s, wantsPt),
+                )
+                return false
+            }
+            return true
+        }
 
         // Usa a lista completa (inclusive o que chegou em segundo plano), sem as
         // fontes que já falharam e com os servidores problemáticos no fim.
@@ -5689,7 +5775,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val list = usableNow()
                 if (list.isEmpty()) {
                     preparing = false
-                    toast(noSourceMessage(m.type, key))
+                    toast(noSourceMessage(m.type, key, failed = failed))
                     onPlaybackIdle()
                 } else {
                     cand = list
@@ -5738,7 +5824,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 } else list
                 if (ordered.isEmpty()) {
                     preparing = false
-                    toast(noSourceMessage(m.type, key))
+                    toast(noSourceMessage(m.type, key, failed = failed))
                     onPlaybackIdle()
                 } else {
                     PerfMetrics.record("stream.renew_ms", System.currentTimeMillis() - renewStart)
@@ -5805,7 +5891,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 failedStreamUrls.clear()
                 if (local != null) {
                     candPending = false
-                    cand = listOf(StreamItem("local", "Baixado", "", local, "", false, emptyMap(), hls = local.substringBefore('?').endsWith(".m3u8", true)))
+                    val d = downloads.stateItem(key)
+                    cand = listOf(StreamItem(
+                        "local", "Baixado", "", local, "", d?.dubbed ?: false, emptyMap(),
+                        hls = local.substringBefore('?').endsWith(".m3u8", true),
+                        audioLanguages = d?.audioLanguages ?: emptyList(),
+                    ))
                 } else {
                     val wantsAd = isAdTitle(m)
                     val wantsPt = prefersPtAudio()
@@ -5819,7 +5910,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         } else {
                             !s.audioDescription
                         }
-                        return (!wantsPt || s.dubbed) && adOk
+                        return (!wantsPt || StreamAudioPolicy.hasAudioLanguage(s, "pt")) && adOk
                     }
                     val rememberedRaw = if (live) null else lastSource(key)?.takeIf { r ->
                         if (!compatibleSource(r)) return@takeIf false
@@ -5902,6 +5993,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             // A escolha entre a versão com audiodescrição e a versão comum é
             // decisão interna do app: não interrompe a reprodução com avisos.
+            PlaybackDiagnostics.audioDecision(
+                language = s.audioLanguages.firstOrNull() ?: if (s.dubbed) "pt" else null,
+                reason = "source_selected",
+                detail = "dubbed=${s.dubbed} ad=${s.audioDescription}",
+            )
             playing = PlayRequest(
                 url = s.url,
                 title = title,
@@ -5934,6 +6030,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 dash = s.dash,
                 originalLanguage = m.originalLanguage
                     ?: MetaLocalizer.originalLanguage(MetaLocalizer.keyFor(m)),
+                audioLang = audioProfileLang(),
+                audioManual = manualAudioFor(m.id),
                 metaId = m.id,
                 metaType = m.type,
                 seriesName = localName,

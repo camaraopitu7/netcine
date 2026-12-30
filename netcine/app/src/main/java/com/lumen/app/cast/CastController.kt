@@ -17,6 +17,7 @@ import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.lumen.app.MediaFormatPolicy
+import com.lumen.app.PlaybackDiagnostics
 import com.lumen.app.PlayRequest
 
 /**
@@ -55,6 +56,15 @@ object Cast {
     var position by mutableLongStateOf(0L); private set
     var duration by mutableLongStateOf(0L); private set
     var error by mutableStateOf<String?>(null)
+    /** Incrementa a cada nova falha, para o player reagir uma vez por falha. */
+    var errorSerial by mutableIntStateOf(0); private set
+
+    private fun reportError(msg: String) {
+        if (error != msg) {
+            error = msg
+            errorSerial++
+        }
+    }
 
     fun init(context: Context) {
         if (appContext != null) return
@@ -115,7 +125,7 @@ object Cast {
         override fun onSessionStarted(session: CastSession, sessionId: String) = attach(session)
 
         override fun onSessionStartFailed(session: CastSession, error: Int) {
-            this@Cast.error = "Não consegui conectar nesta TV. Tente de novo."
+            reportError("Não consegui conectar nesta TV. Tente de novo.")
             discovering = true
         }
 
@@ -129,7 +139,7 @@ object Cast {
 
         override fun onSessionResumeFailed(session: CastSession, error: Int) {
             detach()
-            this@Cast.error = "A TV não respondeu. Tente conectar de novo."
+            reportError("A TV não respondeu. Tente conectar de novo.")
         }
 
         override fun onSessionSuspended(session: CastSession, reason: Int) {}
@@ -187,6 +197,14 @@ object Cast {
         position = req.startMs
         duration = 0L
         buffering = true
+        // O receptor público do Cast escolhe a faixa de áudio do stream; o
+        // sender não expõe seleção de faixa no MediaLoadRequestData. Registramos
+        // a preferência para diagnóstico sem fingir que o idioma foi imposto.
+        PlaybackDiagnostics.event(
+            "cast_play",
+            language = req.audioLang,
+            reason = if (req.audioManual != null) "manual_receiver_decides" else "profile_receiver_decides",
+        )
         send(req, relay = false)
     }
 
@@ -227,7 +245,7 @@ object Cast {
         }
         buffering = false
         playing = false
-        error = "A TV não conseguiu abrir esta fonte. Tente outra fonte ou conecte outro aparelho."
+        reportError("A TV não conseguiu abrir esta fonte. Tente outra fonte ou conecte outro aparelho.")
     }
 
     fun toggle() {

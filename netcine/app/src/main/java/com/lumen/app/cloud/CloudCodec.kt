@@ -5,6 +5,7 @@ import com.lumen.app.UserData
 import com.lumen.app.WatchEntry
 import com.lumen.app.canonicalHistoryKey
 import com.lumen.app.canonicalStateKey
+import com.lumen.app.canonicalSyncPreference
 import com.lumen.app.normalizeStateKey
 
 /**
@@ -339,8 +340,10 @@ object CloudCodec {
                 )
                 else -> {
                     val raw = snapshot.prefs[key] ?: CloudSchema.defaultPreference(key)
-                    // Valor local corrompido/fora do contrato nunca envenena o push.
-                    if (CloudSchema.isValidPreferenceValue(key, raw)) raw
+                    // Normaliza códigos legados (pt-BR, Portuguese, off) e nunca deixa
+                    // valor corrompido/fora do contrato envenenar o push.
+                    val canonical = canonicalSyncPreference(key, raw)
+                    if (canonical != null && CloudSchema.isValidPreferenceValue(key, canonical)) canonical
                     else CloudSchema.defaultPreference(key)
                 }
             }

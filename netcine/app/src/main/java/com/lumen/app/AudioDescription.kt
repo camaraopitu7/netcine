@@ -16,18 +16,22 @@ internal object AudioDescription {
     )
     // "AD" isolado em nomes de fontes só em maiúsculas: evita "Ad Astra".
     private val adToken = Regex("(?:^|[^A-Za-z0-9])AD(?:$|[^A-Za-z0-9])")
-    // Em rótulos de faixa/ids técnicos, "ad" cercado por separadores também vale
-    // (ex.: "audio_ad", "pt-ad", "ad_track", "ad/descricao").
-    private val trackToken = Regex("(?:^|[^a-z0-9])ad(?:$|[^a-z0-9])", RegexOption.IGNORE_CASE)
+    // Em rótulos humanos de faixa, só aceita "AD" como palavra (maiúsculo) ou
+    // junto de "áudio/faixa/track" — nunca em ids técnicos como "audio-dash".
+    private val trackToken = Regex(
+        "(?i)(?:^|[\\s/])(?:audio|faixa|track)[\\s._-]*ad(?:$|[\\s/])|" +
+            "(?:^|[\\s/])ad[\\s._-]*(?:audio|track|faixa)(?:$|[\\s/])|" +
+            "(?:^|[\\s/])pt[\\s._-]*ad(?:$|[\\s/])"
+    )
 
     fun matches(text: String?): Boolean {
         if (text == null || text.isBlank()) return false
         return textRe.containsMatchIn(text) || adToken.containsMatchIn(text)
     }
 
-    /** Em rótulos de faixa de áudio o "ad" minúsculo também é seguro. */
+    /** Rótulo humano de faixa de áudio: "AD" maiúsculo ou "áudio AD", sem ids técnicos. */
     fun matchesTrack(text: String?): Boolean {
         if (text == null || text.isBlank()) return false
-        return matches(text) || trackToken.containsMatchIn(text)
+        return matches(text) || adToken.containsMatchIn(text) || trackToken.containsMatchIn(text)
     }
 }

@@ -132,13 +132,31 @@ fn score(res: u32, dubbed: bool, hdr: bool, bad: bool) -> i64 {
 /// esta é a função mais chamada pelo ranking de fontes.
 fn search_text(obj: &Map<String, Value>) -> String {
     let mut len = 0usize;
-    for key in ["name", "title", "description"] {
+    for key in ["name", "title", "description", "filename", "file"] {
         if let Some(s) = obj.get(key).and_then(Value::as_str) {
             len += s.len() + 1;
         }
     }
     let mut text = String::with_capacity(len);
-    for key in ["name", "title", "description"] {
+    for key in ["name", "title", "description", "filename", "file"] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str) {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            for ch in s.chars() {
+                for lower in ch.to_lowercase() {
+                    text.push(lower);
+                }
+            }
+        }
+    }
+    text
+}
+
+/// Texto visível do título (sem URL, filename ou descrição) para evidência de áudio.
+fn label_text(obj: &Map<String, Value>) -> String {
+    let mut text = String::new();
+    for key in ["name", "title"] {
         if let Some(s) = obj.get(key).and_then(Value::as_str) {
             if !text.is_empty() {
                 text.push(' ');
@@ -173,7 +191,9 @@ fn has_pt_audio(obj: &Map<String, Value>) -> bool {
             || t == "portugues"
             || t == "português"
     }
-    let declared = match obj.get("audioLanguages") {
+    // Só metadado declarado pelo add-on. URL, nome de arquivo e descrição não
+    // são adivinhados como idioma de áudio (evita "pt" de "Pt.1" ou legenda pt).
+    match obj.get("audioLanguages") {
         Some(Value::Array(list)) => list
             .iter()
             .filter_map(Value::as_str)
@@ -182,32 +202,7 @@ fn has_pt_audio(obj: &Map<String, Value>) -> bool {
             .split(|c| c == ',' || c == ';' || c == '/' || c == '|')
             .any(is_pt),
         _ => false,
-    };
-    if declared {
-        return true;
     }
-    // Alguns add-ons (ex.: Iracemaflix) põem o idioma só no caminho do arquivo:
-    // ".../1080p/pt_Português.m3u8" ou ".../audio_en_pt/...". O caminho com "pt"
-    // é sinal claro de faixa em português; "legendado" não aparece aqui.
-    obj.get("url")
-        .and_then(Value::as_str)
-        .map(|u| {
-            let u = u.to_ascii_lowercase();
-            u.contains("pt_portug")
-                || u.contains("pt_portugues")
-                || u.contains("portugues")
-                || u.contains("portuguese")
-                || u.contains("pt-br")
-                || u.contains("pt_br")
-                || u.contains("audio_pt")
-                || u.contains("_pt_")
-                || u.contains("_pt/")
-                || u.contains("-pt-")
-                || u.contains("/pt/")
-                || u.contains("=pt")
-                || u.contains("&pt")
-        })
-        .unwrap_or(false)
 }
 
 /// Recebe um array JSON de fontes e devolve outro, filtrado e ordenado.
@@ -241,10 +236,20 @@ pub fn rank_streams(input: &str) -> String {
         }
 
         let text = search_text(&obj);
+        let label = label_text(&obj);
         let res = resolution(&text);
-        let dubbed = has_pt_audio(&obj) || has_any(&text, &DUB_MARKS);
-        let hdr = text.contains("hdr");
         let flag = |k: &str| obj.get(k).and_then(Value::as_bool).unwrap_or(false);
+        let explicit_dub = flag("dubbed") || flag("adPortuguese");
+        let text_dub = label.lines().any(|line| {
+            let sub_line = line.contains("legenda") || line.contains("subtitl") || line.contains("subs");
+            if sub_line && !["dublado", "dublada", "dublagem"].iter().any(|m| line.contains(m)) {
+                false
+            } else {
+                has_any(line, &DUB_MARKS)
+            }
+        });
+        let dubbed = explicit_dub || has_pt_audio(&obj) || text_dub;
+        let hdr = text.contains("hdr");
         let audio_description = flag("audioDescription") || flag("ad") || has_any(&text, &AD_MARKS);
         let bad = has_any(&text, &BAD_MARKS);
         let sc = score(res, dubbed, hdr, bad);
@@ -445,18 +450,35 @@ mod tests {
     }
 
     #[test]
-    fn idioma_pt_no_caminho_do_link_conta_como_dublado() {
+    fn idioma_nao_e_adivinhado_por_url_filename_ou_descricao() {
         let input = r#"[
             {"name":"Iracemaflix","title":"Stranger Things S01E01","url":"https://cdn.example/series/abc/1080p/pt_Portugu%C3%AAs.m3u8"},
-            {"name":"Iracemaflix","title":"Stranger Things S01E01","url":"https://cdn.example/series/abc/1080p/en_English.m3u8"},
-            {"name":"Outro","title":"Filme","url":"https://cdn.example/audio_en_pt/1080p/index.m3u8"}
+            {"name":"Iracemaflix","title":"Stranger Things S01E01","filename":"Stranger.Things.S01E01.DUBLADO.mkv","url":"https://cdn.example/series/abc/1080p/en_English.m3u8"},
+            {"name":"Outro","title":"Filme","description":"Versão dublada em português","url":"https://cdn.example/audio_en_pt/1080p/index.m3u8"},
+            {"name":"Declarado","title":"Filme","audioLanguages":["pt-BR"],"url":"https://cdn.example/audio_en_pt/outro.m3u8"},
+            {"name":"Explicito","title":"Filme","dubbed":true,"url":"https://cdn.example/sem_marca.m3u8"}
         ]"#;
         let out: Value = serde_json::from_str(&rank_streams(input)).unwrap();
         let arr = out.as_array().unwrap();
         let by_url = |part: &str| arr.iter().find(|v| v["url"].as_str().unwrap().contains(part)).unwrap();
-        assert_eq!(by_url("pt_Portugu")["dubbed"], true);
+        assert_eq!(by_url("pt_Portugu")["dubbed"], false);
         assert_eq!(by_url("en_English")["dubbed"], false);
-        assert_eq!(by_url("audio_en_pt")["dubbed"], true);
+        assert_eq!(by_url("audio_en_pt/1080p/index")["dubbed"], false);
+        assert_eq!(by_url("audio_en_pt/outro.m3u8")["dubbed"], true);
+        assert_eq!(by_url("sem_marca")["dubbed"], true);
+    }
+
+    #[test]
+    fn rotulo_visivel_de_dublado_conta_como_evidencia() {
+        let input = r#"[
+            {"name":"Servidor A","title":"Stranger Things S01E01 Dublado","url":"http://dub"},
+            {"name":"Servidor B","title":"Legendas pt-BR","url":"http://sub"}
+        ]"#;
+        let out: Value = serde_json::from_str(&rank_streams(input)).unwrap();
+        let arr = out.as_array().unwrap();
+        let by_url = |u: &str| arr.iter().find(|v| v["url"] == u).unwrap();
+        assert_eq!(by_url("http://dub")["dubbed"], true);
+        assert_eq!(by_url("http://sub")["dubbed"], false);
     }
 
     #[test]

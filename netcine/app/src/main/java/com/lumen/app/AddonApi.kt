@@ -849,14 +849,18 @@ object AddonApi {
             "portugu[eê]s|portuguese|dublado|dublada|🇧🇷|🇵🇹"
     )
 
-    private fun isPortuguese(audioLangs: JSONArray, text: String): Boolean {
+    private fun declaredPortuguese(audioLangs: JSONArray): Boolean {
         for (i in 0 until audioLangs.length()) {
-            val l = audioLangs.optString(i).trim().lowercase()
-            if (l == "pt" || l.startsWith("pt-") || l.startsWith("pt_") ||
-                l == "por" || l == "pob" || l == "portuguese" || l == "portugues" || l == "português"
-            ) return true
+            if (isPortugueseLang(normalizeLangTag(audioLangs.optString(i)))) return true
         }
-        return ptAudioRe.containsMatchIn(text)
+        return false
+    }
+
+    private fun isPortuguese(audioLangs: JSONArray, text: String): Boolean {
+        if (declaredPortuguese(audioLangs)) return true
+        return text.lineSequence().any { line ->
+            !subLineRe.containsMatchIn(line) && ptAudioRe.containsMatchIn(line)
+        }
     }
 
     // Marcas fortes de áudio em português (dublagem/PT-BR). "pt" solto fica de
@@ -870,21 +874,21 @@ object AddonApi {
     private val subLineRe = Regex("(?i)(?:\\bmulti\\s+subs?\\b|\\bsubs?\\b|\\bsubtitles?\\b|\\blegendas?\\b)")
     private val seederRe = Regex("👤\\s*(\\d+)")
 
-    /** Reconhece áudio dublado em português do Brasil, inclusive em torrents gerais. */
+    private val strongDubRe = Regex("(?i)dublado|dublada|dublagem")
+
+    /**
+     * Reconhece áudio dublado em português. Só confia em idioma declarado pelo
+     * add-on ou em marcadores fortes de áudio; linhas de legenda ("Legendas
+     * pt-BR", "Multi Subs") nunca contam como dublagem.
+     */
     private fun hasPortugueseAudio(audioLangs: JSONArray, text: String): Boolean {
-        for (i in 0 until audioLangs.length()) {
-            val l = audioLangs.optString(i).trim().lowercase()
-            if (l == "pt" || l.startsWith("pt-") || l.startsWith("pt_") ||
-                l == "por" || l == "pob" || l == "portuguese" || l == "portugues" || l == "português"
-            ) return true
-        }
-        if (ptDubbedRe.containsMatchIn(text)) return true
-        // O Torrentio lista os idiomas de áudio em linhas próprias, com bandeiras.
-        // Linhas de legendas ("Multi Subs") não contam como áudio dublado.
+        if (declaredPortuguese(audioLangs)) return true
         for (line in text.lineSequence()) {
-            if (!line.contains("🇧🇷") && !line.contains("🇵🇹")) continue
-            if (subLineRe.containsMatchIn(line)) continue
-            return true
+            val subtitleLine = subLineRe.containsMatchIn(line)
+            // "Dublado | Legendas pt-BR" é dublado; "Legendas pt-BR" isolado não é.
+            if (subtitleLine && !strongDubRe.containsMatchIn(line)) continue
+            if (ptDubbedRe.containsMatchIn(line)) return true
+            if ((line.contains("🇧🇷") || line.contains("🇵🇹")) && !subtitleLine) return true
         }
         return false
     }
@@ -941,7 +945,7 @@ object AddonApi {
                 "hasAd", "isAd", "is_ad", "ad", "adAudio", "ad_audio",
             )
             val adFlag = adKeys.any { adValue(s, it) || adValue(hints, it) } || AudioDescription.matches(
-                descText + " " + (s.str("name") ?: "") + " " + (s.str("title") ?: "") + " " + (rawUrl ?: ""),
+                descText + " " + (s.str("name") ?: "") + " " + (s.str("title") ?: ""),
             )
 
             // Idiomas de áudio declarados pelo add-on (ex.: FenixFlix manda
@@ -967,12 +971,14 @@ object AddonApi {
             addLangs(hints?.opt("audioLanguages"))
             addLangs(hints?.opt("audio_languages"))
 
-            val allText = listOfNotNull(
-                s.str("name"), s.str("title"), descText, s.str("description"), s.str("filename"),
-                s.str("file"), hints?.str("filename"),
-            ).joinToString(" ") + " " + audioLangs.toString()
-            val ptAudio = hasPortugueseAudio(audioLangs, allText)
-            val adPortuguese = adFlag && (isPortuguese(audioLangs, allText) || ptAudio)
+            // Evidência de idioma para áudio: só metadados declarados pelo add-on
+            // ou rótulo visível (name/title). Nome de arquivo, URL e descrição
+            // textual não são adivinhados como idioma de áudio.
+            val audioText = listOfNotNull(s.str("name"), s.str("title"))
+                .joinToString(" ") + " " + audioLangs.toString()
+            val ptAudio = adValue(s, "dubbed") || adValue(hints, "dubbed") ||
+                hasPortugueseAudio(audioLangs, audioText)
+            val adPortuguese = adFlag && (isPortuguese(audioLangs, audioText) || ptAudio)
 
             val httpUrl = directRaw?.let { absoluteUrl(a.baseUrl, it) }?.takeIf { it.startsWith("http", true) }
             val playableHttp = if (httpUrl == null && directRaw == null && extUrl != null) extUrl else httpUrl
@@ -1087,6 +1093,7 @@ object AddonApi {
                 .put("dash", dash)
                 .put("audioDescription", adFlag)
                 .put("adPortuguese", adPortuguese)
+                .put("dubbed", ptAudio)
                 .put("audioLanguages", audioLangs)
                 .put("notWebReady", hints?.optBoolean("notWebReady", false) ?: false)
         }

@@ -1063,6 +1063,21 @@ class Repository(private val context: Context) {
 
     private val seedersRe = Regex("👤\\s*(\\d+)")
 
+    private fun audioLangsOf(o: JSONObject): List<String> {
+        val out = LinkedHashSet<String>()
+        fun add(v: Any?) {
+            when (v) {
+                is JSONArray -> for (j in 0 until v.length()) add(v.optString(j))
+                is String -> v.split(',', ';', '/', '|').forEach { part ->
+                    normalizeLangTag(part)?.let { out += it }
+                }
+            }
+        }
+        add(o.opt("audioLanguages"))
+        add(o.opt("audio_languages"))
+        return out.toList()
+    }
+
     private fun mergeMagnetTrackers(primary: String, extra: String): String {
         if (primary.isBlank() || extra.isBlank()) return primary
         val seen = LinkedHashSet<String>()
@@ -1092,7 +1107,7 @@ class Repository(private val context: Context) {
                 o.optString("infoHash").length == 40
         }
         fun ptOf(o: JSONObject): Boolean =
-            o.optBoolean("dubbed") || o.optBoolean("adPortuguese")
+            o.optBoolean("dubbed") || o.optBoolean("adPortuguese") || audioLangsOf(o).any { isPortugueseTag(it) }
         fun seedOf(o: JSONObject): Int =
             if (o.has("seeders") && !o.isNull("seeders")) {
                 o.optInt("seeders", -1)
@@ -1131,6 +1146,10 @@ class Repository(private val context: Context) {
             if (cur.optBoolean("dubbed") || o.optBoolean("dubbed")) keep.put("dubbed", true)
             if (cur.optBoolean("audioDescription") || o.optBoolean("audioDescription")) keep.put("audioDescription", true)
             if (cur.optBoolean("adPortuguese") || o.optBoolean("adPortuguese")) keep.put("adPortuguese", true)
+            val mergedLangs = LinkedHashSet<String>()
+            mergedLangs += audioLangsOf(cur)
+            mergedLangs += audioLangsOf(o)
+            if (mergedLangs.isNotEmpty()) keep.put("audioLanguages", JSONArray(mergedLangs.toList()))
             if (seedOf(other) > seedOf(keep)) keep.put("seeders", seedOf(other))
             byHash[h] = keep
         }
@@ -1158,6 +1177,7 @@ class Repository(private val context: Context) {
                 torrentFileIdx = o.optInt("torrentFileIdx", -1),
                 torrentFileName = o.optString("torrentFileName"),
                 seeders = seedOf(o),
+                audioLanguages = audioLangsOf(o),
             )
         }
     }
@@ -1197,6 +1217,7 @@ class Repository(private val context: Context) {
                 hls = o.optBoolean("hls"),
                 dash = o.optBoolean("dash"),
                 adPortuguese = o.optBoolean("adPortuguese"),
+                audioLanguages = audioLangsOf(o),
             )
         }
         out += rankTorrents(torrents)

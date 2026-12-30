@@ -254,6 +254,7 @@ fun ClipsScreen(vm: AppViewModel) {
                         TrailerPlayer(
                             clip = clip, sound = sound, playing = active,
                             controller = ctl,
+                            audioLang = vm.preferredAudioLang(),
                             zoom = true,
                             onShown = { shown = true },
                             onFailed = { vm.trailerFailed(m, clip) },

@@ -74,7 +74,11 @@ internal object KotlinFallback {
             val url = o.optString("url").trim()
             if (!(url.startsWith("http://") || url.startsWith("https://"))) continue
             if (!seen.add(url)) continue
-            val text = (o.optString("name") + " " + o.optString("title") + " " + o.optString("description")).lowercase()
+            val text = (o.optString("name") + " " + o.optString("title") + " " + o.optString("description") + " " +
+                o.optString("filename") + " " + o.optString("file")).lowercase()
+            // Evidência de áudio: só `name`/`title` visíveis, nunca descrição,
+            // nome de arquivo ou URL (não se adivinha idioma por caminho).
+            val label = (o.optString("name") + " " + o.optString("title")).lowercase()
             val res = resolution(text)
             val langs = o.optJSONArray("audioLanguages")
             val ptAudio = when {
@@ -89,12 +93,13 @@ internal object KotlinFallback {
                         l == "portuguese" || l == "portugues" || l == "português"
                 }
             }
-            val urlText = o.optString("url").lowercase()
-            val ptUrl = listOf(
-                "pt_portug", "portugues", "portuguese", "pt-br", "pt_br", "audio_pt",
-                "_pt_", "_pt/", "-pt-", "/pt/", "=pt", "&pt",
-            ).any { it in urlText }
-            val dubbed = ptAudio || ptUrl || dubMarks.any { it in text }
+            val textDub = label.lineSequence().any { line ->
+                val isSub = listOf("legenda", "subtitl", "subs").any { it in line }
+                if (isSub && !listOf("dublado", "dublada", "dublagem").any { it in line }) false
+                else dubMarks.any { it in line }
+            }
+            val explicit = o.optBoolean("dubbed", false) || o.optBoolean("adPortuguese", false)
+            val dubbed = explicit || ptAudio || textDub
             val ad = o.optBoolean("audioDescription") || o.optBoolean("ad") || adMarks.any { it in text }
             val hdr = "hdr" in text
             val bad = badMarks.any { it in text }

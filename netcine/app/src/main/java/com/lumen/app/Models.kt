@@ -160,6 +160,8 @@ data class StreamItem(
     val torrentFileName: String = "",
     /** Semeadores conhecidos do torrent; -1 quando o add-on não informa. */
     val seeders: Int = -1,
+    /** Idiomas de áudio declarados pelo add-on/fonte (ex.: ["pt-BR", "en"]). */
+    val audioLanguages: List<String> = emptyList(),
 )
 
 data class SubtitleItem(val lang: String, val url: String)
@@ -199,6 +201,10 @@ data class PlayRequest(
     val dash: Boolean = false,
     /** Idioma original da obra, para marcar a faixa correspondente no menu de idiomas. */
     val originalLanguage: String? = null,
+    /** Idioma preferido efetivo do perfil no momento da abertura. */
+    val audioLang: String? = null,
+    /** Escolha manual de áudio do espectador, preservada em failover/episódios seguintes. */
+    val audioManual: AudioManualChoice? = null,
     /** Identidade do título para o link compartilhado do momento. */
     val metaId: String = "",
     val metaType: String = "",

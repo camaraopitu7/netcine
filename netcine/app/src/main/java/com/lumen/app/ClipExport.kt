@@ -5,11 +5,15 @@ package com.lumen.app
 import android.content.Context
 import android.net.Uri
 import androidx.core.content.FileProvider
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.trackselection.TrackSelector
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -62,7 +66,22 @@ object ClipExport {
         try {
             val decoder = DefaultDecoderFactory.Builder(app).build()
             val sourceFactory = DefaultMediaSourceFactory(mediaFactory(app, req))
-            val loaders = ExoPlayerAssetLoader.Factory(app, decoder, Clock.DEFAULT, sourceFactory)
+            // O recorte segue o idioma efetivo do pedido (escolha manual quando
+            // houver; senão a preferência do perfil), com a mesma cadeia do player.
+            val manualTag = req.audioManual?.let { m ->
+                m.langTag?.takeIf { it.isNotBlank() } ?: AudioLanguagePolicy.inferTagFromLabel(m.label)
+            }
+            val lang = manualTag ?: req.audioLang
+            val chain = AudioLanguagePolicy.preferredLanguageChain(lang)
+            val wantAd = req.audioManual?.let { AudioDescription.matchesTrack(it.label) } ?: req.adOn
+            val selectors = TrackSelector.Factory { ctx ->
+                val params = TrackSelectionParameters.Builder(ctx)
+                    .setPreferredAudioLanguages(*chain.toTypedArray())
+                    .setPreferredAudioRoleFlags(if (wantAd) C.ROLE_FLAG_DESCRIBES_VIDEO else 0)
+                    .build()
+                DefaultTrackSelector(ctx, params)
+            }
+            val loaders = ExoPlayerAssetLoader.Factory(app, decoder, Clock.DEFAULT, sourceFactory, selectors)
             val done = CompletableDeferred<Boolean>()
             val t = Transformer.Builder(app)
                 .setAssetLoaderFactory(loaders)

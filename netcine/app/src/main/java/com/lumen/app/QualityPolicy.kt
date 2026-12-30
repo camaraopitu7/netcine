@@ -74,29 +74,67 @@ object QualityPolicy {
         else -> ""
     }
 
+    /** A fonte tem evidência de áudio em português (dublagem/pt-BR declarado)? */
+    fun hasPtAudio(s: StreamItem): Boolean =
+        s.dubbed || s.adPortuguese || s.audioLanguages.any { isPortugueseTag(it) }
+
     /**
-     * Ordem de reprodução para o "Assistir": dublado em pt-BR primeiro; depois
-     * o grupo preferencial (4K/1080p/720p, ou desconhecida) antes do fallback
-     * (480p > 360p); links diretos antes de torrents; por fim a faixa de
-     * qualidade (4K > 1080p > 720p > 480p > 360p). Com audiodescrição ligada,
-     * fontes AD vêm antes de todas as outras. A ordenação é estável: empates
-     * mantêm a ordem original.
+     * Hierarquia de áudio da fonte: pt-BR (0) > pt genérico (1) > pt-PT/outra
+     * variante pt (2) > idioma desconhecido (3) > idioma declarado sem pt (4).
+     * `dubbed`/`adPortuguese` sem variante declarada contam como pt genérico.
      */
-    fun order(streams: List<StreamItem>, wantsAd: Boolean): List<StreamItem> {
-        fun orderGroup(list: List<StreamItem>): List<StreamItem> =
-            list.sortedWith(
-                compareBy<StreamItem> { if (it.dubbed) 0 else 1 }
-                    // Grupo preferencial (4K/720p–1080p ou desconhecida) antes do fallback.
-                    .thenBy { if (meetsPreferredFloor(it)) 0 else 1 }
-                    // Dentro do grupo: 4K > 1080p > 720p > 480p > 360p.
-                    .thenByDescending { tierOf(resolutionOf(it)) }
-                    // Mesma qualidade: link direto antes de torrent.
-                    .thenBy { if (it.torrent) 1 else 0 }
-            )
-        if (!wantsAd) return orderGroup(streams)
-        val (ad, normal) = streams.partition { it.audioDescription }
-        return orderGroup(ad) + orderGroup(normal)
+    private fun langRank(s: StreamItem): Int {
+        val declared = s.audioLanguages.mapNotNull { normalizeLangTag(it) }.distinct()
+        if (hasPtAudio(s)) {
+            return declared.mapNotNull { t ->
+                if (!isPortugueseTag(t)) return@mapNotNull null
+                when (t) {
+                    "pt-br" -> 0
+                    "pt" -> 1
+                    else -> 2
+                }
+            }.minOrNull() ?: 1
+        }
+        return if (declared.isNotEmpty()) 4 else 3
     }
+
+    private fun adRank(s: StreamItem, wantsAd: Boolean, prefersPt: Boolean): Int = when {
+        wantsAd -> when {
+            !s.audioDescription -> 1
+            // Com preferência por português, uma AD sem português nunca passa
+            // na frente de uma fonte normal dublada em pt.
+            prefersPt && langRank(s) != 0 -> 2
+            else -> 0
+        }
+        s.audioDescription -> 1
+        else -> 0
+    }
+
+    private fun sortStreams(
+        streams: List<StreamItem>,
+        wantsAd: Boolean,
+        prefersPt: Boolean,
+        autoplay: Boolean,
+    ): List<StreamItem> = streams.sortedWith(
+        compareBy<StreamItem> { langRank(it) }
+            .thenBy { adRank(it, wantsAd, prefersPt) }
+            .thenBy { if (it.dubbed) 0 else 1 }
+            .thenBy { if (!autoplay || (!it.torrent && meetsPreferredFloor(it))) 0 else 1 }
+            .thenBy { if (meetsPreferredFloor(it)) 0 else 1 }
+            .thenByDescending { tierOf(resolutionOf(it)) }
+            .thenBy { if (it.torrent) 1 else 0 }
+    )
+
+    /**
+     * Ordem de reprodução para o "Assistir": áudio em português primeiro;
+     * com AD ligada, AD em português vem antes da versão normal, mas AD
+     * estrangeira nunca passa na frente de fonte normal dublada. Depois o
+     * grupo preferencial (4K/1080p/720p, ou desconhecida), links diretos antes
+     * de torrents e a faixa de qualidade (4K > 1080p > 720p > 480p > 360p).
+     * A ordenação é estável: empates mantêm a ordem original.
+     */
+    fun order(streams: List<StreamItem>, wantsAd: Boolean, prefersPt: Boolean = false): List<StreamItem> =
+        sortStreams(streams, wantsAd, prefersPt, autoplay = false)
 
     /**
      * Ordem do início automático: mesma prioridade de idioma/AD e de qualidade
@@ -105,16 +143,21 @@ object QualityPolicy {
      * segurar o player enquanto um direto 720p abre em segundos; torrents
      * continuam antes dos links diretos de resolução de reserva (480p/360p).
      */
-    fun autoplayOrder(streams: List<StreamItem>, wantsAd: Boolean): List<StreamItem> {
-        fun autoGroup(list: List<StreamItem>): List<StreamItem> =
-            list.sortedWith(
-                compareBy<StreamItem> { if (it.dubbed) 0 else 1 }
-                    .thenBy { if (!it.torrent && meetsPreferredFloor(it)) 0 else 1 }
-                    .thenByDescending { tierOf(resolutionOf(it)) }
-                    .thenBy { if (it.torrent) 1 else 0 }
-            )
-        if (!wantsAd) return autoGroup(streams)
-        val (ad, normal) = streams.partition { it.audioDescription }
-        return autoGroup(ad) + autoGroup(normal)
+    fun autoplayOrder(streams: List<StreamItem>, wantsAd: Boolean, prefersPt: Boolean = false): List<StreamItem> =
+        sortStreams(streams, wantsAd, prefersPt, autoplay = true)
+
+    /**
+     * Ordem de download: se o perfil prefere português, fontes com áudio em
+     * português ficam primeiro. "Economizar espaço" (saver) inverte apenas a
+     * qualidade DENTRO do mesmo idioma — nunca joga a fonte dublada para trás.
+     */
+    fun downloadOrder(streams: List<StreamItem>, saver: Boolean, prefersPt: Boolean): List<StreamItem> {
+        val base = streams.sortedWith(
+            compareBy<StreamItem> { if (prefersPt && !hasPtAudio(it)) 1 else 0 }
+                .thenBy { if (saver) resolutionOrHigh(it) else -resolutionOrHigh(it) }
+        )
+        return base
     }
+
+    private fun resolutionOrHigh(s: StreamItem): Int = resolutionOf(s).let { if (it <= 0) 2160 else it }
 }

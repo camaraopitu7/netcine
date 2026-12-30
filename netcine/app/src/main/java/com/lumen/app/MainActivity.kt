@@ -631,6 +631,7 @@ private fun MainContent(vm: AppViewModel) {
                             onPrefetchNext = { vm.prefetchNext() },
                             onWarmEpisode = { id -> vm.warmEpisode(id) },
                             onAdChoice = { on -> vm.setAdForCurrentTitle(on) },
+                            onAudioManual = { choice -> vm.setManualAudioChoice(choice) },
                             onEpisode = { id -> vm.playEpisode(id) },
                             onFail = { resumeAt -> vm.onPlayerFailed(resumeAt) },
                             profile = vm.user?.name,

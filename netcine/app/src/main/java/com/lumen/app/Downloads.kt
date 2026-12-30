@@ -65,6 +65,10 @@ data class DlItem(
     val ageRating: String? = null,
     /** UUID do perfil dono do download (vazio em itens legados, tratados como do aparelho). */
     val profileId: String = "",
+    /** A fonte baixada foi identificada como dublada em português. */
+    val dubbed: Boolean = false,
+    /** Idiomas de áudio declarados pela fonte/faixa baixada (ex.: ["pt-br", "en"]). */
+    val audioLanguages: List<String> = emptyList(),
 ) {
     val isEpisode: Boolean get() = season > 0 || episode > 0
     val label: String get() = if (isEpisode) "$name T$season:E$episode" else name
@@ -160,6 +164,10 @@ class Downloads(private val context: Context) {
                 smart = o.optBoolean("smart", false),
                 ageRating = o.optString("ageRating").takeIf { it.isNotBlank() && it != "null" },
                 profileId = o.optString("profileId").takeIf { it.isNotBlank() && it != "null" } ?: "",
+                dubbed = o.optBoolean("dubbed", false),
+                audioLanguages = o.optJSONArray("audioLanguages")?.let { a ->
+                    (0 until a.length()).mapNotNull { i -> normalizeLangTag(a.optString(i)) }.distinct()
+                }.orEmpty(),
             )
             store[key] = item
             loaded.add(item)
@@ -197,7 +205,9 @@ class Downloads(private val context: Context) {
                     .put("epTitle", d.epTitle).put("status", d.status).put("file", d.file ?: JSONObject.NULL)
                     .put("message", d.message ?: JSONObject.NULL).put("updatedAt", d.updatedAt)
                     .put("smart", d.smart).put("ageRating", d.ageRating ?: JSONObject.NULL)
-                    .put("profileId", d.profileId),
+                    .put("profileId", d.profileId)
+                    .put("dubbed", d.dubbed)
+                    .put("audioLanguages", JSONArray(d.audioLanguages)),
             )
         }
         prefs.edit().putString("items", arr.toString()).apply()
@@ -341,6 +351,8 @@ class Downloads(private val context: Context) {
                 smart = cur?.smart == true,
                 ageRating = m.ageRating,
                 profileId = profileId.ifBlank { cur?.profileId ?: "" },
+                dubbed = cur?.dubbed == true,
+                audioLanguages = cur?.audioLanguages.orEmpty(),
             )
             store[key] = item
             persist()
@@ -371,6 +383,7 @@ class Downloads(private val context: Context) {
     fun start(
         key: String, m: Meta, video: Video?, sources: List<StreamItem>,
         force: Boolean = false, smart: Boolean = false, profileId: String = "",
+        audioLang: String? = null,
     ): Boolean {
         val list = sources.filter { usableSource(it) }
         if (list.isEmpty()) return false
@@ -401,6 +414,8 @@ class Downloads(private val context: Context) {
                 smart = smart || prev?.smart == true,
                 ageRating = m.ageRating ?: prev?.ageRating,
                 profileId = profileId.ifBlank { prev?.profileId ?: "" },
+                dubbed = list.first().let { QualityPolicy.hasPtAudio(it) },
+                audioLanguages = list.first().audioLanguages.mapNotNull { normalizeLangTag(it) }.distinct(),
             )
             attempts[key] = token
             jobs.remove(key)?.cancel()
@@ -408,7 +423,7 @@ class Downloads(private val context: Context) {
             store[key] = item
             persist()
             publishState(item, token)
-            job = scope.launch { runDownload(item, list, force, token) }
+            job = scope.launch { runDownload(item, list, force, token, audioLang) }
             jobs[key] = job
         }
         // Só remove a própria entrada: um trabalho antigo cancelado não pode
@@ -417,7 +432,9 @@ class Downloads(private val context: Context) {
         return true
     }
 
-    private suspend fun runDownload(item: DlItem, sources: List<StreamItem>, force: Boolean = false, token: Long) {
+    private suspend fun runDownload(
+        item: DlItem, sources: List<StreamItem>, force: Boolean = false, token: Long, audioLang: String? = null,
+    ) {
         val name = item.file ?: return
         // Parcial com nome estável por item: sobrevive a reinícios, quedas de Wi-Fi
         // e permite retomar por Range. Tentativas antigas nunca apagam o parcial
@@ -430,6 +447,8 @@ class Downloads(private val context: Context) {
             }
             requireSpace(1L)
             var lastError: Exception? = null
+            var usedSource: StreamItem? = null
+            var usedAudioTag: String? = null
             for (src in sources) {
                 currentCoroutineContext().ensureActive()
                 if (!isCurrent(item.key, token)) throw CancellationException("Download cancelado")
@@ -440,20 +459,21 @@ class Downloads(private val context: Context) {
                     val srcUrl = src.url.trim()
                     val hlsSrc = src.hls || MediaFormatPolicy.isHlsUrl(srcUrl)
                     if (hlsSrc) {
-                        downloadHls(item, src, part, started, token, force)
+                        usedAudioTag = downloadHls(item, src, part, started, token, force, audioLang)
                     } else {
                         try {
                             downloadFrom(item, src, part, started, token, force)
                         } catch (e: IOException) {
                             // O link dizia ser progressivo, mas o servidor devolveu HLS.
                             if ((e.message ?: "").equals("HLS", ignoreCase = true)) {
-                                downloadHls(item, src, part, started, token, force)
+                                usedAudioTag = downloadHls(item, src, part, started, token, force, audioLang)
                             } else {
                                 throw e
                             }
                         }
                     }
                     lastError = null
+                    usedSource = src
                     break
                 } catch (e: CancellationException) {
                     throw e
@@ -496,9 +516,17 @@ class Downloads(private val context: Context) {
                     runCatching { if (isHls) destDir.deleteRecursively() else dest.delete() }
                     return
                 }
+                val usedLangs = usedSource?.let { src ->
+                    val base = src.audioLanguages.mapNotNull { normalizeLangTag(it) }.distinct()
+                    if (base.isNotEmpty()) base else cur.audioLanguages
+                } ?: cur.audioLanguages
+                val finalLangs = (usedLangs + listOfNotNull(usedAudioTag?.let { normalizeLangTag(it) })).distinct()
                 val next = cur.copy(
                     status = "done", progress = 100, file = stored, message = null,
                     updatedAt = System.currentTimeMillis(),
+                    dubbed = (usedSource?.let { QualityPolicy.hasPtAudio(it) } ?: cur.dubbed) ||
+                        finalLangs.any { isPortugueseTag(it) },
+                    audioLanguages = finalLangs,
                 )
                 store[item.key] = next
                 persist()
@@ -880,48 +908,92 @@ class Downloads(private val context: Context) {
 
     /**
      * Baixa um fluxo HLS VOD inteiro para uma pasta local: escolhe a melhor
-     * variante do master, resolve URLs relativas, baixa init/segmentos (com
-     * AES-128 + IV explícito ou por sequência) e grava uma `index.m3u8` local
-     * sem chaves nem URLs remotas, tocável offline.
+     * variante do master, trata áudio separado (EXT-X-MEDIA/AUDIO=) com a mesma
+     * hierarquia de idioma do player, resolve URLs relativas, baixa
+     * init/segmentos (com AES-128 + IV explícito ou por sequência) e grava uma
+     * playlist local sem chaves nem URLs remotas, tocável offline.
      */
     private suspend fun downloadHls(
         item: DlItem, s: StreamItem, part: File, started: Long, token: Long, force: Boolean,
-    ) {
+        audioLang: String? = null,
+    ): String? {
         val entryUrl = s.url.trim()
         if (!isCurrent(item.key, token)) throw CancellationException("Download cancelado")
         // HLS sempre recomeça do zero: o parcial é uma pasta com playlist/segmentos.
         runCatching { part.deleteRecursively() }
         runCatching { File(part.path + ".src").delete() }
         val text0 = fetchHlsText(item, token, entryUrl, s)
-        var mediaUrl = entryUrl
-        var lines = text0.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-        if (lines.any { it.startsWith("#EXT-X-STREAM-INF", true) }) {
-            var bestBw = -1L
-            var bestUrl: String? = null
-            var bw = -1L
-            for (line in lines) {
-                if (line.startsWith("#EXT-X-STREAM-INF", true)) {
-                    bw = hlsAttrs(line)["BANDWIDTH"]?.toLongOrNull() ?: 0L
-                } else if (!line.startsWith("#") && bw >= 0L) {
-                    if (bw > bestBw) {
-                        bestBw = bw
-                        bestUrl = resolveUri(mediaUrl, line)
-                    }
-                    bw = -1L
-                }
-            }
-            val chosen = bestUrl ?: throw IOException("HLS sem variante de vídeo")
-            mediaUrl = chosen
-            lines = fetchHlsText(item, token, mediaUrl, s).lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        val master = HlsAudioPolicy.parse(text0, entryUrl)
+        if (master == null) {
+            val lines = text0.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+            downloadHlsMediaPlaylist(item, s, entryUrl, lines, part, started, token, force)
+            return null
         }
-        if (lines.any { it.startsWith("#EXT-X-STREAM-INF", true) }) throw IOException("HLS com variantes aninhadas não suportado")
+        val chosen = HlsAudioPolicy.chooseVariant(master, audioLang)
+            ?: throw IOException("HLS sem variante de vídeo")
+        val videoUrl = chosen.url
+        val videoLines = fetchHlsText(item, token, videoUrl, s)
+            .lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (videoLines.any { it.startsWith("#EXT-X-STREAM-INF", true) }) {
+            throw IOException("HLS com variantes aninhadas não suportado")
+        }
+        val group = chosen.audioGroup?.let { g -> master.audio.filter { it.groupId == g } }.orEmpty()
+        val audio = chosen.audioGroup?.let { HlsAudioPolicy.chooseAudio(group, audioLang) }
+            ?.takeIf { !it.uri.isNullOrBlank() }
+        if (audio == null) {
+            downloadHlsMediaPlaylist(item, s, videoUrl, videoLines, part, started, token, force)
+            return null
+        }
+        val audioUrl = audio.uri ?: throw IOException("HLS sem URI de áudio")
+        val audioLines = fetchHlsText(item, token, audioUrl, s)
+            .lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (audioLines.any { it.startsWith("#EXT-X-STREAM-INF", true) }) {
+            throw IOException("HLS com variantes aninhadas não suportado")
+        }
+        val videoDir = File(part, "video")
+        val audioDir = File(part, "audio")
+        downloadHlsMediaPlaylist(item, s, videoUrl, videoLines, videoDir, started, token, force)
+        downloadHlsMediaPlaylist(item, s, audioUrl, audioLines, audioDir, started, token, force)
+        part.mkdirs()
+        val safeName = audio.name.replace("\"", "'").replace("\n", " ").replace("\r", " ").ifBlank { "Áudio" }
+        val tag = normalizeLangTag(audio.tag)
+        val masterOut = StringBuilder()
+        masterOut.append("#EXTM3U\n")
+        masterOut.append("#EXT-X-VERSION:7\n")
+        masterOut.append("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"")
+            .append(safeName).append("\",DEFAULT=YES,AUTOSELECT=YES")
+        if (!tag.isNullOrBlank()) masterOut.append(",LANGUAGE=\"").append(tag).append("\"")
+        masterOut.append(",URI=\"audio/index.m3u8\"\n")
+        masterOut.append("#EXT-X-STREAM-INF:BANDWIDTH=").append(chosen.bandwidth.coerceAtLeast(1L))
+            .append(",AUDIO=\"audio\"\n")
+        masterOut.append("video/index.m3u8\n")
+        File(part, "index.m3u8").writeText(masterOut.toString(), Charsets.UTF_8)
+        if (!tag.isNullOrBlank()) {
+            mutate(item.key, token, save = false) { cur ->
+                cur.copy(
+                    audioLanguages = (cur.audioLanguages + tag).distinct(),
+                    dubbed = cur.dubbed || isPortugueseLang(tag),
+                )
+            }
+        }
+        return tag
+    }
+
+    /** Baixa uma playlist de mídia HLS (vídeo ou áudio) para [outDir]/index.m3u8. */
+    private suspend fun downloadHlsMediaPlaylist(
+        item: DlItem, s: StreamItem, mediaUrl: String, lines: List<String>,
+        outDir: File, started: Long, token: Long, force: Boolean,
+    ) {
+        if (lines.any { it.startsWith("#EXT-X-STREAM-INF", true) }) {
+            throw IOException("HLS com variantes aninhadas não suportado")
+        }
         if (lines.none { it.equals("#EXT-X-ENDLIST", ignoreCase = true) }) {
             throw IOException("HLS ao vivo não pode ser baixado")
         }
         val totalSegments = lines.count { !it.startsWith("#") }
         if (totalSegments <= 0) throw IOException("HLS sem segmentos")
-        part.mkdirs()
-        if (!part.isDirectory) throw IOException("HLS sem espaço para os segmentos")
+        outDir.mkdirs()
+        if (!outDir.isDirectory) throw IOException("HLS sem espaço para os segmentos")
 
         val versionLine = lines.firstOrNull { it.startsWith("#EXT-X-VERSION:", true) }?.substringAfter(":")?.trim()
             ?.takeIf { it.toIntOrNull() != null }
@@ -1003,7 +1075,7 @@ class Downloads(private val context: Context) {
                     }
                     val localName = "init_${mapCount.toString().padStart(2, '0')}${hlsExt(mapUrl, ".mp4")}"
                     mapCount++
-                    downloadHlsFile(item, token, mapUrl, s, rng?.header, File(part, localName), mapKey, mapIv, force)
+                    downloadHlsFile(item, token, mapUrl, s, rng?.header, File(outDir, localName), mapKey, mapIv, force)
                     currentMapLine = "#EXT-X-MAP:URI=\"$localName\""
                 }
                 line.startsWith("#") -> {
@@ -1044,7 +1116,7 @@ class Downloads(private val context: Context) {
                     pendingExtinf = null
                     pendingRange = null
                     val segName = "seg_${doneSeg.toString().padStart(5, '0')}${hlsExt(segUrl, ".ts")}"
-                    downloadHlsFile(item, token, segUrl, s, rng?.header, File(part, segName), segKey, segIv, force)
+                    downloadHlsFile(item, token, segUrl, s, rng?.header, File(outDir, segName), segKey, segIv, force)
                     body.append(segName).append('\n')
                     doneSeg++
                     seq++
@@ -1073,7 +1145,7 @@ class Downloads(private val context: Context) {
         if (independent) header.append("#EXT-X-INDEPENDENT-SEGMENTS\n")
         header.append("#EXT-X-PLAYLIST-TYPE:VOD\n")
         body.append("#EXT-X-ENDLIST\n")
-        File(part, "index.m3u8").writeText(header.toString() + body.toString(), Charsets.UTF_8)
+        File(outDir, "index.m3u8").writeText(header.toString() + body.toString(), Charsets.UTF_8)
     }
 
     /** Endereço local (file://) do arquivo baixado, se o download terminou. */

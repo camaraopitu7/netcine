@@ -42,6 +42,8 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.lumen.app.AudioLanguagePolicy
+import com.lumen.app.PlaybackDiagnostics
 import com.lumen.app.Http
 import com.lumen.app.PerfMetrics
 import com.lumen.app.R
@@ -116,6 +118,8 @@ fun TrailerPlayer(
     modifier: Modifier,
     playing: Boolean = true,
     controller: TrailerController? = null,
+    /** Idioma preferido do perfil para escolher a faixa de áudio quando o clipe tem várias. */
+    audioLang: String? = null,
     /** Preenche o espaço todo cortando as sobras (vertical cheio dos Clipes). */
     zoom: Boolean = false,
     onShown: () -> Unit = {},
@@ -230,7 +234,7 @@ fun TrailerPlayer(
         onDispose { if (screenActive) ScreenOn.release(screenToken) }
     }
 
-    val exo = remember(s, clip.id) {
+    val exo = remember(s, clip.id, audioLang) {
         fun mediaFactory(headers: Map<String, String>): OkHttpDataSource.Factory {
             val h = HashMap(headers)
             if (h.keys.none { it.equals("User-Agent", true) }) h["User-Agent"] = Http.PLAYER_UA
@@ -277,6 +281,14 @@ fun TrailerPlayer(
                 }
                 repeatMode = Player.REPEAT_MODE_ONE
                 volume = if (sound) 1f else 0f
+                if (!audioLang.isNullOrBlank()) {
+                    // Preferência do perfil aplicada como constraint do player: em
+                    // clipes com várias faixas (HLS/DASH) evita cair na primeira
+                    // faixa estrangeira quando existe a preferida.
+                    trackSelectionParameters = trackSelectionParameters.buildUpon()
+                        .setPreferredAudioLanguages(*AudioLanguagePolicy.preferredLanguageChain(audioLang).toTypedArray())
+                        .build()
+                }
                 // Já nasce tocando quando o clipe está no topo e o app em foco:
                 // evita um quadro de atraso esperando o efeito de reprodução.
                 // O prepare só acontece depois de o listener ser ligado, para o
@@ -299,6 +311,20 @@ fun TrailerPlayer(
 
             override fun onPlayerError(error: PlaybackException) {
                 retryOrFail()
+            }
+
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                val selected = tracks.groups
+                    .filter { it.type == C.TRACK_TYPE_AUDIO }
+                    .flatMap { g -> (0 until g.length).filter { g.isTrackSelected(it) }.map { g.getTrackFormat(it) } }
+                    .firstOrNull()
+                if (selected != null) {
+                    PlaybackDiagnostics.audioDecision(
+                        language = selected.language,
+                        reason = "trailer",
+                        detail = "source=track_selection",
+                    )
+                }
             }
         }
         exo.addListener(l)
