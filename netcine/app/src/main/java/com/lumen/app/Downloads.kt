@@ -391,7 +391,9 @@ class Downloads(private val context: Context) {
         val job: Job
         synchronized(lifecycleLock) {
             val prev = store[key]
-            if (prev?.status == "downloading" || prev?.status == "done") return true
+            // Download concluído só é refeito com force=true (ex.: trocar a
+            // faixa de áudio escolhida e baixar de novo no idioma certo).
+            if (prev?.status == "downloading" || (prev?.status == "done" && !force)) return true
             val now = System.currentTimeMillis()
             val fileName = fileNameFor(key)
             val token = attemptSeq.incrementAndGet()

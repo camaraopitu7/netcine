@@ -632,6 +632,8 @@ private fun MainContent(vm: AppViewModel) {
                             onWarmEpisode = { id -> vm.warmEpisode(id) },
                             onAdChoice = { on -> vm.setAdForCurrentTitle(on) },
                             onAudioManual = { choice -> vm.setManualAudioChoice(choice) },
+                            manualAudioHint = vm.manualAudioHint,
+                            onAudioState = { state, _ -> vm.onAudioState(state) },
                             onEpisode = { id -> vm.playEpisode(id) },
                             onFail = { resumeAt -> vm.onPlayerFailed(resumeAt) },
                             profile = vm.user?.name,

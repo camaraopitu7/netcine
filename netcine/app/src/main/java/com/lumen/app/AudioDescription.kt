@@ -21,7 +21,8 @@ internal object AudioDescription {
     private val trackToken = Regex(
         "(?i)(?:^|[\\s/])(?:audio|faixa|track)[\\s._-]*ad(?:$|[\\s/])|" +
             "(?:^|[\\s/])ad[\\s._-]*(?:audio|track|faixa)(?:$|[\\s/])|" +
-            "(?:^|[\\s/])pt[\\s._-]*ad(?:$|[\\s/])"
+            "(?:^|[\\s/])pt[\\s._-]*ad(?:$|[\\s/])|" +
+            "[\\s._-]+ad(?:$|[\\s/])"
     )
 
     fun matches(text: String?): Boolean {

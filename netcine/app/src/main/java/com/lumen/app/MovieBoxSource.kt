@@ -82,9 +82,9 @@ object TitleHints {
 object MovieBoxSource {
     const val ID = "netcine.moviebox"
 
-    private const val MATCH_PREFIX = "mbm::"
+    private const val MATCH_PREFIX = "mbm2::"
     private const val TOKEN_KEY = "mb_token"
-    private const val MATCH_TTL_MS = 14L * 24 * 3600_000L
+    private const val MATCH_TTL_MS = 3L * 24 * 3600_000L
     private const val STREAM_TTL_MS = 8L * 60_000L
 
     // Credenciais de terceiros NÃO ficam no código-fonte: vêm do BuildConfig
@@ -159,11 +159,19 @@ object MovieBoxSource {
         val track: String,
         val title: String,
         val at: Long,
+        /** A faixa escolhida tem áudio em português (dublado ou original pt). */
+        val ptAudio: Boolean = dubbed,
     )
 
     private data class CachedStreams(val items: List<JSONObject>, val at: Long)
 
-    private data class Track(val subjectId: String, val dubbed: Boolean, val name: String, val rank: Int)
+    private data class Track(
+        val subjectId: String,
+        val dubbed: Boolean,
+        val ptAudio: Boolean,
+        val name: String,
+        val rank: Int,
+    )
 
     private data class MbStream(
         val res: Int,
@@ -274,21 +282,27 @@ object MovieBoxSource {
         val scored = byId.values.sortedByDescending { it.second }
         val deadline = System.currentTimeMillis() + 6_500
         var tried = 0
+        var fallback: Match? = null
         for ((cand, _) in scored) {
             if (tried >= 4 || System.currentTimeMillis() > deadline) break
             val sid = idOf(cand) ?: continue
             tried++
             val detail = getSubject(sid) ?: continue
             val track = chooseTrack(detail) ?: continue
-            return@coroutineScope Match(
+            val m = Match(
                 subjectId = track.subjectId,
                 dubbed = track.dubbed,
                 track = track.name,
                 title = detail.str("title") ?: aliases.first().name,
                 at = System.currentTimeMillis(),
+                ptAudio = track.ptAudio,
             )
+            // Prefere um subject que realmente tenha faixa em português; sem
+            // nenhum, devolve o melhor candidato encontrado (sem inventar pt).
+            if (m.ptAudio) return@coroutineScope m
+            if (fallback == null) fallback = m
         }
-        null
+        fallback
     }
 
     private fun cinemetaHint(type: String, baseId: String): TitleHints.Hint? {
@@ -394,7 +408,7 @@ object MovieBoxSource {
      * Escolhe a faixa de áudio: ptbr dub > Portuguese dub > original em português
      * > original. Faixas de legenda ("Portuguese sub", type 1) são ignoradas.
      */
-    private data class TrackRank(val dubbed: Boolean, val name: String, val rank: Int)
+    private data class TrackRank(val dubbed: Boolean, val ptAudio: Boolean, val name: String, val rank: Int)
 
     private fun rankOfTrack(
         lang: String,
@@ -404,24 +418,37 @@ object MovieBoxSource {
         titlePtSuffix: Boolean,
         self: Boolean,
     ): TrackRank? {
-        val name = lang.lowercase()
-        val c = code.lowercase()
-        if ("sub" in name.split(" ", "-", "_")) return null
-        val ptBr = c == "ptbr" || "ptbr" in name || "pt-br" in name ||
-            "br dub" in name || "brazil" in name || "brasil" in name
-        val pt = c == "pt" || "portuguese" in name || "portug" in name
+        val name = lang.trim().lowercase()
+        val c = code.trim().lowercase().replace('_', '-')
+        val words = name.split(' ', '-', '_', '.', '/').filter { it.isNotEmpty() }
+        // Faixas de legenda nunca são áudio ("Portuguese subtitle", "Portuguese sub").
+        if (words.any { it == "sub" || it == "subs" || it == "subtitle" || it == "subtitles" || it == "legenda" || it == "legendas" } ||
+            "subtitle" in name
+        ) return null
+        val tag = normalizeLangTag(c) ?: normalizeLangTag(lang)
+        val ptRank = AudioLanguagePolicy.portugueseRank(tag)
+        val heuristicPt = ptRank == null && (
+            "portug" in name || "portug" in c || "ptbr" in name || "pt-br" in name ||
+                "pt_br" in name || "pob" == c || "por" == c
+            )
+        val totalPtRank = ptRank ?: if (heuristicPt) 1 else null
         val isOriginal = original || "original" in name
-        val ptOriginal = isOriginal &&
-            ("portuguese" in subjectLang || "português" in subjectLang || "portugues" in subjectLang)
+        val subjectPt = "portug" in subjectLang || "português" in subjectLang || "portugues" in subjectLang
+        val ptOriginal = isOriginal && ((normalizeLangTag(subjectLang)?.let { primaryLangCode(it) } == "pt") || subjectPt)
         val rank = when {
-            ptBr && !isOriginal -> 0
-            pt && !isOriginal -> 1
+            totalPtRank != null && !isOriginal -> totalPtRank.coerceAtMost(2)
             self && titlePtSuffix -> 1
-            ptOriginal -> 2
+            ptOriginal -> 3
             isOriginal -> 5
             else -> 10
         }
-        return TrackRank(rank <= 2, lang.ifBlank { "faixa $rank" }, rank)
+        val isPt = totalPtRank != null || ptOriginal
+        return TrackRank(
+            dubbed = isPt && !isOriginal && rank <= 2,
+            ptAudio = rank <= 3 && isPt,
+            name = lang.ifBlank { "faixa $rank" },
+            rank = rank,
+        )
     }
 
     private fun chooseTrack(detail: JSONObject): Track? {
@@ -444,7 +471,7 @@ object MovieBoxSource {
                     titlePtSuffix,
                     self = false,
                 ) ?: continue
-                candidates += Track(sid, tr.dubbed, tr.name, tr.rank)
+                candidates += Track(sid, tr.dubbed, tr.ptAudio, tr.name, tr.rank)
             }
         }
         // Sem dubs declarados: o próprio subject pode ser um dub "[Portuguese]"
@@ -457,13 +484,20 @@ object MovieBoxSource {
                 subjectLang = subjectLang,
                 titlePtSuffix = titlePtSuffix,
                 self = true,
-            ) ?: TrackRank(false, "Original Audio", 5)
+            ) ?: TrackRank(false, false, "Original Audio", 5)
             val rank = when {
                 titlePtSuffix -> 1
                 selfRank.dubbed -> selfRank.rank
                 else -> 5
             }
-            candidates += Track(selfId, rank <= 2, if (rank <= 2) "Português" else "Original Audio", rank)
+            val pt = rank <= 2 || titlePtSuffix
+            candidates += Track(
+                subjectId = selfId,
+                dubbed = pt,
+                ptAudio = pt,
+                name = if (pt) "Português" else "Original Audio",
+                rank = rank,
+            )
         }
         return candidates.minByOrNull { it.rank }
     }
@@ -688,7 +722,11 @@ object MovieBoxSource {
         if (s.format.isNotBlank()) parts += s.format
         if (s.size > 0) parts += humanSize(s.size)
         if (s.codec.isNotBlank()) parts += s.codec
-        val lang = if (match.dubbed) "Dublado pt-BR" else "Áudio original"
+        val lang = when {
+            match.dubbed -> "Dublado pt-BR"
+            match.ptAudio -> "Áudio em português"
+            else -> "Áudio original"
+        }
         val headers = JSONObject()
             .put("User-Agent", BROWSER_UA)
             .put("Referer", WEB_REFERER)
@@ -704,10 +742,17 @@ object MovieBoxSource {
             .put("headers", headers)
             .put("provider", "moviebox")
             .put("notWebReady", false)
-        if (match.dubbed) o.put("audioLanguages", JSONArray().put("pt-BR").put("pt"))
+        // Só declara o que a faixa realmente é; nunca inventa pt-BR para um
+        // subject cujo áudio escolhido é original em inglês.
+        if (match.dubbed) {
+            o.put("audioLanguages", JSONArray().put("pt-BR").put("pt"))
+        } else if (match.ptAudio) {
+            o.put("audioLanguages", JSONArray().put("pt"))
+        }
         val fmt = s.format
-        if (fmt.contains("M3U8") || fmt.contains("HLS")) o.put("hls", true)
-        if (fmt.contains("DASH") || fmt.contains("MPD")) o.put("dash", true)
+        val path = s.url.substringBefore('?').lowercase()
+        if (fmt.contains("M3U8") || fmt.contains("HLS") || path.endsWith(".m3u8")) o.put("hls", true)
+        if (fmt.contains("DASH") || fmt.contains("MPD") || path.endsWith(".mpd")) o.put("dash", true)
         return o
     }
 
@@ -931,6 +976,7 @@ object MovieBoxSource {
             track = o.str("track") ?: "",
             title = o.str("title") ?: "",
             at = at,
+            ptAudio = o.optBoolean("ptAudio", o.optBoolean("dubbed", false)),
         )
         memMatches[baseKey] = m
         return m
@@ -941,6 +987,7 @@ object MovieBoxSource {
         val o = JSONObject()
             .put("subjectId", m.subjectId)
             .put("dubbed", m.dubbed)
+            .put("ptAudio", m.ptAudio)
             .put("track", m.track)
             .put("title", m.title)
             .put("at", m.at)

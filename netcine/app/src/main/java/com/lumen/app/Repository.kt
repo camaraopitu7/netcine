@@ -1106,8 +1106,13 @@ class Repository(private val context: Context) {
                 o.optString("url").startsWith("magnet:", true) &&
                 o.optString("infoHash").length == 40
         }
-        fun ptOf(o: JSONObject): Boolean =
-            o.optBoolean("dubbed") || o.optBoolean("adPortuguese") || audioLangsOf(o).any { isPortugueseTag(it) }
+        fun ptOf(o: JSONObject): Boolean {
+            // Lista declarada de idiomas de áudio é a autoridade; sem ela valem
+            // os flags do add-on.
+            val declared = audioLangsOf(o)
+            if (declared.isNotEmpty()) return declared.any { primaryLangCode(it) == "pt" }
+            return o.optBoolean("dubbed") || o.optBoolean("adPortuguese")
+        }
         fun seedOf(o: JSONObject): Int =
             if (o.has("seeders") && !o.isNull("seeders")) {
                 o.optInt("seeders", -1)
@@ -1131,7 +1136,9 @@ class Repository(private val context: Context) {
         // fica com a versão que informa o nome do arquivo e junta os trackers das duas.
         val byHash = LinkedHashMap<String, JSONObject>()
         for (o in sorted) {
-            val h = o.optString("infoHash")
+            // O mesmo torrent pode trazer arquivos diferentes (temporadas/episódios):
+            // a identidade é (infoHash, fileIdx), nunca só o hash.
+            val h = o.optString("infoHash") + "#" + o.optInt("torrentFileIdx", -1)
             val cur = byHash[h]
             if (cur == null) {
                 byHash[h] = o

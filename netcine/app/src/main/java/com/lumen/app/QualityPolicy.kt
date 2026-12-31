@@ -74,9 +74,16 @@ object QualityPolicy {
         else -> ""
     }
 
-    /** A fonte tem evidência de áudio em português (dublagem/pt-BR declarado)? */
-    fun hasPtAudio(s: StreamItem): Boolean =
-        s.dubbed || s.adPortuguese || s.audioLanguages.any { isPortugueseTag(it) }
+    /**
+     * A fonte tem evidência de áudio em português? Quando `audioLanguages` é
+     * declarado pelo add-on, ele manda: um título "Dublado" não contradiz
+     * `audioLanguages=["en"]`. Sem lista declarada, valem `dubbed`/`adPortuguese`.
+     */
+    fun hasPtAudio(s: StreamItem): Boolean {
+        val declared = s.audioLanguages.mapNotNull { normalizeLangTag(it) }
+        if (declared.isNotEmpty()) return declared.any { primaryLangCode(it) == "pt" }
+        return s.dubbed || s.adPortuguese
+    }
 
     /**
      * Hierarquia de áudio da fonte: pt-BR (0) > pt genérico (1) > pt-PT/outra
@@ -87,7 +94,7 @@ object QualityPolicy {
         val declared = s.audioLanguages.mapNotNull { normalizeLangTag(it) }.distinct()
         if (hasPtAudio(s)) {
             return declared.mapNotNull { t ->
-                if (!isPortugueseTag(t)) return@mapNotNull null
+                if (primaryLangCode(t) != "pt") return@mapNotNull null
                 when (t) {
                     "pt-br" -> 0
                     "pt" -> 1

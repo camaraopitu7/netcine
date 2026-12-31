@@ -121,11 +121,17 @@ class LanguagesAndNormalizationTest {
     }
 
     @Test
-    fun explicitDeclaredLanguageBeatsLabel() {
-        // "und" com rótulo humano pode ser resolvido; código explicito nunca é sobrescrito.
+    fun explicitDeclaredLanguageBeatsLabelExceptStrongPortugueseOverGenericEnglish() {
+        // "und" com rótulo humano pode ser resolvido.
         assertEquals("pt-br", AudioLanguagePolicy.trackTag("und", "Português (Brasil)"))
-        assertEquals("en", AudioLanguagePolicy.trackTag("en", "Português (Brasil)"))
+        // MKV sem Language: o Media3 reporta "eng" por padrão; rótulo inequívoco
+        // em português prevalece para a faixa não tocar em inglês.
+        assertEquals("pt-br", AudioLanguagePolicy.trackTag("en", "Português (Brasil)"))
+        assertEquals("pt", AudioLanguagePolicy.trackTag("en", "Dublado"))
+        // Código já em português e rótulo de variante: o código vence.
         assertEquals("pt-pt", AudioLanguagePolicy.trackTag("pt-PT", "Português (Brasil)"))
+        // Idioma estrangeiro declarado com rótulo estrangeiro: código vence.
+        assertEquals("en", AudioLanguagePolicy.trackTag("en", "Español"))
         assertNull(AudioLanguagePolicy.trackTag("und", "Server 3"))
     }
 }
@@ -163,7 +169,38 @@ class AudioTrackHierarchyTest {
     }
 
     @Test
-    fun keepsCurrentTrackWhenPreferredLanguageIsAbsent() {
+    fun explicitPtPtProfilePrefersEuropeanOverBrazilian() {
+        val tracks = listOf(
+            track("en", "English", selected = true),
+            track("pt-br", "Português (Brasil)"),
+            track("pt-pt", "Português (Portugal)"),
+        )
+        val pick = AudioTrackPolicy.chooseDetailed(tracks, "pt-PT", "en", adWanted = false, manual = false)
+        assertEquals(2, pick.index)
+        // pt-PT já selecionado não é rebaixado para pt-BR só porque existe pt-BR.
+        val current = listOf(
+            track("pt-pt", "Português (Portugal)", selected = true),
+            track("pt-br", "Português (Brasil)"),
+        )
+        val keep = AudioTrackPolicy.chooseDetailed(current, "pt-PT", "en", adWanted = false, manual = false)
+        assertNull(keep.index)
+        assertEquals(AudioPickReason.KEEP_CURRENT, keep.reason)
+        // pt genérico vem antes de pt-BR na hierarquia europeia explícita.
+        val generic = listOf(
+            track("pt-br", "Português (Brasil)"),
+            track("pt", "Português"),
+        )
+        assertEquals(1, AudioTrackPolicy.chooseDetailed(generic, "pt-PT", "en", false, false).index)
+        // pt-BR selecionado sobe para pt-PT quando o perfil pediu pt-PT.
+        val upgrade = listOf(
+            track("pt-br", "Português (Brasil)", selected = true),
+            track("pt-pt", "Português (Portugal)"),
+        )
+        assertEquals(1, AudioTrackPolicy.chooseDetailed(upgrade, "pt-PT", "en", false, false).index)
+    }
+
+    @Test
+    fun signalsPreferredLanguageMissingAndKeepsCurrentNormalTrack() {
         val tracks = listOf(
             track("en", "English", selected = true),
             track("es", "Español"),
@@ -171,7 +208,8 @@ class AudioTrackHierarchyTest {
         )
         val pick = AudioTrackPolicy.chooseDetailed(tracks, "pt", "en", adWanted = false, manual = false)
         assertNull(pick.index)
-        assertEquals(AudioPickReason.KEEP_CURRENT, pick.reason)
+        assertEquals(AudioPickReason.PREFERRED_MISSING, pick.reason)
+        assertTrue(pick.preferredMissing)
     }
 
     @Test
@@ -233,8 +271,11 @@ class AudioTrackHierarchyTest {
         val pick = AudioTrackPolicy.chooseDetailed(
             noEnglish, "pt", "en", adWanted = false, manual = true, manualChoice = manual,
         )
+        // A escolha manual sumiu: cai na hierarquia automática (pt-BR ativo)
+        // e sinaliza manualMissing para a UI — nunca fica em silêncio.
         assertNull(pick.index)
-        assertEquals(AudioPickReason.MANUAL, pick.reason)
+        assertEquals(AudioPickReason.MANUAL_FALLBACK, pick.reason)
+        assertTrue(pick.manualMissing)
         // Quando a faixa escolhida volta (outro período/fonte), é reaplicada.
         val back = noEnglish + track("en", "English", key = "en|english")
         assertEquals(2, AudioTrackPolicy.chooseDetailed(back, "pt", "en", false, true, manual).index)
@@ -369,7 +410,8 @@ class PlaybackLanguageMatrixTest {
         )
         val keep = AudioTrackPolicy.chooseDetailed(noEs, "es", "en", adWanted = false, manual = false)
         assertNull(keep.index)
-        assertEquals(AudioPickReason.KEEP_CURRENT, keep.reason)
+        assertEquals(AudioPickReason.PREFERRED_MISSING, keep.reason)
+        assertTrue(keep.preferredMissing)
 
         // Sem seleção inicial e sem espanhol, usa o áudio original (en), não português.
         val noSelection = listOf(
@@ -407,9 +449,11 @@ class PlaybackLanguageMatrixTest {
             track("pt-br", "Português (Brasil) - Audiodescrição", ad = true),
         )
         val pick = AudioTrackPolicy.chooseDetailed(tracks, "pt", "en", adWanted = false, manual = false)
-        // Não existe faixa normal em pt: mantém a atual (en), nunca cai na AD sozinha.
+        // Não existe faixa normal em pt: mantém a atual (en) e sinaliza ausência,
+        // nunca cai na AD sozinha.
         assertNull(pick.index)
-        assertEquals(AudioPickReason.KEEP_CURRENT, pick.reason)
+        assertEquals(AudioPickReason.PREFERRED_MISSING, pick.reason)
+        assertTrue(pick.preferredMissing)
     }
 
     @Test
@@ -524,6 +568,30 @@ class HlsAudioPolicyFixtureTest {
     }
 
     @Test
+    fun heartstopperLikeFixtureRecognizesDubladoInEveryGroup() {
+        val master = HlsAudioPolicy.parse(
+            fixture("hls/heartstopper_like_master.m3u8"),
+            "https://cdn.example/hls/heartstopper/master.m3u8",
+        )!!
+        val hq = master.audio.filter { it.groupId == "hq" }
+        val pickedHq = HlsAudioPolicy.chooseAudio(hq, "pt")!!
+        assertEquals("Dublado", pickedHq.name)
+        assertEquals("pt", pickedHq.tag)
+        assertFalse(pickedHq.ad)
+        val dub = master.audio.filter { it.groupId == "dub" }
+        val pickedDub = HlsAudioPolicy.chooseAudio(dub, "pt")!!
+        assertEquals("pt-br", pickedDub.tag)
+        // Com pt no grupo hq, a 1080p pode ser usada com áudio em português.
+        assertEquals(
+            "https://cdn.example/hls/heartstopper/video/1080.m3u8",
+            HlsAudioPolicy.chooseVariant(master, "pt")!!.url,
+        )
+        // AD nunca é escolhida automaticamente mesmo com perfil pt.
+        assertTrue(master.audio.any { it.ad })
+        assertFalse(pickedHq.ad || pickedDub.ad)
+    }
+
+    @Test
     fun fixtureFallsBackPredictablyWhenGroupHasNoPortuguese() {
         val master = HlsAudioPolicy.parse(fixture("hls/master_multi_audio.m3u8"), "https://cdn.example/hls/master.m3u8")!!
         val groupB = master.audio.filter { it.groupId == "audio-b" }
@@ -603,7 +671,8 @@ class DashPeriodAndPlaybackFlowTest {
         val p1 = listOf(info("en", "English", selected = true))
         val pickP1 = AudioTrackPolicy.chooseDetailed(p1, "pt", "en", adWanted = false, manual = false)
         assertNull(pickP1.index)
-        assertEquals(AudioPickReason.KEEP_CURRENT, pickP1.reason)
+        assertEquals(AudioPickReason.PREFERRED_MISSING, pickP1.reason)
+        assertTrue(pickP1.preferredMissing)
 
         // P2: período seguinte revela pt-BR, pt e pt-PT em novas representações.
         val p2 = listOf(

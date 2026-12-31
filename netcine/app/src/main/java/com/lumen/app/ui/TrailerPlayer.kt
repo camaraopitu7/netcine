@@ -43,6 +43,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.lumen.app.AudioLanguagePolicy
+import com.lumen.app.ManifestNormalizer
 import com.lumen.app.PlaybackDiagnostics
 import com.lumen.app.Http
 import com.lumen.app.PerfMetrics
@@ -255,7 +256,9 @@ fun TrailerPlayer(
             )
             .build()
             .apply {
-                val dsf = TrailerMediaCache.playbackDataSourceFactory(context, mediaFactory(s.headers))
+                val baseDsf = TrailerMediaCache.playbackDataSourceFactory(context, mediaFactory(s.headers))
+                // HLS/DASH: mesma normalização de LANGUAGE/NAME/lang do player principal.
+                val dsf = if (s.hls) ManifestNormalizer.wrap(baseDsf, s.url) else baseDsf
                 val item = MediaItem.fromUri(s.url)
                 // Uma falha de rede não fica repetindo com espera longa: o clipe
                 // passa para a próxima fonte em vez de travar a tela.

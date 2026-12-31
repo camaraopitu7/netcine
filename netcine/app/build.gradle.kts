@@ -172,6 +172,10 @@ android {
     testOptions {
         // Testes instrumentados de UI não dependem de animações do sistema.
         animationsDisabled = true
+        // Robolectric: testes JVM com o ExoPlayer/Media3 reais e recursos Android.
+        unitTests {
+            isIncludeAndroidResources = true
+        }
     }
 
     sourceSets {
@@ -264,6 +268,12 @@ dependencies {
     testImplementation("org.json:json:20240303")
     // Cliente Supabase Auth testado na JVM com servidor HTTP falso (sem rede real).
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    // ExoPlayer/Media3 reais na JVM (sem emulador): seleção de faixas, overrides,
+    // TrackGroups HLS/DASH e manifesto normalizado, com relógio/looper controlados.
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.media3:media3-test-utils:1.6.1")
+    testImplementation("androidx.media3:media3-test-utils-robolectric:1.6.1")
+    testImplementation("androidx.test:core:1.6.1")
     androidTestImplementation(platform("androidx.compose:compose-bom:2025.10.01"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

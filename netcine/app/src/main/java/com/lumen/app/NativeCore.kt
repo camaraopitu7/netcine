@@ -80,26 +80,35 @@ internal object KotlinFallback {
             // nome de arquivo ou URL (não se adivinha idioma por caminho).
             val label = (o.optString("name") + " " + o.optString("title")).lowercase()
             val res = resolution(text)
-            val langs = o.optJSONArray("audioLanguages")
-            val ptAudio = when {
-                langs != null -> (0 until langs.length()).any { i ->
-                    val l = langs.optString(i).trim().lowercase()
-                    l == "pt" || l.startsWith("pt-") || l.startsWith("pt_") || l == "por" || l == "pob" ||
-                        l == "portuguese" || l == "portugues" || l == "português"
-                }
-                else -> o.optString("audioLanguages").split(',', ';', '/', '|').any { raw ->
-                    val l = raw.trim().lowercase()
-                    l == "pt" || l.startsWith("pt-") || l.startsWith("pt_") || l == "por" || l == "pob" ||
-                        l == "portuguese" || l == "portugues" || l == "português"
-                }
+            fun isPt(raw: String): Boolean {
+                val l = raw.trim().lowercase()
+                if (l.isEmpty()) return false
+                if (l == "pt" || l.startsWith("pt-") || l.startsWith("pt_") || l == "ptbr" ||
+                    l == "por" || l == "pob" || "portug" in l
+                ) return true
+                return l.split(Regex("[^a-z0-9]+")).any { it == "pt" || it == "ptbr" || it == "pob" }
             }
+            val declared = ArrayList<String>()
+            val rawLangs = o.opt("audioLanguages")
+            when (rawLangs) {
+                is JSONArray -> for (i in 0 until rawLangs.length()) {
+                    declared += rawLangs.optString(i).split(',', ';', '/', '|')
+                }
+                is String -> declared += rawLangs.split(',', ';', '/', '|')
+            }
+            val declaredClean = declared.map { it.trim() }.filter { it.isNotEmpty() }
             val textDub = label.lineSequence().any { line ->
                 val isSub = listOf("legenda", "subtitl", "subs").any { it in line }
                 if (isSub && !listOf("dublado", "dublada", "dublagem").any { it in line }) false
                 else dubMarks.any { it in line }
             }
             val explicit = o.optBoolean("dubbed", false) || o.optBoolean("adPortuguese", false)
-            val dubbed = explicit || ptAudio || textDub
+            // Lista declarada é a autoridade: título "Dublado" não contradiz ["en"].
+            val dubbed = explicit || if (declaredClean.isNotEmpty()) {
+                declaredClean.any(::isPt)
+            } else {
+                textDub
+            }
             val ad = o.optBoolean("audioDescription") || o.optBoolean("ad") || adMarks.any { it in text }
             val hdr = "hdr" in text
             val bad = badMarks.any { it in text }

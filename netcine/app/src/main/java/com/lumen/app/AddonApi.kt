@@ -561,8 +561,12 @@ object AddonApi {
             posterShape = o.str("posterShape")?.takeIf { it.isNotBlank() },
             originalLanguage = listOf(
                 "originalLanguage", "original_language", "originalLang", "original_language_code",
-                "originalAudioLanguage", "original_audio_language", "language",
-            ).firstNotNullOfOrNull { k -> o.str(k)?.let { primaryLangCode(it) } },
+                "originalAudioLanguage", "original_audio_language",
+            ).firstNotNullOfOrNull { k ->
+                o.str(k)?.let { raw ->
+                    normalizeLangTag(raw)?.let { primaryLangCode(it) }
+                }
+            },
         )
         return Titles.localizeMeta(parsed)
     }
@@ -867,7 +871,7 @@ object AddonApi {
     // fora: em nomes de arquivo "Pt.1" costuma ser "parte 1".
     private val ptDubbedRe = Regex(
         "(?i)(?:^|[^a-z0-9])(?:pt[-_. ]?br|ptbr)(?:$|[^a-z0-9])|" +
-            "dublado|dublada|dublagem|dub\\s*pt|" +
+            "dublado|dublada|dublagem|\\bdub\\b|dub\\s*pt|\\[pt\\]|" +
             "(?:á|a)udio\\s+(?:em\\s+)?portugu[eê]s|" +
             "portugu[eê]s\\s*(?:do\\s*)?brasil"
     )
@@ -965,20 +969,27 @@ object AddonApi {
             }
             addLangs(s.opt("audioLanguages"))
             addLangs(s.opt("audio_languages"))
-            addLangs(s.opt("language"))
+            // "language" genérico costuma ser o idioma original/do catálogo, não
+            // a faixa de áudio do stream; fica fora de audioLanguages.
             addLangs(s.opt("audioLanguage"))
             addLangs(s.opt("audio_language"))
             addLangs(hints?.opt("audioLanguages"))
             addLangs(hints?.opt("audio_languages"))
 
-            // Evidência de idioma para áudio: só metadados declarados pelo add-on
-            // ou rótulo visível (name/title). Nome de arquivo, URL e descrição
-            // textual não são adivinhados como idioma de áudio.
-            val audioText = listOfNotNull(s.str("name"), s.str("title"))
-                .joinToString(" ") + " " + audioLangs.toString()
-            val ptAudio = adValue(s, "dubbed") || adValue(hints, "dubbed") ||
+            // Evidência de idioma para áudio: quando o add-on declara a lista de
+            // idiomas de áudio, ela é a autoridade (título "Dublado" não pode
+            // contradizer audioLanguages=["en"]). Sem lista declarada, valem
+            // rótulos humanos de name/title — nunca filename/URL/descrição.
+            val declaredAudio = (0 until audioLangs.length())
+                .mapNotNull { normalizeLangTag(audioLangs.optString(it)) }
+            val audioText = listOfNotNull(s.str("name"), s.str("title")).joinToString(" ")
+            val langsPt = if (declaredAudio.isNotEmpty()) {
+                declaredAudio.any { primaryLangCode(it) == "pt" }
+            } else {
                 hasPortugueseAudio(audioLangs, audioText)
-            val adPortuguese = adFlag && (isPortuguese(audioLangs, audioText) || ptAudio)
+            }
+            val ptAudio = adValue(s, "dubbed") || adValue(hints, "dubbed") || langsPt
+            val adPortuguese = adFlag && (langsPt || ptAudio)
 
             val httpUrl = directRaw?.let { absoluteUrl(a.baseUrl, it) }?.takeIf { it.startsWith("http", true) }
             val playableHttp = if (httpUrl == null && directRaw == null && extUrl != null) extUrl else httpUrl

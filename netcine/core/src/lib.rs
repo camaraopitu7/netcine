@@ -178,31 +178,55 @@ fn parse_array(input: &str) -> Option<Vec<Value>> {
     }
 }
 
+fn is_pt_lang(raw: &str) -> bool {
+    let t = raw.trim().to_lowercase();
+    if t.is_empty() {
+        return false;
+    }
+    if t == "pt"
+        || t.starts_with("pt-")
+        || t.starts_with("pt_")
+        || t == "ptbr"
+        || t == "por"
+        || t == "pob"
+        || t.contains("portug")
+    {
+        return true;
+    }
+    // "[pt]", "pt_BR", "pt-BR" em rótulos.
+    t.split(|c: char| !c.is_alphanumeric())
+        .any(|tok| tok == "pt" || tok == "ptbr" || tok == "pob")
+}
+
+fn declared_audio_langs(obj: &Map<String, Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_text = |text: &str| {
+        for part in text.split(|c| c == ',' || c == ';' || c == '/' || c == '|') {
+            let p = part.trim();
+            if !p.is_empty() {
+                out.push(p.to_string());
+            }
+        }
+    };
+    match obj.get("audioLanguages") {
+        Some(Value::Array(list)) => {
+            for v in list {
+                if let Some(s) = v.as_str() {
+                    push_text(s);
+                }
+            }
+        }
+        Some(Value::String(text)) => push_text(text),
+        _ => {}
+    }
+    out
+}
+
 /// O add-on declarou áudio em português? Aceita array (`["pt-BR","en"]`) ou texto.
 fn has_pt_audio(obj: &Map<String, Value>) -> bool {
-    fn is_pt(raw: &str) -> bool {
-        let t = raw.trim().to_ascii_lowercase();
-        t == "pt"
-            || t.starts_with("pt-")
-            || t.starts_with("pt_")
-            || t == "por"
-            || t == "pob"
-            || t == "portuguese"
-            || t == "portugues"
-            || t == "português"
-    }
     // Só metadado declarado pelo add-on. URL, nome de arquivo e descrição não
     // são adivinhados como idioma de áudio (evita "pt" de "Pt.1" ou legenda pt).
-    match obj.get("audioLanguages") {
-        Some(Value::Array(list)) => list
-            .iter()
-            .filter_map(Value::as_str)
-            .any(is_pt),
-        Some(Value::String(text)) => text
-            .split(|c| c == ',' || c == ';' || c == '/' || c == '|')
-            .any(is_pt),
-        _ => false,
-    }
+    declared_audio_langs(obj).iter().any(|l| is_pt_lang(l))
 }
 
 /// Recebe um array JSON de fontes e devolve outro, filtrado e ordenado.
@@ -248,7 +272,15 @@ pub fn rank_streams(input: &str) -> String {
                 has_any(line, &DUB_MARKS)
             }
         });
-        let dubbed = explicit_dub || has_pt_audio(&obj) || text_dub;
+        // Quando o add-on declara a lista de idiomas de áudio, ela é a
+        // autoridade: título "Dublado" não pode contradizer ["en"].
+        let declared = declared_audio_langs(&obj);
+        let dubbed = explicit_dub
+            || if !declared.is_empty() {
+                declared.iter().any(|l| is_pt_lang(l))
+            } else {
+                text_dub
+            };
         let hdr = text.contains("hdr");
         let audio_description = flag("audioDescription") || flag("ad") || has_any(&text, &AD_MARKS);
         let bad = has_any(&text, &BAD_MARKS);

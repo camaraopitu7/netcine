@@ -170,8 +170,15 @@ object StartSourcePolicy {
     /** Já existe link direto tocável, na qualidade/idioma/AD preferidos? */
     fun hasDirectReady(items: List<StreamItem>, wantsAd: Boolean, wantsPt: Boolean): Boolean =
         items.any { s ->
+            val ptOk = when {
+                wantsPt -> QualityPolicy.hasPtAudio(s)
+                // Fonte que declara explicitamente só idiomas estrangeiros não
+                // é a "pronta em pt" mesmo quando o perfil não pede pt? Aqui o
+                // perfil não exige pt, então qualquer fonte direta serve.
+                else -> true
+            }
             isAutoPlayable(s) && !s.torrent && QualityPolicy.meetsPreferredFloor(s) &&
-                (!wantsPt || s.dubbed) &&
+                ptOk &&
                 (!wantsAd || (s.audioDescription && (!wantsPt || s.adPortuguese)))
         }
 

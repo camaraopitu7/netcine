@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT6S" minBufferTime="PT1S">
+  <Period id="p1" start="PT0S" duration="PT2S">
+    <AdaptationSet id="1" mimeType="video/mp4" contentType="video">
+      <Representation id="v1" bandwidth="200000" width="64" height="36" codecs="avc1.42c00a">
+        <SegmentTemplate timescale="16384" initialization="v-init.mp4" media="v-$Number$.m4s" startNumber="1">
+          <SegmentTimeline><S t="0" d="16384"/><S d="16384"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet id="10" mimeType="audio/mp4" contentType="audio" lang="en">
+      <Representation id="p1-a-en" bandwidth="32000" audioSamplingRate="44100" codecs="mp4a.40.2">
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="1"/>
+        <SegmentTemplate timescale="44100" initialization="a-init.mp4" media="a-$Number$.m4s" startNumber="1">
+          <SegmentTimeline><S t="0" d="44032"/><S d="44168"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+  <Period id="p2" start="PT2S" duration="PT2S">
+    <AdaptationSet id="1" mimeType="video/mp4" contentType="video">
+      <Representation id="v1" bandwidth="200000" width="64" height="36" codecs="avc1.42c00a">
+        <SegmentTemplate timescale="16384" initialization="v-init.mp4" media="v-$Number$.m4s" startNumber="1">
+          <SegmentTimeline><S t="0" d="16384"/><S d="16384"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet id="10" mimeType="audio/mp4" contentType="audio" lang="en">
+      <Representation id="p2-a-en" bandwidth="32000" audioSamplingRate="44100" codecs="mp4a.40.2">
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="1"/>
+        <SegmentTemplate timescale="44100" initialization="a-init.mp4" media="a-$Number$.m4s" startNumber="1">
+          <SegmentTimeline><S t="0" d="44032"/><S d="44168"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet id="20" mimeType="audio/mp4" contentType="audio" label="Português (Brasil)">
+      <Representation id="p2-a-ptbr" bandwidth="32000" audioSamplingRate="44100" codecs="mp4a.40.2">
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="1"/>
+        <SegmentTemplate timescale="44100" initialization="a-init.mp4" media="a-$Number$.m4s" startNumber="1">
+          <SegmentTimeline><S t="0" d="44032"/><S d="44168"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4" contentType="audio" label="Dublado">
+      <Representation id="p2-a-dub" bandwidth="32000" audioSamplingRate="44100" codecs="mp4a.40.2">
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="1"/>
+        <SegmentTemplate timescale="44100" initialization="a-init.mp4" media="a-$Number$.m4s" startNumber="1">
+          <SegmentTimeline><S t="0" d="44032"/><S d="44168"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet id="22" mimeType="audio/mp4" contentType="audio" lang="pt-BR">
+      <Representation id="p2-a-ptbr-2" bandwidth="32000" audioSamplingRate="44100" codecs="mp4a.40.2">
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="1"/>
+        <SegmentTemplate timescale="44100" initialization="a-init.mp4" media="a-$Number$.m4s" startNumber="1">
+          <SegmentTimeline><S t="0" d="44032"/><S d="44168"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+  <Period id="p3" start="PT4S" duration="PT2S">
+    <AdaptationSet id="1" mimeType="video/mp4" contentType="video">
+      <Representation id="v1" bandwidth="200000" width="64" height="36" codecs="avc1.42c00a">
+        <SegmentTemplate timescale="16384" initialization="v-init.mp4" media="v-$Number$.m4s" startNumber="1">
+          <SegmentTimeline><S t="0" d="16384"/><S d="16384"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet id="10" mimeType="audio/mp4" contentType="audio" lang="en">
+      <Representation id="p3-a-en" bandwidth="32000" audioSamplingRate="44100" codecs="mp4a.40.2">
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="1"/>
+        <SegmentTemplate timescale="44100" initialization="a-init.mp4" media="a-$Number$.m4s" startNumber="1">
+          <SegmentTimeline><S t="0" d="44032"/><S d="44168"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet id="20" mimeType="audio/mp4" contentType="audio" lang="pt-BR">
+      <Representation id="p3-a-ptbr" bandwidth="32000" audioSamplingRate="44100" codecs="mp4a.40.2">
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="1"/>
+        <SegmentTemplate timescale="44100" initialization="a-init.mp4" media="a-$Number$.m4s" startNumber="1">
+          <SegmentTimeline><S t="0" d="44032"/><S d="44168"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4" contentType="audio" lang="pt">
+      <Representation id="p3-a-pt" bandwidth="32000" audioSamplingRate="44100" codecs="mp4a.40.2">
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="1"/>
+        <SegmentTemplate timescale="44100" initialization="a-init.mp4" media="a-$Number$.m4s" startNumber="1">
+          <SegmentTimeline><S t="0" d="44032"/><S d="44168"/></SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>
