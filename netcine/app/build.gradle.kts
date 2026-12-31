@@ -23,6 +23,25 @@ val torrentJniRoot = layout.buildDirectory.dir("generated/torrentJniLibs")
 // bibliotecas nativas arm (o emulador é x86_64) e o release não é afetado.
 val emulatorTestAbi = (project.findProperty("netcine.testAbi") as String?) == "x86_64"
 
+// Robolectric: o SDK Android instrumentado é resolvido pelo Gradle (com cache,
+// retentativas e repositórios oficiais) e entregue ao teste em modo offline.
+// Sem isso, o Robolectric baixa o JAR em tempo de execução direto do Maven
+// Central e o job fica sujeito a HTTP 429 em runners compartilhados.
+val robolectricSdk = configurations.create("robolectricSdk") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+val robolectricSdkDir = layout.buildDirectory.dir("robolectric-sdk")
+val syncRobolectricSdk = tasks.register<Copy>("syncRobolectricSdk") {
+    from(robolectricSdk)
+    into(robolectricSdkDir)
+}
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    dependsOn(syncRobolectricSdk)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", robolectricSdkDir.get().asFile.absolutePath)
+}
+
 // Credenciais de provedores de terceiros (MovieBox) vêm do ambiente/secrets no build.
 // Nunca ficam no repositório; se ausentes, o provedor fica desabilitado com aviso.
 fun envString(name: String): String {
@@ -270,6 +289,9 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     // ExoPlayer/Media3 reais na JVM (sem emulador): seleção de faixas, overrides,
     // TrackGroups HLS/DASH e manifesto normalizado, com relógio/looper controlados.
+    // SDK 34 (sandbox dos testes) e SDK 35 (carregamento do pacote do app pelo Robolectric).
+    add("robolectricSdk", "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
+    add("robolectricSdk", "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("androidx.media3:media3-test-utils:1.6.1")
     testImplementation("androidx.media3:media3-test-utils-robolectric:1.6.1")
