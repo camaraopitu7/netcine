@@ -27,13 +27,19 @@ val emulatorTestAbi = (project.findProperty("netcine.testAbi") as String?) == "x
 // retentativas e repositórios oficiais) e entregue ao teste em modo offline.
 // Sem isso, o Robolectric baixa o JAR em tempo de execução direto do Maven
 // Central e o job fica sujeito a HTTP 429 em runners compartilhados.
-val robolectricSdk = configurations.create("robolectricSdk") {
+// Duas configurações separadas: são versões diferentes do MESMO módulo e o
+// Gradle escolheria só a mais nova se estivessem juntas na mesma configuração.
+val robolectricSdk34 = configurations.create("robolectricSdk34") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+val robolectricSdk35 = configurations.create("robolectricSdk35") {
     isCanBeConsumed = false
     isCanBeResolved = true
 }
 val robolectricSdkDir = layout.buildDirectory.dir("robolectric-sdk")
 val syncRobolectricSdk = tasks.register<Copy>("syncRobolectricSdk") {
-    from(robolectricSdk)
+    from(robolectricSdk34, robolectricSdk35)
     into(robolectricSdkDir)
 }
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
@@ -290,8 +296,8 @@ dependencies {
     // ExoPlayer/Media3 reais na JVM (sem emulador): seleção de faixas, overrides,
     // TrackGroups HLS/DASH e manifesto normalizado, com relógio/looper controlados.
     // SDK 34 (sandbox dos testes) e SDK 35 (carregamento do pacote do app pelo Robolectric).
-    add("robolectricSdk", "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
-    add("robolectricSdk", "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
+    add("robolectricSdk34", "org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
+    add("robolectricSdk35", "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("androidx.media3:media3-test-utils:1.6.1")
     testImplementation("androidx.media3:media3-test-utils-robolectric:1.6.1")
